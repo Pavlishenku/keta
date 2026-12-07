@@ -15,18 +15,19 @@ jobs:
         os: [ubuntu-latest, windows-latest]
     steps:
       - uses: actions/checkout@v4
-      - uses: pypa/cibuildwheel@v2.22.0
+      - uses: pypa/cibuildwheel@v3.4.1
         env:
-          CIBW_BUILD: "cp310-* cp311-* cp312-* cp313-*"
+          CIBW_BUILD: "cp311-* cp312-* cp313-* cp314-*"
           CIBW_SKIP: "*-musllinux_* *-win32 *_i686"
           CIBW_MANYLINUX_X86_64_IMAGE: "manylinux_2_28"
           CIBW_ENVIRONMENT: "CMAKE_BUILD_PARALLEL_LEVEL=4"
           CIBW_TEST_COMMAND: >
-            python -c "import keta as k; m=k.Model(); s=m.steel(); p=m.add_section_props(0.01,1e-4,1e-4,1e-4);
-            n=[m.add_node(i,0,0) for i in range(5)]; b=[m.add_beam(n[i],n[i+1],section=p,material=s) for i in range(4)];
-            m.add_support(n[0],dx=True,dy=True,dz=True,rx=True); m.add_support(n[4],dy=True,dz=True);
-            [m.add_udl(x,wz=-1e3) for x in b]; w=m.analyze().case(1).displacement(n[2])[2];
-            ref=-5*1e3*4**4/(384*210e9*1e-4); assert abs(w/ref-1)<1e-6, (w, ref); print('ok', w)"
+            python -c "import keta as k; m=k.Model(); s=m.materials.add(E=210e9, nu=0.3);
+            p=m.sections.props(A=0.01, Iy=1e-4, Iz=1e-4, J=1e-4); n=[m.nodes.add(float(i), 0.0, 0.0) for i in range(5)];
+            b=[m.bars.add(n[i], n[i+1], section=p, material=s) for i in range(4)];
+            m.supports.add(n[0], block='dx dy dz rx'); m.supports.add(n[4], block='dy dz');
+            q=m.cases.add('q', kind='variable'); q.udl(b, wz=-1e3); w=m.analyze()[q].displacement(n[2]).uz;
+            ref=-5*1e3*4**4/(384*210e9*1e-4); assert abs(w/ref-1) < 1e-6, (w, ref); print('ok', w)"
       - uses: actions/upload-artifact@v4
         with:
           name: wheels-${{ matrix.os }}
