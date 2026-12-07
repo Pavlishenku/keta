@@ -1,4 +1,5 @@
 #include "keta/fiber_hyst.h"
+#include "keta/errors.h"
 
 #include <limits>
 
@@ -6,8 +7,6 @@
 #include <optional>
 
 namespace keta {
-
-// ---------------- HystLaw ----------------
 
 HystLaw HystLaw::wrap(const UniaxialLaw& l) {
   HystLaw h;
@@ -92,9 +91,8 @@ struct StressState {
   double eps = 0;
   HystState st;
 };
-}  // namespace
+}
 
-// one stress-driven step of the G10 laws: the strain and the new state
 static StressState stress_step(const HystLaw& l, const HystState& s, double sig) {
   StressState o;
   o.st = s;
@@ -161,7 +159,6 @@ double HystLaw::damage(const HystState& st) const {
 }
 
 namespace {
-// the stress at a trial strain: invert the strictly increasing eps(sigma)
 double invert(const HystLaw& l, const HystState& st, double eps) {
   auto F = [&](double s) { return stress_step(l, st, s).eps - eps; };
   const double s0 = F(0);
@@ -175,7 +172,7 @@ double invert(const HystLaw& l, const HystState& st, double eps) {
     while (F(lo) > 0) lo *= 2, require(lo > -1e300, "hyst: no stress for this strain");
   }
   double flo = F(lo), fhi = F(hi);
-  for (int it = 0; it < 300; ++it) {  // Illinois regula falsi, bracketed
+  for (int it = 0; it < 300; ++it) {
     double s = (lo * fhi - hi * flo) / (fhi - flo);
     if (!(s > lo && s < hi)) s = 0.5 * (lo + hi);
     const double fs = F(s);
@@ -192,7 +189,7 @@ double invert(const HystLaw& l, const HystState& st, double eps) {
   }
   return 0.5 * (lo + hi);
 }
-}  // namespace
+}
 
 double HystLaw::kj_residual(double eps_min) const {
   double eta = std::max(0.0, -eps_min) / eps_c2;
@@ -202,10 +199,8 @@ double HystLaw::kj_residual(double eps_min) const {
 
 namespace {
 
-// EC2 parabola-rectangle envelope (compression-negative), identical piecewise
-// form to `UniaxialLaw::ConcretePR`.
 void concrete_envelope(const HystLaw& l, double eps, double& sig, double& Et) {
-  double x = -eps;  // compression positive internally
+  double x = -eps;
   if (x <= 0 || x >= l.eps_cu2) {
     sig = 0;
     Et = 0;
@@ -220,7 +215,7 @@ void concrete_envelope(const HystLaw& l, double eps, double& sig, double& Et) {
   Et = l.fcd * l.n_exp / l.eps_c2 * std::pow(1.0 - x / l.eps_c2, l.n_exp - 1.0);
 }
 
-}  // namespace
+}
 
 void HystLaw::response_mech(const HystState& st, double eps, double& sig, double& Et) const {
   switch (kind) {
@@ -229,7 +224,6 @@ void HystLaw::response_mech(const HystState& st, double eps, double& sig, double
       Et = base.tangent(eps);
       return;
     case Kind::SteelKinematic: {
-      // 1-D return mapping, linear kinematic hardening (see header).
       double H = b * E / (1.0 - b);
       double sig_tr = E * (eps - st.eps_p);
       double alpha = H * st.eps_p;
@@ -242,7 +236,7 @@ void HystLaw::response_mech(const HystState& st, double eps, double& sig, double
         double dg = f / (E + H);
         double sgn = xi >= 0 ? 1.0 : -1.0;
         sig = sig_tr - dg * E * sgn;
-        Et = E * H / (E + H);  // = b E
+        Et = E * H / (E + H);
       }
       return;
     }
@@ -262,7 +256,6 @@ void HystLaw::response_mech(const HystState& st, double eps, double& sig, double
     case Kind::DamageSimoJu:
     case Kind::PlasticDamageOliver: {
       sig = invert(*this, st, eps);
-      // the tangent: the inverse slope of eps(sigma) on the loading side
       const double ds = 1e-7 * (std::fabs(sig) + 1e-6 * E);
       const double s2 = sig + (sig >= 0 ? ds : -ds);
       const double de = strain_at(st, s2) - strain_at(st, sig);
@@ -270,20 +263,19 @@ void HystLaw::response_mech(const HystState& st, double eps, double& sig, double
       return;
     }
     case Kind::ConcreteKJ: {
-      if (eps <= st.eps_min) {  // new compressive extreme: on the envelope
+      if (eps <= st.eps_min) {
         concrete_envelope(*this, eps, sig, Et);
         return;
       }
-      double ep = -kj_residual(st.eps_min);  // residual strain (<= 0)
-      if (eps >= ep) {  // beyond the residual towards tension: open crack
+      double ep = -kj_residual(st.eps_min);
+      if (eps >= ep) {
         sig = 0;
         Et = 0;
         return;
       }
-      // On the unload/reload line towards (eps_min, sigma_env(eps_min)).
       double sig_m, dummy;
       concrete_envelope(*this, st.eps_min, sig_m, dummy);
-      double Eun = sig_m / (st.eps_min - ep);  // > 0 (both factors negative)
+      double Eun = sig_m / (st.eps_min - ep);
       sig = Eun * (eps - ep);
       Et = Eun;
       return;
@@ -327,16 +319,12 @@ HystState HystLaw::update_mech(const HystState& st, double eps) const {
   return out;
 }
 
-
 namespace {
-// the creep step of a law: the creep strain at the end of the step is
-// A + B s(sigma_end) (see fiber_hyst.h)
 struct CreepStep {
   double A = 0, B = 0;
 };
 CreepStep creep_step(const HystLaw& l, const HystState& st) {
   CreepStep c;
-  // the shrinkage at the end of the step (an imposed strain, in A)
   c.A += st.sh_mode == 1 ? st.sh_drv
                           : (st.cr_dt > 0 && !l.shrink.empty() ? l.shrink_at(st.age + st.cr_dt) - l.shrink_at(st.age0) : st.sh);
   for (std::size_t i = 0; i < l.creep_a.size(); ++i) {
@@ -345,13 +333,12 @@ CreepStep creep_step(const HystLaw& l, const HystState& st) {
       continue;
     }
     const double x = st.cr_dt / l.creep_tau[i], E = std::exp(-x);
-    const double lin = x > 1e-8 ? 1 - (1 - E) / x : x / 2;  // 1 - (1 - e^-x) / x
+    const double lin = x > 1e-8 ? 1 - (1 - E) / x : x / 2;
     c.A += st.cr_k[i] * E + l.creep_a[i] * st.cr_s * (1 - E) - l.creep_a[i] * st.cr_s * lin;
     c.B += l.creep_a[i] * lin;
   }
   return c;
 }
-// the driving stress s = g(sigma) sigma and its derivative
 void creep_drive(const HystLaw& l, double sig, double& s, double& ds) {
   double g = 1, dg = 0;
   if (l.creep_fck > 0 && -sig > 0.45 * l.creep_fck) {
@@ -361,11 +348,9 @@ void creep_drive(const HystLaw& l, double sig, double& s, double& ds) {
   s = g * sig;
   ds = g + sig * dg;
 }
-// the end-of-step stress: h(sigma) = sigma - law(eps - A - B s(sigma)) = 0,
-// increasing in sigma (Et >= 0, B >= 0, s' > 0): safeguarded Newton
 double creep_solve(const HystLaw& l, const HystState& st, double eps, const CreepStep& c, double& Et, double& ds) {
   double sig, s;
-  l.response_mech(st, eps - c.A - c.B * st.cr_s, sig, Et);  // start: the committed driving stress
+  l.response_mech(st, eps - c.A - c.B * st.cr_s, sig, Et);
   if (c.B == 0) {
     creep_drive(l, sig, s, ds);
     return sig;
@@ -381,7 +366,7 @@ double creep_solve(const HystLaw& l, const HystState& st, double eps, const Cree
     double nx = sig - h / (1 + Et * c.B * ds);
     if (!(nx > lo && nx < hi)) {
       if (std::isfinite(lo) && std::isfinite(hi)) nx = 0.5 * (lo + hi);
-      else nx = sig - h;  // (h' >= 1 away from the kinks: a damped step)
+      else nx = sig - h;
     }
     if (std::fabs(nx - sig) <= 1e-15 * std::max(std::fabs(sig), 1.0)) {
       sig = nx;
@@ -394,7 +379,7 @@ double creep_solve(const HystLaw& l, const HystState& st, double eps, const Cree
   l.response_mech(st, eps - c.A - c.B * s, sm, Et);
   return sig;
 }
-}  // namespace
+}
 
 void HystLaw::response(const HystState& st, double eps, double& sig, double& Et) const {
   if (!creeps() && st.sh_mode == 0) return response_mech(st, eps, sig, Et);
@@ -447,15 +432,10 @@ double HystLaw::sup_tangent() const {
     case Kind::DamageSimoJu:
     case Kind::PlasticDamageOliver: return E;
     case Kind::ConcreteKJ:
-      // The unload/reload slope exceeds the initial envelope tangent
-      // E0 = fcd n / eps_c2 by up to (2 - eta) / (2 (0.873 - 0.145 eta)) with
-      // eta -> 0, i.e. ~1.15 E0; 1.25 E0 is a safe supremum.
       return 1.25 * fcd * n_exp / eps_c2;
   }
   return E;
 }
-
-// ---------------- HystFiberSection ----------------
 
 HystFiberSection HystFiberSection::wrap(const FiberSection& s) {
   require(s.tendons.empty(), "HystFiberSection::wrap: prestressing tendons are not carried by the hysteretic section");
@@ -534,18 +514,6 @@ Vec3 HystFiberSection::solve_state(const Vec3& target, const std::vector<HystSta
   Eigen::FullPivLU<Mat3> lu0(k0);
   require(lu0.isInvertible(), "hyst: degenerate section (all fibers on a line?)");
 
-  // Scaled 2-NORM of the residual — the line-search metric MUST be a norm
-  // that decreases when any component improves while the others are exactly
-  // constant: on a crack-open branch a whole residual component can be
-  // exactly invariant along the search direction until another fiber branch
-  // engages, and a max-component metric then stalls on exact ties.
-  //
-  // ABSOLUTE NOISE FLOOR per component: a component whose target AND residual
-  // both sit below 1e-10 of the component scale counts as converged. Without
-  // it, a roundoff-seeded nano-moment target (e.g. Mz ~ 1e-9 N.m leaking into
-  // the out-of-plane component of a plane problem) would demand crossing a
-  // MACROSCOPIC Karsan-Jirsa dead zone to be matched exactly — an engagement
-  // problem no local iteration solves, for a quantity of no physical meaning.
   auto rerr = [&](const Vec3& e) {
     Vec3 rho = target - resultants(e, st);
     double s2 = 0;
@@ -557,12 +525,6 @@ Vec3 HystFiberSection::solve_state(const Vec3& target, const std::vector<HystSta
     }
     return std::sqrt(s2);
   };
-  // Backtracking line search along `de`: walk DOWN the halving sequence to
-  // the local optimum, not to the first decrease — an overshooting direction
-  // (regularized null space of a plateaued/cracked section) shows a first,
-  // marginal decrease at a wildly-too-long step; the residual keeps improving
-  // as s shrinks towards the physical engagement scale, and we stop at the
-  // first worsening past a found improvement.
   auto backtrack = [&](Vec3& e, double r0, const Vec3& de, int budget) {
     double s = 1.0;
     double best_err = r0;
@@ -576,21 +538,13 @@ Vec3 HystFiberSection::solve_state(const Vec3& target, const std::vector<HystSta
         best_e = et;
         found = true;
       } else if (found) {
-        break;  // past the local optimum along the halving sequence
+        break;
       }
       s *= 0.5;
     }
     if (found) e = best_e;
     return found;
   };
-  // GRACEFUL FLOOR: a deeply plastified state chases the last decades of the
-  // tolerance along a nearly flat response (plateau "valley crawl", linear
-  // rate ~0.93) and can stagnate at a solver-precision floor far above `tol`
-  // yet far below any structural relevance. When the iteration stops
-  // improving there, return the best point; targets that are genuinely
-  // outside the capacity stagnate at a relative error orders of magnitude
-  // above this ceiling (~1e-3 and up) and still fail. The element-level
-  // determination applies the same rule to its own residual.
   constexpr double kFloorCeiling = 1e-5;
   auto attempt = [&](Vec3 e) -> std::optional<Vec3> {
     double best_err = std::numeric_limits<double>::max();
@@ -607,14 +561,6 @@ Vec3 HystFiberSection::solve_state(const Vec3& target, const std::vector<HystSta
       } else if (++stall >= 10) {
         break;
       }
-      // Newton on the REGULARIZED tangent k + 1e-6 k0: identical to plain
-      // Newton where k is well conditioned (the perturbation is 1e-6 of the
-      // sup stiffness), and where k is rank-deficient (cracked RC: steel-only
-      // rank 2; plateaued EPP: rank 0) the k0 part fills the null space with
-      // a direction whose overshoot the walk-to-the-optimum backtracking
-      // scales down to the engagement threshold — a pure-k0 direction there
-      // would creep with a linear rate ~1 and never meet the tolerance. The
-      // k0 direction stays as the monotone fallback on the next line.
       Mat3 kreg = tangent(e, st) + 1e-6 * k0;
       Eigen::FullPivLU<Mat3> lu(kreg);
       bool moved = lu.isInvertible() && backtrack(e, err, lu.solve(rho), 40);
@@ -624,9 +570,9 @@ Vec3 HystFiberSection::solve_state(const Vec3& target, const std::vector<HystSta
     return std::nullopt;
   };
   if (auto r = attempt(e_start)) return *r;
-  if (e_start.squaredNorm() > 0)  // warm start dead-ended: retry cold
+  if (e_start.squaredNorm() > 0)
     if (auto r = attempt(Vec3::Zero())) return *r;
-  fail("hyst: state determination did not converge (target outside the capacity polytope?)");
+  fail_convergence("hyst: state determination did not converge (target outside the capacity polytope?)");
 }
 
 void HystFiberSection::commit(const Vec3& e, std::vector<HystState>& st) const {
@@ -638,4 +584,4 @@ void HystFiberSection::commit(const Vec3& e, std::vector<HystState>& st) const {
   }
 }
 
-}  // namespace keta
+}

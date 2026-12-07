@@ -6,7 +6,7 @@
 namespace keta {
 
 namespace {
-constexpr double kNperT = 10e3;  // Annex D: 10 kN per tonne of axle mass [N/t]
+constexpr double kNperT = 10e3;
 
 struct Car {
   double axle_t;
@@ -27,18 +27,16 @@ struct Regular {
   bool rear_loco;
   Car wagon;
   int n_wagons;
-  double d_lw, d_ww;  // couplings: last loco axle -> first wagon axle, wagon -> wagon
+  double d_lw, d_ww;
 };
 struct Row {
   int number;
   double mass_t, v_kmh;
   bool regular;
   Regular reg;
-  std::vector<std::pair<double, double>> axles_t;  // explicit (offset, tonnes)
+  std::vector<std::pair<double, double>> axles_t;
 };
 
-// Axle files of the trains whose vehicles differ along the train (offset from
-// the first axle [m], tonnes), read on figures D.4, D.6, D.9 and D.10
 const std::vector<std::pair<double, double>> kT4 = {
     {0.0, 17},   {3.0, 17},   {14.0, 17},  {17.0, 17},  {20.3, 17},  {23.3, 17},  {39.0, 17},  {42.0, 17},
     {57.7, 17},  {60.7, 17},  {76.4, 17},  {79.4, 17},  {95.1, 17},  {98.1, 17},  {113.8, 17}, {116.8, 17},
@@ -60,8 +58,6 @@ const std::vector<std::pair<double, double>> kT9 = {
     {0.0, 13},   {2.5, 13},   {16.5, 13},  {19.0, 13},  {23.3, 11},  {25.8, 11},  {37.3, 11},  {39.8, 11},
     {44.1, 13},  {46.6, 13},  {60.6, 13},  {63.1, 13},  {67.4, 13},  {69.9, 13},  {83.9, 13},  {86.4, 13},
     {90.7, 11},  {93.2, 11},  {104.7, 11}, {107.2, 11}, {111.5, 13}, {114.0, 13}, {128.0, 13}, {130.5, 13}};
-// train 10 (figure D.10): cars A B B A A B B A of 16.2 m, bogie axles at 1.75
-// and 4.15 m from each car end; A carries 15, 10, 10, 15 t, B four axles of 10 t
 const std::vector<std::pair<double, double>> kT10 = {
     {0.0, 15},   {2.4, 10},   {10.3, 10},  {12.7, 15},  {16.2, 10},  {18.6, 10},  {26.5, 10},  {28.9, 10},
     {32.4, 10},  {34.8, 10},  {42.7, 10},  {45.1, 10},  {48.6, 15},  {51.0, 10},  {58.9, 10},  {61.3, 15},
@@ -86,7 +82,7 @@ const Row& row(int n) {
   require(n >= 1 && n <= 12, "Annex D: service train number 1..12");
   return rows[static_cast<std::size_t>(n - 1)];
 }
-}  // namespace
+}
 
 double ServiceTrain::total_load() const {
   double t = 0;
@@ -167,4 +163,4 @@ double rail_fatigue_dynamic_factor(double v, double L, double n0) {
   return 1 + 0.5 * (p1 + 0.5 * p2);
 }
 
-}  // namespace keta
+}

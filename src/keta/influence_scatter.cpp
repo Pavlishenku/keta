@@ -11,7 +11,6 @@ using mesh2::Vec2;
 double cross(const Vec2& o, const Vec2& a, const Vec2& b) {
   return (a.x() - o.x()) * (b.y() - o.y()) - (a.y() - o.y()) * (b.x() - o.x());
 }
-// convex hull, CCW, collinear boundary points KEPT (they are nodes too)
 std::vector<int> hull(const std::vector<Vec2>& p) {
   std::vector<int> ix(p.size());
   for (std::size_t i = 0; i < p.size(); ++i) ix[i] = static_cast<int>(i);
@@ -25,12 +24,12 @@ std::vector<int> hull(const std::vector<Vec2>& p) {
       while (h.size() >= base + 2 && cross(p[h[h.size() - 2]], p[h.back()], p[i]) < 0) h.pop_back();
       h.push_back(i);
     }
-    h.pop_back();  // the last point starts the other chain
+    h.pop_back();
     std::reverse(ix.begin(), ix.end());
   }
   return h;
 }
-}  // namespace
+}
 
 ScatteredSurface::ScatteredSurface(const std::vector<Vec2>& pts, const std::vector<double>& values) {
   require(pts.size() >= 3 && pts.size() == values.size(), "scattered surface: at least 3 points, one value each");
@@ -49,7 +48,6 @@ ScatteredSurface::ScatteredSurface(const std::vector<Vec2>& pts, const std::vect
   in.refine = false;
   mesh_ = mesh2::triangulate(in);
   require(mesh_.nodes.size() == pts.size(), "scattered surface: the triangulation added or merged nodes");
-  // values in the mesh's node order (the nodes are the input points verbatim)
   std::map<std::pair<double, double>, double> val;
   for (std::size_t i = 0; i < pts.size(); ++i) val[{pts[i].x(), pts[i].y()}] = values[i];
   eta_.reserve(mesh_.nodes.size());
@@ -58,7 +56,6 @@ ScatteredSurface::ScatteredSurface(const std::vector<Vec2>& pts, const std::vect
     require(it != val.end(), "scattered surface: a mesh node is not an input point");
     eta_.push_back(it->second);
   }
-  // bucket grid: about one triangle per cell
   lo_ = hi_ = pts[0];
   for (const Vec2& q : pts) {
     lo_ = lo_.cwiseMin(q);
@@ -117,8 +114,6 @@ double ScatteredSurface::integral() const {
   return s;
 }
 
-// integral of max(sign eta, 0): each triangle clipped by the straight zero
-// line of its linear field, the kept polygon fanned into triangles
 double ScatteredSurface::clipped(int sign) const {
   double s = 0;
   for (const auto& tr : mesh_.tris) {
@@ -197,4 +192,4 @@ SurfaceExtremes wheel_set_extreme(const ScatteredSurface& s, const WheelSet& ws,
   return e;
 }
 
-}  // namespace keta
+}

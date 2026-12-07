@@ -1,4 +1,5 @@
 #include "keta/heat2d.h"
+#include "keta/errors.h"
 
 #include <algorithm>
 #include <cmath>
@@ -7,27 +8,20 @@
 namespace keta {
 namespace {
 
-constexpr double kSigmaSB = 5.67e-8;  // Stefan-Boltzmann [W/m^2K^4]
-constexpr double kAbsZero = 273.15;   // degC -> K offset used in the radiation term
+constexpr double kSigmaSB = 5.67e-8;
+constexpr double kAbsZero = 273.15;
 
 double clamp_theta(double t) { return std::min(std::max(t, 20.0), 1200.0); }
 
-// Linear interpolation of the EN 1992-1-2 §3.3.2(2) specific-heat peak values
-// c_peak(u) = 900 (u = 0), 1470 (u = 1.5 %), 2020 (u = 3 %).
 double cp_peak(double u) {
   double x = std::min(std::max(u, 0.0), 0.03);
   if (x <= 0.015) return 900.0 + (1470.0 - 900.0) * (x / 0.015);
   return 1470.0 + (2020.0 - 1470.0) * ((x - 0.015) / 0.015);
 }
 
-}  // namespace
-
-// ---------------------------------------------------------------------------
-// ThermalMaterial
-// ---------------------------------------------------------------------------
+}
 
 namespace {
-// piecewise-linear table, held constant beyond its ends
 double table_at(const std::vector<std::pair<double, double>>& t, double x) {
   if (x <= t.front().first) return t.front().second;
   if (x >= t.back().first) return t.back().second;
@@ -42,7 +36,7 @@ void check_table(const std::vector<std::pair<double, double>>& t, const char* wh
     if (i > 0) require(t[i].first > t[i - 1].first, std::string("heat2d: ") + what + " table: temperatures must increase");
   }
 }
-}  // namespace
+}
 
 double ThermalMaterial::enthalpy(double x) const {
   const auto& t = enthalpy_table;
@@ -58,7 +52,7 @@ double ThermalMaterial::enthalpy(double x) const {
 double ThermalMaterial::step_capacity(double t0, double t1) const {
   if (enthalpy_table.empty()) return rho_cp(t0);
   if (std::fabs(t1 - t0) > 1e-12 * (1 + std::fabs(t0))) return (enthalpy(t1) - enthalpy(t0)) / (t1 - t0);
-  const double d = 1e-6 * (1 + std::fabs(t0));  // the slope at t0
+  const double d = 1e-6 * (1 + std::fabs(t0));
   return (enthalpy(t0 + d) - enthalpy(t0 - d)) / (2 * d);
 }
 
@@ -69,8 +63,17 @@ double ThermalMaterial::lambda(double theta) const {
     return lambda_const;
   }
   double x = clamp_theta(theta) / 100.0;
-  double upper = 2.0 - 0.2451 * x + 0.0107 * x * x;   // EN 1992-1-2 §3.3.3 eq. (3.11)
-  double lower = 1.36 - 0.136 * x + 0.0057 * x * x;   // EN 1992-1-2 §3.3.3 eq. (3.12)
+  double upper = 2.0 - 0.2451 * x + 0.0107 * x * x;
+  double lower = 1.36 - 0.136 * x + 0.0057 * x * x;
+  if (cond == Conductivity::FrNaNormal || cond == Conductivity::FrNaBhp) {
+    const double t1 = cond == Conductivity::FrNaNormal ? 140.0 : 165.0, t2 = t1 + 20.0;
+    auto up = [](double t) { const double y = t / 100.0; return 2.0 - 0.2451 * y + 0.0107 * y * y; };
+    auto lo = [](double t) { const double y = t / 100.0; return 1.36 - 0.136 * y + 0.0057 * y * y; };
+    const double t = clamp_theta(theta);
+    if (t <= t1) return up(t);
+    if (t >= t2) return lo(t);
+    return up(t1) + (lo(t2) - up(t1)) * (t - t1) / (t2 - t1);
+  }
   double a = std::min(std::max(lambda_alpha, 0.0), 1.0);
   return a * lower + (1.0 - a) * upper;
 }
@@ -79,7 +82,6 @@ double ThermalMaterial::cp(double theta) const {
   if (!cp_table.empty()) return table_at(cp_table, theta);
   if (c_const > 0) return c_const;
   double t = clamp_theta(theta);
-  // Dry curve, EN 1992-1-2 §3.3.2(1).
   double dry;
   if (t <= 100.0)
     dry = 900.0;
@@ -91,14 +93,14 @@ double ThermalMaterial::cp(double theta) const {
     dry = 1100.0;
   double peak = cp_peak(uu);
   if (peak <= 900.0 || t <= 100.0 || t > 200.0) return dry;
-  if (t <= 115.0) return peak;                       // moisture plateau 100..115 C
-  return peak + (1000.0 - peak) * (t - 115.0) / 85.0;  // back onto the dry curve at 200 C
+  if (t <= 115.0) return peak;
+  return peak + (1000.0 - peak) * (t - 115.0) / 85.0;
 }
 
 double ThermalMaterial::rho(double theta) const {
   require(rho20 > 0, "heat2d: fire density RHO_FEU must be > 0");
   if (rho_law == DensityLaw::Constant) return rho20;
-  double t = clamp_theta(theta);  // EN 1992-1-2 §3.3.2(3)
+  double t = clamp_theta(theta);
   if (t <= 115.0) return rho20;
   if (t <= 200.0) return rho20 * (1.0 - 0.02 * (t - 115.0) / 85.0);
   if (t <= 400.0) return rho20 * (0.98 - 0.03 * (t - 200.0) / 200.0);
@@ -131,10 +133,6 @@ ThermalMaterial ThermalMaterial::constant_props(double lam, double rho_, double 
   return m;
 }
 
-// ---------------------------------------------------------------------------
-// Exposure
-// ---------------------------------------------------------------------------
-
 double Exposure::gas_temp(double t) const {
   ExposureCurve c;
   switch (kind) {
@@ -160,28 +158,19 @@ double Exposure::alpha_c(double t_wall) const {
     return alpha_c_user;
   }
   switch (kind) {
-    case Kind::Standard: return 25.0;  // EN 1991-1-2 §3.2.1
-    // EN 1991-1-2 §3.2.2 gives 50 W/m^2K for the hydrocarbon curve; the ST1
-    // manual's table on p217 lists 25 for HC, which contradicts both EN 1991-1-2
-    // and ST1's own HCM entry. keta follows the standard (and keta's own
-    // ExposureCurve::alpha_c in fire.cpp): 50 for both HC and HCM.
+    case Kind::Standard: return 25.0;
     case Kind::Hydrocarbon:
     case Kind::Hcm: return 50.0;
     case Kind::GasTable:
-    case Kind::WallTable: return 50.0;  // manual p217: "programme par extension"
-    case Kind::ConstantGas: return t_wall < 50.0 ? 4.0 : 25.0;  // manual p217
+    case Kind::WallTable: return 50.0;
+    case Kind::ConstantGas: return t_wall < 50.0 ? 4.0 : 25.0;
     case Kind::Adiabatic: return 0.0;
   }
   return 25.0;
 }
 
-// ---------------------------------------------------------------------------
-// FireSection
-// ---------------------------------------------------------------------------
-
 namespace {
 
-// Squared distance from (py, pz) to the segment [a, b] in the (y, z) plane.
 double dist2_to_segment(double py, double pz, const Vec3& a, const Vec3& b) {
   double ay = a.x(), az = a.y(), by = b.x(), bz = b.y();
   double vy = by - ay, vz = bz - az;
@@ -192,8 +181,6 @@ double dist2_to_segment(double py, double pz, const Vec3& a, const Vec3& b) {
   return dy * dy + dz * dz;
 }
 
-// Ray-casting point-in-polygon in the (y, z) plane; orientation-agnostic
-// (ST1 allows the perimeter in either direction, manual p221).
 bool point_in_polygon(const std::vector<Vec3>& poly, double py, double pz) {
   bool inside = false;
   std::size_t n = poly.size();
@@ -208,21 +195,13 @@ bool point_in_polygon(const std::vector<Vec3>& poly, double py, double pz) {
   return inside;
 }
 
-}  // namespace
+}
 
 double FireSection::min_dimension() const {
   switch (kind) {
-    // A DALLE is meshed through its thickness only (1-D), so the width does not
-    // constrain the mesh.
     case Kind::Slab: return thickness;
     case Kind::Rectangle: return std::min(thickness, width);
     case Kind::Perimeter: {
-      // The manual's rule (p389) bears on the smallest DRAWING dimension —
-      // the thinnest plate of the outline — not on the shortest polyline
-      // segment: official decks approximate fillets with millimetre-scale
-      // segments (exemple10's IPN) that must not drive the mesh guard. The
-      // bounding box is the robust proxy keta can compute for an arbitrary
-      // outline; sub-maille segments are simply absorbed by rasterization.
       double xmin = std::numeric_limits<double>::infinity(), xmax = -xmin;
       double ymin = xmin, ymax = -xmin;
       for (const Vec3& p : polygon) {
@@ -239,12 +218,8 @@ double FireSection::min_dimension() const {
 
 void FireSection::validate() const {
   require(maille > 0 && finite(maille), "fire section: MAILLE must be a finite positive length");
-  // Metres are mandatory (manual p214). A "mesh" of 10 mm entered as 10 (i.e. in
-  // millimetres) or a 300 mm web entered as 300 lands far outside any real
-  // cross-section, so guard the plausible metric range instead of silently
-  // meshing a 300 m beam.
   require(maille <= 1.0, "fire section: MAILLE " + std::to_string(maille) +
-                             " m is implausible — fire input must be in METRES (ST1 manual p214)");
+                             " m is implausible — fire input must be in METRES (original manual p214)");
   if (kind == Kind::Perimeter) {
     require(polygon.size() >= 3, "fire section: PERIMETRE needs at least 3 vertices");
     require(seg_exposure.size() == polygon.size(),
@@ -258,22 +233,16 @@ void FireSection::validate() const {
     require(width > 0 && finite(width), "fire section: LARGEUR must be > 0");
     require(thickness <= 100.0 && width <= 100.0,
             "fire section: dimensions look non-metric — fire input must be in METRES "
-            "(ST1 manual p214)");
+            "(original manual p214)");
   }
   double dmin = min_dimension();
   require(dmin > 0 && finite(dmin), "fire section: degenerate geometry (zero smallest dimension)");
-  // Manual p389: "il faut une taille de maille trois fois inferieure a la
-  // dimension la plus petite du dessin".
   require(maille <= dmin / 3.0,
           "fire section: MAILLE " + std::to_string(maille) +
               " m is too coarse — it must be at least 3x smaller than the smallest "
               "section dimension (" + std::to_string(dmin) + " m, i.e. MAILLE <= " +
-              std::to_string(dmin / 3.0) + " m; ST1 manual p389)");
+              std::to_string(dmin / 3.0) + " m; original manual p389)");
 }
-
-// ---------------------------------------------------------------------------
-// HeatGrid / HeatResult
-// ---------------------------------------------------------------------------
 
 int HeatGrid::at(int iy, int iz) const {
   if (iy < 0 || iz < 0 || iy >= ny || iz >= nz) return -1;
@@ -287,8 +256,6 @@ int HeatGrid::locate(double y, double z) const {
   int iz = static_cast<int>(std::lround((z - z0) / hz));
   int c = at(iy, iz);
   if (c >= 0) return c;
-  // Fall back on the nearest active cell in a growing ring: rebars sitting a
-  // hair outside a rasterised outline must still find their concrete cell.
   for (int r = 1; r <= 3; ++r) {
     int best = -1;
     double bd = 0;
@@ -348,25 +315,20 @@ double HeatResult::max_temp(int i) const {
   return m;
 }
 
-// ---------------------------------------------------------------------------
-// Mesh construction
-// ---------------------------------------------------------------------------
-
 namespace {
 
-// A boundary face of an active cell: exposure, area, half-cell distance.
 struct BoundaryFace {
   int cell = 0;
-  int expo = -1;     // index into the exposure table; -1 = unexposed (adiabatic)
-  double area = 0;   // face area per unit bar length [m]
-  double dist = 0;   // cell centre -> face distance [m]
-  double ts = 20.0;  // running surface temperature [degC]
+  int expo = -1;
+  double area = 0;
+  double dist = 0;
+  double ts = 20.0;
 };
 
 struct InteriorFace {
   int a = 0, b = 0;
-  double area = 0;  // [m]
-  double dist = 0;  // centre-to-centre distance [m]
+  double area = 0;
+  double dist = 0;
 };
 
 struct Mesh {
@@ -382,14 +344,12 @@ Mesh build_mesh(const FireSection& s, const std::vector<Exposure>& expo, int max
 
   double ymin = 0, zmin = 0;
   int nyc = 0, nzc = 0;
-  // Face exposures of the bounding box, in the order (+y, -y, +z, -z).
   int box_expo[4] = {-1, -1, -1, -1};
 
   if (s.kind == FireSection::Kind::Slab) {
-    // 1-D through the thickness: one column of cells, lateral faces adiabatic.
     nyc = 1;
     nzc = std::max(1, static_cast<int>(std::llround(s.thickness / s.maille)));
-    g.hz = s.thickness / nzc;  // snap the pitch so the thickness is spanned exactly
+    g.hz = s.thickness / nzc;
     g.hy = s.width;
     ymin = -s.width / 2;
     zmin = -s.thickness / 2;
@@ -418,8 +378,6 @@ Mesh build_mesh(const FireSection& s, const std::vector<Exposure>& expo, int max
     nyc = std::max(1, static_cast<int>(std::ceil((y_hi - y_lo) / s.maille)));
     nzc = std::max(1, static_cast<int>(std::ceil((z_hi - z_lo) / s.maille)));
     g.hy = g.hz = s.maille;
-    // Centre the raster on the outline so a section symmetric about y = 0 or
-    // z = 0 keeps that symmetry in the mesh (manual p221).
     ymin = 0.5 * (y_lo + y_hi) - 0.5 * nyc * s.maille;
     zmin = 0.5 * (z_lo + z_hi) - 0.5 * nzc * s.maille;
   }
@@ -447,7 +405,6 @@ Mesh build_mesh(const FireSection& s, const std::vector<Exposure>& expo, int max
     }
   require(!g.cells.empty(), "heat2d: the mesh is empty — check MAILLE against the outline");
 
-  // Faces. Directions: (+y, -y, +z, -z).
   const int dy[4] = {1, -1, 0, 0};
   const int dz[4] = {0, 0, 1, -1};
   for (int iz = 0; iz < nzc; ++iz)
@@ -456,8 +413,6 @@ Mesh build_mesh(const FireSection& s, const std::vector<Exposure>& expo, int max
       if (c < 0) continue;
       for (int d = 0; d < 4; ++d) {
         int nb = g.at(iy + dy[d], iz + dz[d]);
-        // A face normal to y has height hz and a centre-to-centre distance hy;
-        // a face normal to z has width hy and distance hz.
         double area = (d < 2) ? g.hz : g.hy;
         double pitch = (d < 2) ? g.hy : g.hz;
         if (nb >= 0) {
@@ -469,8 +424,6 @@ Mesh build_mesh(const FireSection& s, const std::vector<Exposure>& expo, int max
         bf.area = area;
         bf.dist = 0.5 * pitch;
         if (s.kind == FireSection::Kind::Perimeter) {
-          // Nearest polygon segment to the face midpoint (manual p220: the
-          // exposure is carried by the segment, the mesh by the raster).
           double fy = g.cells[static_cast<std::size_t>(c)].y + 0.5 * dy[d] * g.hy;
           double fz = g.cells[static_cast<std::size_t>(c)].z + 0.5 * dz[d] * g.hz;
           std::size_t n = s.polygon.size(), best = 0;
@@ -491,7 +444,7 @@ Mesh build_mesh(const FireSection& s, const std::vector<Exposure>& expo, int max
                   "heat2d: exposure index " + std::to_string(bf.expo) + " is out of range");
           if (expo[static_cast<std::size_t>(bf.expo)].adiabatic()) continue;
         } else {
-          continue;  // unexposed face = adiabatic
+          continue;
         }
         m.boundary.push_back(bf);
       }
@@ -505,14 +458,11 @@ int csc_index(const SpMat& A, int r, int c) {
   fail("heat2d: internal — missing sparsity entry");
 }
 
-}  // namespace
-
-// ---------------------------------------------------------------------------
-// Solver
-// ---------------------------------------------------------------------------
+}
 
 HeatResult solve_heat2d(const FireSection& section, const ThermalMaterial& mat,
                         const std::vector<Exposure>& exposures, const HeatOptions& opt) {
+  hooks_check(opt.hooks);
   require(opt.dt > 0 && finite(opt.dt), "heat2d: time step must be > 0");
   require(opt.duration >= 0 && finite(opt.duration), "heat2d: FEU DUREE must be >= 0 minutes");
   require(finite(opt.t_init), "heat2d: FEU TEMP must be finite");
@@ -521,7 +471,6 @@ HeatResult solve_heat2d(const FireSection& section, const ThermalMaterial& mat,
   const HeatGrid& g = mesh.grid;
   int n = static_cast<int>(g.cells.size());
 
-  // Output instants: the requested snapshots plus the fire duration, sorted.
   std::vector<double> outs = opt.snapshots;
   outs.push_back(opt.duration);
   std::sort(outs.begin(), outs.end());
@@ -547,7 +496,6 @@ HeatResult solve_heat2d(const FireSection& section, const ThermalMaterial& mat,
   std::vector<double> lam(static_cast<std::size_t>(n), 0.0);
   for (BoundaryFace& b : mesh.boundary) b.ts = T[static_cast<std::size_t>(b.cell)];
 
-  // --- constant sparsity pattern (lower triangle) ---
   std::vector<Triplet> pat;
   pat.reserve(static_cast<std::size_t>(n) + mesh.interior.size());
   for (int i = 0; i < n; ++i) pat.emplace_back(i, i, 1.0);
@@ -584,18 +532,26 @@ HeatResult solve_heat2d(const FireSection& section, const ThermalMaterial& mat,
     ++next_out;
   }
 
-  double t = 0.0;                        // [s]
-  double t_end = opt.duration * 60.0;    // [s]
+  double t = 0.0;
+  double t_end = opt.duration * 60.0;
   int guard = 0;
   const int max_steps = 10000000;
+  int reported = -1;
   while (t < t_end - 1e-9 && next_out < outs.size()) {
     require(++guard < max_steps, "heat2d: too many time steps — increase dt");
+    if (opt.hooks) {
+      opt.hooks->check();
+      const int pct = t_end > 0 ? int(100.0 * t / t_end) : 100;
+      if (pct != reported) {
+        reported = pct;
+        opt.hooks->report(t / t_end, "t = " + std::to_string(int(t / 60.0)) + " min");
+      }
+    }
     double step = opt.dt;
     double t_next_out = outs[next_out] * 60.0;
     if (t + step > t_next_out) step = t_next_out - t;
     double t_new_min = (t + step) / 60.0;
 
-    // Lagged properties (previous step's temperatures).
     for (int i = 0; i < n; ++i) lam[static_cast<std::size_t>(i)] = mat.lambda(T[static_cast<std::size_t>(i)]);
     const std::vector<double> T_old = T;
     std::fill(vals, vals + nnz, 0.0);
@@ -603,7 +559,6 @@ HeatResult solve_heat2d(const FireSection& section, const ThermalMaterial& mat,
     for (std::size_t k = 0; k < mesh.interior.size(); ++k) {
       const InteriorFace& f = mesh.interior[k];
       double la = lam[static_cast<std::size_t>(f.a)], lb = lam[static_cast<std::size_t>(f.b)];
-      // Series of two half-cells: 1 / (d/(2 la) + d/(2 lb)).
       double u = (la + lb > 0) ? 2.0 * la * lb / (f.dist * (la + lb)) : 0.0;
       u *= f.area;
       vals[diag_ix[static_cast<std::size_t>(f.a)]] += u;
@@ -614,17 +569,13 @@ HeatResult solve_heat2d(const FireSection& section, const ThermalMaterial& mat,
       const Exposure& e = exposures[static_cast<std::size_t>(b.expo)];
       double tg = e.gas_temp(t_new_min);
       double lc = lam[static_cast<std::size_t>(b.cell)];
-      double r_half = b.dist / lc;  // half-cell conduction resistance [m^2K/W]
+      double r_half = b.dist / lc;
       double u_area = 0.0, t_drive = tg;
       if (e.dirichlet()) {
-        // LOI_PAROI: the wall temperature itself is prescribed; only the
-        // protection and the half cell stand between it and the cell centre.
         double rt = e.protection + r_half;
         u_area = rt > 0 ? 1.0 / rt : 0.0;
         b.ts = tg;
       } else {
-        // Fixed point on the wall temperature (root of the quartic obtained by
-        // equating the surface flux with the flux through protection + cell).
         double ti = T[static_cast<std::size_t>(b.cell)];
         double ts = b.ts;
         double h_surf = 0;
@@ -649,7 +600,6 @@ HeatResult solve_heat2d(const FireSection& section, const ThermalMaterial& mat,
     }
 
     if (mat.enthalpy_table.empty()) {
-      // lagged capacity: one linear solve
       for (int i = 0; i < n; ++i) {
         const double t0 = T_old[static_cast<std::size_t>(i)];
         const double cap = mat.rho_cp(t0) * g.cells[static_cast<std::size_t>(i)].area / step;
@@ -662,13 +612,7 @@ HeatResult solve_heat2d(const FireSection& section, const ThermalMaterial& mat,
       require(x.allFinite(), "heat2d: non-finite temperature field");
       for (int i = 0; i < n; ++i) T[static_cast<std::size_t>(i)] = x(i);
     } else {
-      // enthalpy: R(T) = a/dt (H(T) - H(T_old)) + K T - f = 0 is the gradient
-      // of a strictly convex functional (H non-decreasing, K SPD): Newton
-      // with the tangent capacity, safeguarded by an exact line search on
-      // the monotone directional derivative — convergent whatever the
-      // latent heat or the step, and H(T_new) - H(T_old) balances the
-      // conducted heat exactly at convergence
-      const SpMat K = A;  // conduction + boundary, without capacity
+      const SpMat K = A;
       const std::vector<double> base(vals, vals + nnz);
       const VecX f = rhs;
       VecX ca(n), Hold(n), Tk(n);
@@ -684,18 +628,18 @@ HeatResult solve_heat2d(const FireSection& section, const ThermalMaterial& mat,
       };
       VecX R = resid(Tk);
       for (int iter = 0;; ++iter) {
-        require(iter < 200, "heat2d: the enthalpy iteration did not converge");
+        require_converged(iter < 200, "heat2d: the enthalpy iteration did not converge", iter);
         std::copy(base.begin(), base.end(), vals);
         for (int i = 0; i < n; ++i) vals[diag_ix[static_cast<std::size_t>(i)]] += ca(i) * mat.step_capacity(Tk(i), Tk(i));
         ldlt.factorize(A);
         require(ldlt.info() == Eigen::Success, "heat2d: conduction matrix factorization failed");
         const VecX d = -ldlt.solve(R);
         require(d.allFinite(), "heat2d: non-finite temperature field");
-        const double g0 = d.dot(R);  // < 0: a descent direction
+        const double g0 = d.dot(R);
         double alpha = 1.0;
         VecX Rn = resid(Tk + d);
         double g1 = d.dot(Rn);
-        if (g0 < 0 && g1 > 0) {  // overshoot: the root of phi'(alpha) on [0, 1] (Illinois)
+        if (g0 < 0 && g1 > 0) {
           double lo = 0, glo = g0, hi = 1, ghi = g1;
           for (int ls = 0; ls < 60; ++ls) {
             alpha = (lo * ghi - hi * glo) / (ghi - glo);
@@ -727,12 +671,12 @@ HeatResult solve_heat2d(const FireSection& section, const ThermalMaterial& mat,
       ++next_out;
     }
   }
-  // Zero-duration (or all snapshots already recorded) runs still report a field.
   while (next_out < outs.size()) {
     record(outs[next_out]);
     ++next_out;
   }
+  hooks_report(opt.hooks, 1.0, "done");
   return res;
 }
 
-}  // namespace keta
+}

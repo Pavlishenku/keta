@@ -1,4 +1,3 @@
-// Service states beyond the uncracked one — see section_service.h.
 #include "keta/section_service.h"
 
 #include <algorithm>
@@ -25,7 +24,7 @@ struct Section {
   const std::vector<std::vector<Vec2>>& rings;
   std::vector<DisplacedDisc> discs;
   std::vector<Steel> steels;
-  double size = 0;  // diagonal of the bounding box of the rings
+  double size = 0;
 };
 
 Vec3 lever(const Steel& t) { return Vec3(1.0, t.z, -t.y); }
@@ -41,16 +40,6 @@ Response response(const Section& sec, const Law& concrete, const Vec3& e) {
   return out;
 }
 
-// The plane whose resultants are `target`, by a damped Newton iteration from
-// the plane of the section on its initial moduli (`initial`: the linear law
-// of the concrete at its initial modulus). Moments are compared to forces
-// through the size of the section. A tangent that the iteration cannot use
-// (nothing compressed nor bonded to answer the residual) is completed by a
-// share of the initial stiffness.
-// `response_at(e)` is the response of the section under the plane e, `first`
-// its response at the zero plane on the initial moduli, `size` the size of the
-// section and `steel_force` the largest force a steel carries at the zero
-// plane (the scale of a prestress).
 template <class ResponseAt>
 Vec3 equilibrium(const ResponseAt& response_at, const Response& first, double size, double steel_force,
                  const Vec3& target, const std::string& who) {
@@ -62,7 +51,7 @@ Vec3 equilibrium(const ResponseAt& response_at, const Response& first, double si
   require(lu0.isInvertible(), who + ": degenerate section");
   const double force =
       std::max({std::fabs(target(0)), (std::fabs(target(1)) + std::fabs(target(2))) / size, steel_force});
-  if (force == 0) return Vec3::Zero();  // nothing acts on the section
+  if (force == 0) return Vec3::Zero();
   const auto residual = [&](const Response& r) { return Vec3((r.R - target).cwiseProduct(scale)); };
   const auto norm = [&](const Vec3& r) { return r.norm() / force; };
 
@@ -91,7 +80,7 @@ Vec3 equilibrium(const ResponseAt& response_at, const Response& first, double si
       share = share > 1e-8 ? share / 10 : 0.0;
       continue;
     }
-    if (norm(r) <= kRoundOff) return e;  // the residual sits on its round-off
+    if (norm(r) <= kRoundOff) return e;
     share = std::max(10 * share, 1e-6);
     require(share <= 1e3, who + ": the section cannot carry the action");
   }
@@ -99,8 +88,6 @@ Vec3 equilibrium(const ResponseAt& response_at, const Response& first, double si
   return e;
 }
 
-// The state under the plane of equilibrium: the stresses of the steels, of
-// the concrete at the tendons, at the vertices and at the points.
 PrestressServiceState service_state(const RcPolySection& s, const Law& concrete, const Law& initial, const Law& tendon,
                                     const Law& bar, const Vec3& sustained, const std::vector<Vec2>& points,
                                     const PassiveSteel& bars, const std::string& who) {
@@ -177,8 +164,6 @@ Law law_of(const UniaxialLaw& l) {
   return {[l](double eps) { return l.sigma(eps); }, [l](double eps) { return l.tangent(eps); }, {}};
 }
 
-// The bilinear curve of the bars (EN 1992-1-1 Fig. 3.8): Es eps to fyd, then
-// the inclined branch to ftd at eps_ud, flat beyond; mirrored in compression.
 Law bar_law(const SteelDesign& d) {
   const double eyd = d.fyd / d.Es, slope = d.eps_ud > eyd ? (d.ftd - d.fyd) / (d.eps_ud - eyd) : 0.0;
   return {[d, eyd, slope](double eps) {
@@ -193,7 +178,7 @@ Law bar_law(const SteelDesign& d) {
           {}};
 }
 
-}  // namespace
+}
 
 PrestressServiceState cracked_service_state(const RcPolySection& s, double Ecm, const Vec3& sustained,
                                             const std::vector<Vec2>& points, const PassiveSteel& bars) {
@@ -226,7 +211,6 @@ PrestressServiceState nonlinear_service_state(const RcPolySection& s, const Unia
   const PrestressServiceState state =
       service_state(s, law, linear_law(E0), law_of(s.strand), bar_law(s.steel), sustained, points, bars, who);
 
-  // a service state stays within the strain bounds of its laws
   constexpr double kSlack = 1 + 1e-12;
   double low = std::numeric_limits<double>::infinity();
   for (const auto& ring : s.rings)
@@ -246,7 +230,6 @@ PrestressServiceState nonlinear_service_state(const RcPolySection& s, const Unia
 
 namespace {
 
-// A law of a part of a composite section with its kinks.
 Law part_law(const UniaxialLaw& l, const std::string& who) {
   using K = UniaxialLaw::Kind;
   if (l.kind != K::SteelBilinear && l.kind != K::SteelHardening) return contour::concrete_law(l, who);
@@ -258,7 +241,7 @@ Law part_law(const UniaxialLaw& l, const std::string& who) {
 
 struct Composite {
   const CompositeSection& s;
-  std::vector<Law> laws, initial;  // of the parts: their law, and the line of its initial modulus
+  std::vector<Law> laws, initial;
   std::vector<Law> steel_laws;
   double size = 0;
 
@@ -288,7 +271,6 @@ struct Composite {
       steel_laws.push_back(law_of(t.law));
     }
   }
-  // the response of part i alone, on its law or on its initial modulus
   Response part(std::size_t i, const Vec3& e, bool on_initial = false) const {
     return contour::response(s.parts[i].rings, {}, on_initial ? initial[i] : laws[i], e);
   }
@@ -310,7 +292,7 @@ struct Composite {
   }
 };
 
-}  // namespace
+}
 
 Vec3 composite_resultants(const CompositeSection& s, const StrainPlane& plane) {
   const std::string who = "composite section";
@@ -329,7 +311,6 @@ CompositeState composite_state(const CompositeSection& s, const Vec3& action) {
                              c.size, steel_force, action, who);
   CompositeState state;
   state.plane = {e(0), e(1), e(2)};
-  // a state stays within the strain bounds of its laws
   constexpr double kSlack = 1 + 1e-12;
   for (std::size_t i = 0; i < s.parts.size(); ++i) {
     const UniaxialLaw& law = s.parts[i].law;
@@ -351,4 +332,4 @@ CompositeState composite_state(const CompositeSection& s, const Vec3& action) {
   return state;
 }
 
-}  // namespace keta::ec2
+}

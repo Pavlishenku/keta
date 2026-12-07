@@ -1,13 +1,3 @@
-// keta Python bindings — time-dependent laws: EN 1992-1-1 creep
-// and shrinkage, the coded concrete laws (BPEL, BHP, CEB, EC2, fib, B3,
-// IP2 ...), relaxation (EC2, BPEL, IP2), deferred losses, the hereditary
-// (Volterra) integral and Kelvin-chain fits. Included by keta_py.cpp inside
-// its anonymous namespace.
-//
-//   law = keta.concrete_law("EC2", fc=35e6, rh=70, h_mm=300, cement="N")
-//   law.phi(10000, 28), law.eps_sh(10000, 3), law.E(28)
-//   eps = keta.volterra_strain(law.compliance, t, sigma)
-
 ConcreteTime concrete_time(double fck, double rh, double h0, const std::string& cement, double t_shrink0,
                            bool autogenous) {
   ConcreteTime c;
@@ -106,7 +96,6 @@ void bind_creep(py::module_& mod) {
           "EN 1992-1-1 eq. 5.46 deferred loss (|eps_cs| Ep + 0.8 d_sigma_pr + Ep/Ecm phi sigma_c) / (1 + Ep Ap / "
           "(Ecm Ac) (1 + Ac zcp^2 / Ic)(1 + 0.8 phi)); sigma_c compression-positive at the tendon.");
 
-  // ---- lump-sum deferred losses (keta/prestress_tools.h) ----
   const auto lump_dict = [](const LumpSumLoss& l) {
     py::dict d;
     d["elastic"] = l.elastic;

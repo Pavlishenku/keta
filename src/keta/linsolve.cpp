@@ -1,4 +1,5 @@
 #include "keta/linsolve.h"
+#include "keta/errors.h"
 
 #include <limits>
 
@@ -18,21 +19,21 @@ bool same_pattern(const SpMat& a, const SpMat& b) {
 
 bool same_values(const SpMat& a, const SpMat& b) {
   for (Eigen::Index i = 0; i < a.nonZeros(); ++i)
-    if (a.valuePtr()[i] != b.valuePtr()[i]) return false;  // bitwise
+    if (a.valuePtr()[i] != b.valuePtr()[i]) return false;
   return true;
 }
 
-}  // namespace
+}
 
 void FactorCache::set_reduction(const SpMat& T) {
   const bool want = T.rows() > 0 || T.cols() > 0;
   if (want == has_T_) {
-    if (!want) return;  // no reduction before, none now: the factor stays
+    if (!want) return;
     if (T.rows() == T_.rows() && T.cols() == T_.cols() && T.nonZeros() == T_.nonZeros()) {
       SpMat a = T, b = T_;
       a.makeCompressed();
       b.makeCompressed();
-      if (same_pattern(a, b) && same_values(a, b)) return;  // the same T: the factor stays
+      if (same_pattern(a, b) && same_values(a, b)) return;
     }
   }
   has_T_ = want;
@@ -45,7 +46,7 @@ void FactorCache::set_reduction(const SpMat& T) {
 int FactorCache::factorize(const SpMat& K) {
   SpMat Kc = has_T_ ? SpMat((T_.transpose() * K * T_).pruned()) : K;
   Kc.makeCompressed();
-  if (Kc.rows() == 0) {  // fully clamped model: nothing to factor
+  if (Kc.rows() == 0) {
     stored_ = std::move(Kc);
     valid_ = true;
     return 1;
@@ -60,7 +61,7 @@ int FactorCache::factorize(const SpMat& K) {
     stored_ = std::move(Kc);
     valid_ = false;
     if (use_sn_) {
-      if (!sn_->factorize(stored_)) fail("solver: singular stiffness (zero pivot) — the model contains a mechanism");
+      if (!sn_->factorize(stored_)) fail_mechanism("solver: singular stiffness (zero pivot) — the model contains a mechanism");
     } else {
       ldlt_().factorize(stored_);
     }
@@ -68,11 +69,11 @@ int FactorCache::factorize(const SpMat& K) {
     rung = 2;
   } else {
     stored_ = std::move(Kc);
-    valid_ = false;  // drop before the fallible factorization (failure hygiene)
+    valid_ = false;
     use_sn_ = big;
     if (use_sn_) {
       sn_->analyze(stored_);
-      if (!sn_->factorize(stored_)) fail("solver: singular stiffness (zero pivot) — the model contains a mechanism");
+      if (!sn_->factorize(stored_)) fail_mechanism("solver: singular stiffness (zero pivot) — the model contains a mechanism");
     } else {
       ldlt_().analyzePattern(stored_);
       ldlt_().factorize(stored_);
@@ -83,14 +84,13 @@ int FactorCache::factorize(const SpMat& K) {
   }
   if (!use_sn_ && ldlt_().info() != Eigen::Success) {
     valid_ = false;
-    fail("solver: factorization failed (singular or structurally deficient stiffness)");
+    fail_mechanism("solver: factorization failed (singular or structurally deficient stiffness)");
   }
-  // A zero or non-finite pivot means an exact mechanism.
   const VecX Dv = D_();
   for (Eigen::Index i = 0; i < Dv.size(); ++i)
     if (Dv(i) == 0.0 || !std::isfinite(Dv(i))) {
       valid_ = false;
-      fail("solver: singular stiffness (zero pivot) — the model contains a mechanism");
+      fail_mechanism("solver: singular stiffness (zero pivot) — the model contains a mechanism");
     }
   valid_ = true;
   return rung;
@@ -155,12 +155,39 @@ double FactorCache::min_pivot_ratio() const {
     const Eigen::VectorXi& p = sn_->permutation();
     for (Eigen::Index k = 0; k < dp.size(); ++k) dp(k) = diag(p(k));
   } else {
-    dp = ldlt_().permutationP() * diag;  // P A P^-1 = L D L^t
+    dp = ldlt_().permutationP() * diag;
   }
   double r = std::numeric_limits<double>::infinity();
   for (Eigen::Index k = 0; k < Dv.size(); ++k)
     if (dp(k) != 0.0) r = std::min(r, std::fabs(Dv(k)) / std::fabs(dp(k)));
   return r;
+}
+std::pair<double, Eigen::Index> FactorCache::weakest_pivot() const {
+  if (stored_.rows() == 0) return {std::numeric_limits<double>::infinity(), -1};
+  if (!valid_ && use_sn_) return {std::numeric_limits<double>::infinity(), -1};
+  const VecX Dv = D_();
+  const VecX diag = stored_.diagonal();
+  std::vector<Eigen::Index> orig(static_cast<std::size_t>(diag.size()));
+  if (use_sn_) {
+    const Eigen::VectorXi& p = sn_->permutation();
+    for (Eigen::Index k = 0; k < diag.size(); ++k) orig[static_cast<std::size_t>(k)] = p(k);
+  } else {
+    const auto& ind = ldlt_().permutationP().indices();
+    for (Eigen::Index i = 0; i < ind.size(); ++i) orig[static_cast<std::size_t>(ind(i))] = i;
+  }
+  double r = std::numeric_limits<double>::infinity();
+  Eigen::Index at = -1;
+  for (Eigen::Index k = 0; k < Dv.size() && k < diag.size(); ++k) {
+    const double a = std::fabs(diag(orig[static_cast<std::size_t>(k)]));
+    if (!valid_ && (Dv(k) == 0.0 || !std::isfinite(Dv(k)))) return {0.0, orig[static_cast<std::size_t>(k)]};
+    if (a == 0.0) continue;
+    const double q = std::fabs(Dv(k)) / a;
+    if (q < r) {
+      r = q;
+      at = orig[static_cast<std::size_t>(k)];
+    }
+  }
+  return {r, at};
 }
 double FactorCache::max_abs_pivot() const {
   require(valid_, "solver: no valid factorization");
@@ -172,9 +199,9 @@ double FactorCache::max_abs_pivot() const {
 
 void FactorCache::require_spd() const {
   Inertia in = inertia();
-  require(in.n_neg == 0 && in.n_zero == 0,
+  require_regular(in.n_neg == 0 && in.n_zero == 0,
           "solver: stiffness is not positive definite (" + std::to_string(in.n_neg) +
               " negative pivots) — mechanism or beyond critical load");
 }
 
-}  // namespace keta
+}

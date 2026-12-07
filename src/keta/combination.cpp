@@ -8,17 +8,16 @@ namespace keta {
 
 namespace {
 struct Choice {
-  double contrib = 0;  // signed adverse measure s * f * e
+  double contrib = 0;
   double factor = 0;
   int action = -1;
 };
-// the admissible factors of an action in a role
 std::vector<double> factors(const CombAction& a, const CombinationRules& r, LimitState ls, int variant, bool lead) {
   const bool uls = ls == LimitState::ULS;
   if (a.kind == ActionKind::Permanent) {
     const double sup = a.gamma_sup >= 0 ? a.gamma_sup : r.gamma_G_sup, inf = a.gamma_inf >= 0 ? a.gamma_inf : r.gamma_G_inf;
     if (!uls) return {1.0};
-    if (variant == 2) return {r.xi * sup, inf};  // 6.10b
+    if (variant == 2) return {r.xi * sup, inf};
     return {sup, inf};
   }
   if (a.kind == ActionKind::Settlement) {
@@ -26,10 +25,9 @@ std::vector<double> factors(const CombAction& a, const CombinationRules& r, Limi
     if (!uls) return {1.0, 0.0};
     return {sup, inf};
   }
-  // variable
   switch (ls) {
     case LimitState::ULS:
-      if (variant == 1) return {a.gamma_sup * a.psi0, 0.0};  // 6.10a: no leading action
+      if (variant == 1) return {a.gamma_sup * a.psi0, 0.0};
       return {lead ? a.gamma_sup : a.gamma_sup * a.psi0, 0.0};
     case LimitState::SLS_characteristic: return {lead ? 1.0 : a.psi0, 0.0};
     case LimitState::SLS_frequent: return {lead ? a.psi1 : a.psi2, 0.0};
@@ -42,7 +40,6 @@ CombinationExtreme solve(const std::vector<double>& e, const std::vector<CombAct
                          LimitState ls, bool maximise) {
   require(e.size() == A.size(), "combination: one effect per action");
   const double s = maximise ? 1.0 : -1.0;
-  // groups: exclusive tags, singletons otherwise
   std::map<std::string, std::vector<int>> tagged;
   std::vector<std::vector<int>> groups;
   for (std::size_t a = 0; a < A.size(); ++a) {
@@ -59,7 +56,6 @@ CombinationExtreme solve(const std::vector<double>& e, const std::vector<CombAct
               "combination: an exclusive group mixes permanent and other actions");
     groups.push_back(g);
   }
-  // variants: ULS 6.10ab -> 1 (6.10a) and 2 (6.10b); otherwise 0
   std::vector<int> variants{0};
   if (ls == LimitState::ULS && r.eq610ab) variants = {1, 2};
   CombinationExtreme best;
@@ -78,7 +74,7 @@ CombinationExtreme solve(const std::vector<double>& e, const std::vector<CombAct
         bool hasL = false;
         for (int a : g) hasL = hasL || a == L;
         Choice c;
-        c.contrib = perm ? -1e300 : 0.0;  // a variable / settlement group may stay empty
+        c.contrib = perm ? -1e300 : 0.0;
         for (int a : g) {
           if (hasL && a != L) continue;
           for (double f : factors(A[static_cast<std::size_t>(a)], r, ls, variant, a == L)) {
@@ -106,7 +102,7 @@ CombinationExtreme solve(const std::vector<double>& e, const std::vector<CombAct
   }
   return best;
 }
-}  // namespace
+}
 
 CombinationExtreme combination_extreme(const std::vector<double>& effects, const std::vector<CombAction>& actions,
                                        const CombinationRules& rules, LimitState ls, bool maximise) {
@@ -213,4 +209,4 @@ CombinationEnvelope combination_envelope(const std::vector<const CaseResult*>& R
   return out;
 }
 
-}  // namespace keta
+}

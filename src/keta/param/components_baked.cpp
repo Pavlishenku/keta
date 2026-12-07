@@ -1,24 +1,8 @@
-// Data (Internalized), the bake operation and the Data Dam.
-//
-// Baking freezes a node's SOLVED output tree into an independent source node
-// that carries the data in its params (Grasshopper's "Internalise data"); the
-// graph that produced it can then be edited or deleted. The params are a
-// tagged-JSON tree whose item tags are append-only; an item this build does
-// not understand is preserved verbatim so a load -> save keeps it, and only a
-// solve of it fails (typed error). Non-finite floats are refused at bake time
-// (JSON has no NaN / inf) and degrade to a preserved unknown item on read.
-//
-// The Data Dam never inspects what an item is: it compares and copies whole
-// trees, so one dam works on numbers, beams or results alike.
 #include <cmath>
 
 #include "keta/param/components.h"
 
 namespace keta::param {
-
-// ---------------------------------------------------------------------------
-// Pin-tag universe
-// ---------------------------------------------------------------------------
 
 const std::vector<std::string>& all_type_tags() {
   static const std::vector<std::string> tags = {
@@ -34,10 +18,6 @@ std::string known_type_tag(const std::string& tag) {
   return std::find(all.begin(), all.end(), tag) != all.end() ? tag : "any";
 }
 
-// ---------------------------------------------------------------------------
-// Data (Internalized)
-// ---------------------------------------------------------------------------
-
 namespace {
 
 using Item = BakedDataNode::Item;
@@ -45,7 +25,6 @@ using BranchRec = BakedDataNode::BranchRec;
 
 bool finite3(const Vec3& v) { return std::isfinite(v.x()) && std::isfinite(v.y()) && std::isfinite(v.z()); }
 
-// The Value-universe tag of a real value item, empty for a null / unknown.
 std::string item_tag(const Item& it) { return it.value ? it.value->type_tag() : std::string(); }
 
 std::string dominant_tag(const std::vector<BranchRec>& branches) {
@@ -57,12 +36,11 @@ std::string dominant_tag(const std::vector<BranchRec>& branches) {
       if (seen.empty())
         seen = t;
       else if (seen != t)
-        return "any";  // mixed
+        return "any";
     }
   return seen.empty() ? "any" : seen;
 }
 
-// Keys in alphabetical order, the document's key layout.
 json::Value item_to_json(const Item& it) {
   if (it.raw) return *it.raw;
   if (!it.value) return json::Value();
@@ -102,7 +80,6 @@ json::Value item_to_json(const Item& it) {
   return o;
 }
 
-// A JSON number that is an exact integer (keta's JSON numbers are doubles).
 std::optional<std::int64_t> json_int(const json::Value* x) {
   if (!x || !x->is_number()) return std::nullopt;
   const double d = x->as_number();
@@ -110,9 +87,6 @@ std::optional<std::int64_t> json_int(const json::Value* x) {
   return static_cast<std::int64_t>(d);
 }
 
-// Defensive parse: null -> null slot; a known well-formed tag -> its value;
-// anything else (unknown tag, missing / wrong-kind / non-finite field) -> an
-// unknown item kept verbatim.
 Item item_from_json(const json::Value& v) {
   Item it;
   if (v.is_null()) return it;
@@ -147,7 +121,7 @@ Item item_from_json(const json::Value& v) {
   return unknown;
 }
 
-}  // namespace
+}
 
 ComponentInfo BakedDataNode::info() const {
   return {"keta.baked", "Data (Internalized)", "Params",
@@ -160,9 +134,9 @@ Outputs<Value> BakedDataNode::solve(const SolveCtx&, const std::vector<Tree>&) c
   Tree tree;
   for (const BranchRec& b : branches) {
     std::vector<int> idx;
-    for (std::int64_t i : b.path) idx.push_back(static_cast<int>(i));  // narrows to the Path index type
+    for (std::int64_t i : b.path) idx.push_back(static_cast<int>(i));
     const Path path(idx);
-    tree.ensure_path(path);  // an empty branch stays present
+    tree.ensure_path(path);
     for (const Item& it : b.items) {
       if (it.raw) {
         const json::Value* t = it.raw->is_object() ? it.raw->get("t") : nullptr;
@@ -211,7 +185,7 @@ void BakedDataNode::set_params(const json::Value& p) {
 }
 
 BakedDataNode BakedDataNode::from_tree(const Tree& t) {
-  std::vector<std::string> kinds;  // offending, deduplicated, first-seen order
+  std::vector<std::string> kinds;
   bool non_finite = false;
   BakedDataNode n;
   for (const auto& [path, branch] : t.branches()) {
@@ -261,19 +235,15 @@ NodeId bake_node(Graph<Value>& g, NodeId id) {
   const auto pos = node->pos;
   const auto* outs = g.outputs(id);
   if (!outs || outs->empty()) throw BakeError("cannot bake: the node has no solved output yet");
-  BakedDataNode baked = BakedDataNode::from_tree(outs->front());  // validates; graph untouched on error
+  BakedDataNode baked = BakedDataNode::from_tree(outs->front());
   std::vector<std::pair<NodeId, std::size_t>> consumers;
   for (const Wire& w : g.wires())
     if (w.from.first == id && w.from.second == 0) consumers.push_back(w.to);
   const NodeId fresh = g.add_node(std::make_unique<BakedDataNode>(std::move(baked)), pos);
   g.remove_node(id);
-  for (const auto& to : consumers) g.connect({fresh, 0}, to);  // fresh source: no cycle, no duplicate
+  for (const auto& to : consumers) g.connect({fresh, 0}, to);
   return fresh;
 }
-
-// ---------------------------------------------------------------------------
-// Data Dam
-// ---------------------------------------------------------------------------
 
 std::optional<std::chrono::steady_clock::time_point> DataDamNode::stale_since() const {
   std::lock_guard<std::mutex> lock(state->m);
@@ -294,10 +264,6 @@ Outputs<Value> DataDamNode::solve(const SolveCtx&, const std::vector<Tree>& in) 
     s.stale = false;
     s.stale_since.reset();
   };
-  // First solve ever (or after a document load): capture, hold and pass
-  // through once. Passing through IS a release, so a release queued before
-  // this first solve is consumed here (a leftover flag would turn the NEXT
-  // upstream change into a release instead of a hold).
   if (!s.held) {
     s.release_pending = false;
     s.held = fresh;
@@ -309,8 +275,6 @@ Outputs<Value> DataDamNode::solve(const SolveCtx&, const std::vector<Tree>& in) 
     clear_stale();
     return fresh;
   }
-  // Holding: return the dammed data unchanged and record whether fresh input
-  // is waiting (stamping the moment it first diverged).
   if (*s.held == fresh)
     clear_stale();
   else if (!s.stale.exchange(true))
@@ -339,4 +303,4 @@ void DataDamNode::set_params(const json::Value& p) {
   }
 }
 
-}  // namespace keta::param
+}

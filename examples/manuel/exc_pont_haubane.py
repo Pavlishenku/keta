@@ -3,60 +3,58 @@
 #   (20 m sous le tablier) ; 2 x 4 haubans en éventail dans le plan axial ;
 #   réglage des haubans sous charges permanentes, modes propres et charge d'exploitation.
 import keta
+from keta.kinds import BarKind, CaseKind
+from keta.params import Target
+from keta.units import GPa, MN, kN, kN_m, kN_m2, mm
 
 m = keta.Model()
-beton, acier = m.add_material(e=36e9, nu=0.2, rho=2500.0), m.steel()
-caisson = m.add_section_props(sx=6.0, iy=4.0, iz=60.0, ix=8.0, name="caisson")
-fut = m.add_section_props(sx=8.0, iy=10.0, iz=10.0, ix=15.0, name="pylône")
-hauban = m.add_section_props(sx=6.0e-3, iy=1e-9, iz=1e-9, ix=1e-9, name="hauban")
+beton, acier = m.materials.add(E=36 * GPa, nu=0.2, rho=2500.0), m.materials.steel()
+caisson = m.sections.props(A=6.0, Iy=4.0, Iz=60.0, J=8.0, name="caisson")
+fut = m.sections.props(A=8.0, Iy=10.0, Iz=10.0, J=15.0, name="pylône")
+hauban = m.sections.props(A=6.0e-3, Iy=1e-9, Iz=1e-9, J=1e-9, name="hauban")
 
-xs = [-60.0 + 6.0 * i for i in range(21)]
-tab = {x: m.add_node(x, 0.0, 0.0) for x in xs}
-barres_tablier = [m.add_beam(tab[xs[i]], tab[xs[i + 1]], caisson, beton) for i in range(20)]
-pyl = [m.add_node(0.0, 0.0, z) for z in (-20.0, -10.0, 0.0, 10.0, 20.0, 30.0)]
-barres_pylone = [m.add_beam(pyl[i], pyl[i + 1], fut, beton) for i in range(5)]
-tete = pyl[-1]
+tablier = m.bars.line((-60.0, 0.0, 0.0), (60.0, 0.0, 0.0), 20, section=caisson, material=beton)
+tab = {n.x: n for n in tablier.nodes}                               # nœuds du tablier par abscisse
+pylone = m.bars.chain([m.nodes.add(0.0, 0.0, z) for z in (-20.0, -10.0, 0.0, 10.0, 20.0, 30.0)],
+                      section=fut, material=beton)
+pied, tete = pylone.nodes[0], pylone.nodes[-1]
 ancrages = [-48.0, -36.0, -24.0, -12.0, 12.0, 24.0, 36.0, 48.0]
-haubans = [m.add_truss(tete, tab[x], hauban, acier) for x in ancrages]
+haubans = [m.bars.add(tete, tab[x], section=hauban, material=acier, kind=BarKind.TRUSS) for x in ancrages]
 
-m.fix(pyl[0])                                                       # encastrement en pied de pylône
-m.add_support(tab[-60.0], dy=True, dz=True, rx=True)                # culées : appuis glissants
-m.add_support(tab[60.0], dy=True, dz=True, rx=True)
-m.add_rigid_link(pyl[2], [tab[0.0]], dx=True, dy=True, dz=True, rx=True, ry=False, rz=False)  # appui sur le pylône
+m.supports.fix(pied)                                                # encastrement en pied de pylône
+m.supports.add(tab[-60.0], block="dy dz rx")                        # culées : appuis glissants
+m.supports.add(tab[60.0], block="dy dz rx")
+m.links.rigid(pylone.nodes[2], [tab[0.0]], block="dx dy dz rx")     # appui sur le pylône
 
-m.add_self_weight(case=1)
-for b in barres_tablier:
-    m.add_udl(b, wz=-60e3, case=1)                                  # superstructures
-unitaires = [m.add_unit_prestress_case(h, P=1.0) for h in haubans]   # cas 2 à 9
-m.name_case(1, "permanent")
+G = m.cases.add("permanent", kind=CaseKind.PERMANENT)
+G.self_weight()
+G.udl(tablier.bars, wz=-60 * kN_m)                                  # superstructures
+unitaires = [m.cases.unit_prestress(h, name=f"hauban {i}", P=1.0) for i, h in enumerate(haubans, start=1)]
 
 # Réglage : flèche nulle sous charges permanentes aux huit points d'ancrage
-cibles = [dict(kind="displacement", id=tab[x], comp=2, value=0.0) for x in ancrages]
-t = m.tune_linear(base=[1], unknowns=unitaires, targets=cibles)
-print("tensions de réglage (cas unitaires) [MN] :", [round(v / 1e6, 4) for v in t["x"]])
-regle = m.add_combination([(1.0, 1)] + [(v, c) for v, c in zip(t["x"], unitaires)], name="permanent réglé")
+cibles = [Target(tab[x], "dz", 0.0) for x in ancrages]
+t = m.cables.tune_linear([G], unknowns=unitaires, targets=cibles)
+print("tensions de réglage (cas unitaires) [MN] :", [round(v / MN, 4) for v in t.x.tolist()])
+regle = m.combinations.add("permanent réglé", {G: 1.0, **{c: v for c, v in zip(unitaires, t.x.tolist())}})
 
 # Charge d'exploitation : 3 voies (LM1 réparti 9 + 2 x 2,5 kN/m2 x 3 m) sur la travée de droite
-m.add_point_load(tab[0.0], fz=0.0, case=20)
-for b in barres_tablier[10:]:
-    m.add_udl(b, wz=-(9e3 + 2 * 2.5e3) * 3.0, case=20)
-m.name_case(20, "exploitation travée droite")
+Q = m.cases.add("exploitation travée droite", kind=CaseKind.VARIABLE)
+Q.udl(tablier.bars[10:], wz=-(9 * kN_m2 + 2 * 2.5 * kN_m2) * 3.0)
 r = m.analyze(stations=5)
-perm = r.combo(regle)
-fmax = max(abs(perm.displacement(tab[x])[2]) for x in ancrages)
+perm = r[regle]
+fmax = max(abs(perm.displacement(tab[x]).uz) for x in ancrages)
 assert fmax < 1e-9
 print("permanent réglé : flèches aux ancrages nulles (|uz| < 1e-9 m)")
-print("efforts dans les haubans [kN] :", [round(perm.bar_forces(h)[0][1] / 1e3, 1) for h in haubans])
-print(f"pylône : N en pied {perm.bar_forces(barres_pylone[0])[0][1] / 1e3:.1f} kN, "
-      f"déplacement de la tête dx = {round(perm.displacement(tete)[0] * 1e3, 3) + 0.0:.3f} mm")
-q = r.case(20)
-print(f"exploitation : flèche maximale {min(q.displacement(n)[2] for n in tab.values()) * 1e3:.2f} mm, "
-      f"dx tête de pylône {q.displacement(tete)[0] * 1e3:.2f} mm, "
-      f"variation de tension max {max(abs(q.bar_forces(h)[0][1]) for h in haubans) / 1e3:.1f} kN")
+print("efforts dans les haubans [kN] :", [round(perm.forces(h).at(xi=0).N / kN, 1) for h in haubans])
+print(f"pylône : N en pied {perm.forces(pylone.bars[0]).at(xi=0).N / kN:.1f} kN, "
+      f"déplacement de la tête dx = {round(perm.displacement(tete).ux / mm, 3) + 0.0:.3f} mm")
+q = r[Q]
+print(f"exploitation : flèche maximale {min(q.displacement(n).uz for n in tablier.nodes) / mm:.2f} mm, "
+      f"dx tête de pylône {q.displacement(tete).ux / mm:.2f} mm, "
+      f"variation de tension max {max(abs(q.forces(h).at(xi=0).N) for h in haubans) / kN:.1f} kN")
 
-mo = m.modal(n_modes=5)
-for k in range(5):
-    f = mo.frequencies[k]
-    fr = mo.mass_ratio()[k]
-    print(f"mode {k + 1} : {f:6.3f} Hz, masses effectives X {fr[0] * 100:5.1f} %  Y {fr[1] * 100:5.1f} %  "
+mo = m.dynamics.modal(n_modes=5)
+ratios = mo.mass_ratio()                                            # (n_modes, 6) : dx dy dz rx ry rz
+for k, (f, fr) in enumerate(zip(mo.frequencies, ratios), start=1):  # modes numérotés à partir de 1
+    print(f"mode {k} : {f:6.3f} Hz, masses effectives X {fr[0] * 100:5.1f} %  Y {fr[1] * 100:5.1f} %  "
           f"Z {fr[2] * 100:5.1f} %")

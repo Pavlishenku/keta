@@ -1,4 +1,3 @@
-// Hot-rolled profile outlines — see profiles.h.
 #include "keta/profiles.h"
 
 #include <cctype>
@@ -18,9 +17,9 @@ std::vector<Vec3> filleted_polygon(const std::vector<Vec3>& c, const std::vector
       out.push_back(p);
       continue;
     }
-    const Vec3 u = (a - p).normalized(), v = (b - p).normalized();  // edge directions away from p
-    const double th = std::acos(std::max(-1.0, std::min(1.0, u.dot(v))));  // interior angle at p
-    const double t = r[k] / std::tan(th / 2);  // tangent length
+    const Vec3 u = (a - p).normalized(), v = (b - p).normalized();
+    const double th = std::acos(std::max(-1.0, std::min(1.0, u.dot(v))));
+    const double t = r[k] / std::tan(th / 2);
     require(t < (a - p).norm() && t < (b - p).norm(), "filleted polygon: fillet longer than its edge");
     const Vec3 pa = p + t * u, pb = p + t * v;
     const Vec3 bis = (u + v).normalized();
@@ -52,7 +51,7 @@ PolygonInertia polygon_inertia(const std::vector<Vec3>& ring) {
     Iyz += cr * (y0 * z1 + 2 * y0 * z0 + 2 * y1 * z1 + y1 * z0) / 24;
   }
   require(A != 0, "polygon inertia: zero area");
-  const double s = A < 0 ? -1.0 : 1.0;  // orientation
+  const double s = A < 0 ? -1.0 : 1.0;
   PolygonInertia p;
   p.A = s * A;
   p.yc = Sz / A;
@@ -74,11 +73,9 @@ std::vector<Vec3> outline_angle(double h, double t, double r1, double r2, int se
 
 std::vector<Vec3> outline_inp(double h, double b, double tw, double tf, double r1, double r2, double slope,
                               int seg) {
-  // flange inner face: thickness tf at y = b/4 from the toe, rising toward the web
-  const double yq = b / 2 - b / 4;  // abscissa (from the web axis) of the tf measurement
-  auto tin = [&](double y) { return tf + slope * (yq - y); };  // flange thickness at |y|
+  const double yq = b / 2 - b / 4;
+  auto tin = [&](double y) { return tf + slope * (yq - y); };
   const double ytoe = b / 2, yweb = tw / 2;
-  // bottom half, CCW from the bottom-left toe; then mirrored for the top
   const std::vector<Vec3> c = {{-ytoe, 0, 0},
                                {ytoe, 0, 0},
                                {ytoe, tin(ytoe), 0},
@@ -102,13 +99,10 @@ std::vector<Vec3> outline_upe(double h, double b, double tw, double tf, double r
 
 std::optional<std::vector<Vec3>> profile_outline(const std::string& designation) {
   const std::string k = normalize_designation(designation);
-  // EN 10056-1: L 100 x 100 x 10, r1 = 12, r2 = 6 mm
   if (k == "L100X10" || k == "L100X100X10") return outline_angle(0.100, 0.010, 0.012, 0.006);
-  // DIN 1025-1: I 100 (INP 100), h 100, b 50, tw 4.5, tf 6.8, r1 4.5, r2 2.7 mm, slope 14 %
   if (k == "I100" || k == "INP100") return outline_inp(0.100, 0.050, 0.0045, 0.0068, 0.0045, 0.0027);
-  // DIN 1026-2: UPE 100, h 100, b 55, tw 4.5, tf 7.5, r 10 mm
   if (k == "UPE100") return outline_upe(0.100, 0.055, 0.0045, 0.0075, 0.010);
   return std::nullopt;
 }
 
-}  // namespace keta
+}

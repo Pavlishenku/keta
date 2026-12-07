@@ -23,7 +23,6 @@ LaneDivision en_lane_division(double w) {
 
 Lm1Factors Lm1Factors::class1() { return {}; }
 Lm1Factors Lm1Factors::class2() {
-  // French NA 2nd class: TS 0.9/0.8/0.8... use the published alpha set
   Lm1Factors f;
   f.aQ[0] = 0.9;
   f.aQ[1] = 0.8;
@@ -34,10 +33,10 @@ Lm1Factors Lm1Factors::class2() {
 }
 
 namespace {
-constexpr double kQk[3] = {300e3, 200e3, 100e3};  // TS axle loads per lane rank [N]
-constexpr double kQ1k = 9.0e3;                    // lane-1 UDL [N/m^2]
-constexpr double kQok = 2.5e3;                    // other lanes UDL [N/m^2]
-}  // namespace
+constexpr double kQk[3] = {300e3, 200e3, 100e3};
+constexpr double kQ1k = 9.0e3;
+constexpr double kQok = 2.5e3;
+}
 
 ConvoyPattern lm1_tandem(int rank, const Lm1Factors& f) {
   require(rank >= 1 && rank <= 3, "LM1 TS exists on lanes 1..3 only");
@@ -72,20 +71,14 @@ Extremes lm1_lane_extreme(const InfluenceLine& il, int rank, double lane_width,
   return ex;
 }
 
-// ---------------- Fascicule 61 ----------------
-
 double fasc61_a_of_l(double l) {
   require(l > 0, "A(l): loaded length must be positive");
-  // 0.23 + 36/(l+12) t/m^2 -> N/m^2 (1 t/m^2 = 9810 N/m^2 g-standard 9.81;
-  // use 9.80665 kN base: 1 t = 9806.65 N)
   return (0.23 + 36.0 / (l + 12.0)) * 9806.65;
 }
 
 double fasc61_a1(int bridge_class, int n_loaded) {
   require(bridge_class >= 1 && bridge_class <= 3, "a1: class 1..3");
   require(n_loaded >= 1, "a1: at least one loaded lane");
-  // Fascicule 61 titre II, art. 4.2.2: class x loaded-lane count (>= 5 as 5);
-  // 2nd- and 3rd-class bridges are loaded on two lanes at most.
   static const double t1[5] = {1.0, 1.0, 0.9, 0.75, 0.7};
   static const double t2[2] = {1.0, 0.9};
   static const double t3[2] = {0.9, 0.8};
@@ -110,15 +103,12 @@ double fasc61_a2(int bridge_class, double lane_width) {
 double fasc61_a_lane_load(double l, int bridge_class, double lane_width) {
   double a1 = fasc61_a1(bridge_class, 1);
   double aA = a1 * fasc61_a_of_l(l);
-  // the floor (400 - 0.2 l) kg/m^2 = (400 - 0.2 l) * 9.80665 N/m^2
   const double floor_pa = (400.0 - 0.2 * l) * 9.80665;
   double A2 = std::max(aA, floor_pa);
   return A2 * fasc61_a2(bridge_class, lane_width) * lane_width;
 }
 
 ConvoyPattern fasc61_bc() {
-  // One file of two 30 t trucks: axles (front to rear) 6 t at 0, 12 t at 4.5 m,
-  // 12 t at 6.0 m; second truck 4.5 m behind the first's rear axle.
   ConvoyPattern c;
   double t = 9806.65;
   auto truck = [&](double x0) {
@@ -132,7 +122,6 @@ ConvoyPattern fasc61_bc() {
 }
 
 ConvoyPattern fasc61_bt() {
-  // Two 16 t-axle tandems (1.35 m spacing) — one file.
   ConvoyPattern c;
   double t = 9806.65;
   c.axles = {{0.0, 16 * t}, {1.35, 16 * t}};
@@ -140,7 +129,6 @@ ConvoyPattern fasc61_bt() {
 }
 
 ConvoyPattern fasc61_mc120() {
-  // Mc120: 110 t on two tracks of 6.10 m -> uniform segment.
   ConvoyPattern c;
   c.segments.push_back({0.0, 6.10, 110 * 9806.65});
   return c;
@@ -153,7 +141,7 @@ double fasc61_delta(double L, double G, double S) {
   return d;
 }
 
-}  // namespace keta
+}
 
 namespace keta {
 
@@ -161,8 +149,6 @@ ConvoyPattern rail_lm71(double alpha) {
   require(alpha >= 0.7 && alpha <= 1.5, "LM71: alpha out of the standard range");
   ConvoyPattern c;
   for (double x : {0.0, 1.6, 3.2, 4.8}) c.axles.emplace_back(x, alpha * 250e3);
-  // 80 kN/m tails starting 0.8 m outside the end axles (finite 20 m lengths;
-  // the sign-matched UDL beyond is the caller's udl_extreme business).
   c.segments.push_back({-0.8 - 20.0, 20.0, alpha * 80e3 * 20.0});
   c.segments.push_back({4.8 + 0.8, 20.0, alpha * 80e3 * 20.0});
   return c;
@@ -191,4 +177,4 @@ ConvoyPattern rail_hslm_b(int n, double d) {
   return c;
 }
 
-}  // namespace keta
+}

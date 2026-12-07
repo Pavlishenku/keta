@@ -1,4 +1,3 @@
-// Prestress losses at the level of a section — see section_losses.h.
 #include "keta/section_losses.h"
 
 #include <algorithm>
@@ -13,11 +12,8 @@ namespace keta::ec2 {
 
 namespace {
 
-// Concrete section: the rings (outer boundaries counter-clockwise, holes
-// clockwise) by Green's integrals of each ring, a hole counted negative, less
-// the displaced discs.
 PolygonInertia concrete_section(const std::vector<std::vector<Vec2>>& rings, const std::vector<DisplacedDisc>& discs) {
-  double A = 0, Sy = 0, Sz = 0, Iy = 0, Iz = 0, Iyz = 0;  // about the origin
+  double A = 0, Sy = 0, Sz = 0, Iy = 0, Iz = 0, Iyz = 0;
   for (const auto& ring : rings) {
     std::vector<Vec3> outline;
     for (const Vec2& p : ring) outline.emplace_back(p.x(), p.y(), 0.0);
@@ -31,7 +27,7 @@ PolygonInertia concrete_section(const std::vector<std::vector<Vec2>>& rings, con
     Iyz += sign * r.Iyz + a * r.yc * r.zc;
   }
   for (const DisplacedDisc& d : discs) {
-    const double y = d.centre.x(), z = d.centre.y(), own = d.area * d.area / (4 * kPi);  // about a diameter
+    const double y = d.centre.x(), z = d.centre.y(), own = d.area * d.area / (4 * kPi);
     A -= d.area;
     Sy -= d.area * z;
     Sz -= d.area * y;
@@ -51,9 +47,6 @@ PolygonInertia concrete_section(const std::vector<std::vector<Vec2>>& rings, con
   return g;
 }
 
-// Stress at (y, z) of the linear section g under (N, My, Mz) at the origin:
-// N / A + a (z - zc) + b (y - yc), the gradients from the centroidal moments
-// My_c = a Iy + b Iyz and Mz_c = -(a Iyz + b Iz).
 Vec2 stress_gradients(const PolygonInertia& g, const Vec3& action) {
   const double N = action(0), My = action(1) - N * g.zc, Mz = action(2) + N * g.yc;
   const double det = g.Iy * g.Iz - g.Iyz * g.Iyz;
@@ -64,8 +57,6 @@ double plane_stress(const PolygonInertia& g, const Vec3& action, double y, doubl
   return action(0) / g.A + ab(0) * (z - g.zc) + ab(1) * (y - g.yc);
 }
 
-// Distance from p to the boundaries of the rings, and whether p is inside
-// more outlines than voids.
 double distance_to_rings(const std::vector<std::vector<Vec2>>& rings, const Vec2& p) {
   double nearest = std::numeric_limits<double>::infinity();
   for (const auto& ring : rings)
@@ -83,7 +74,6 @@ bool inside_rings(const std::vector<std::vector<Vec2>>& rings, const Vec2& p) {
     if (point_in_polygon(ring, p)) outlines += polygon_area(ring) > 0 ? 1 : -1;
   return outlines > 0;
 }
-// A length below which a point is on a boundary: 1e-9 of the size of the rings.
 double boundary_tolerance(const std::vector<std::vector<Vec2>>& rings) {
   constexpr double kOnBoundary = 1e-9, kInf = std::numeric_limits<double>::infinity();
   Vec2 low(kInf, kInf), high(-kInf, -kInf);
@@ -96,24 +86,19 @@ double boundary_tolerance(const std::vector<std::vector<Vec2>>& rings) {
 }
 double radius(const DisplacedDisc& d) { return std::sqrt(d.area / kPi); }
 
-// A point reinforcement of the elastic section: a tendon, or a passive bar (a
-// bonded steel without initial strain).
 struct Steel {
   double y = 0, z = 0, A = 0, E = 0, eps0 = 0;
   bool bonded = true;
 };
 
-// A unit tensile force at the steel, as an action at the origin.
 Vec3 unit_force_at(const Steel& t) { return Vec3(1.0, t.z, -t.y); }
 
-// The section data shared by the service state and the losses: the concrete
-// of the rings and its steels — the tendons, then the bars counted.
 struct ElasticSection {
   const RcPolySection& s;
   std::vector<DisplacedDisc> discs;
   PolygonInertia concrete;
   double Ecm = 0;
-  double modular = 0;  // Ep / Ecm
+  double modular = 0;
   std::vector<Steel> steels;
 
   ElasticSection(const RcPolySection& section, double concrete_modulus, const PassiveSteel& bars = {})
@@ -133,13 +118,10 @@ struct ElasticSection {
       steels.push_back({b.y, b.z, bars.omega * b.w, s.steel.Es, b.eps0, true});
     }
   }
-  // The steels are the tendons alone unless bars were asked for.
   Eigen::Index size() const { return static_cast<Eigen::Index>(steels.size()); }
   const Steel& steel(Eigen::Index i) const { return steels[static_cast<std::size_t>(i)]; }
   const RcPolySection::Tendon& tendon(Eigen::Index i) const { return s.tendons[static_cast<std::size_t>(i)]; }
 
-  // Concrete stress at steel i per unit of stress in each steel j (the row
-  // of f_ij A_j), and under an action (N, My, Mz).
   Eigen::MatrixXd stress_per_steel_stress() const {
     Eigen::MatrixXd f(size(), size());
     for (Eigen::Index i = 0; i < size(); ++i)
@@ -153,25 +135,21 @@ struct ElasticSection {
     return sigma;
   }
 
-  // Steel stresses at equilibrium under `sustained`: the steel forces load
-  // the concrete, sigma_c = sigma_c(sustained) - F sigma, and a bonded steel
-  // follows it, sigma = E eps0 + (E / Ecm) sigma_c.
   Eigen::VectorXd steel_stresses(const Vec3& sustained) const {
-    if (size() == 0) return Eigen::VectorXd(0);  // plain concrete
+    if (size() == 0) return Eigen::VectorXd(0);
     const Eigen::MatrixXd f = stress_per_steel_stress();
     const Eigen::VectorXd sustained_stress = stress_under(sustained);
     Eigen::MatrixXd lhs = Eigen::MatrixXd::Identity(size(), size());
     Eigen::VectorXd rhs(size());
     for (Eigen::Index i = 0; i < size(); ++i) {
       rhs(i) = steel(i).E * steel(i).eps0;
-      if (!steel(i).bonded) continue;  // a frozen force
+      if (!steel(i).bonded) continue;
       const double ratio = steel(i).E / Ecm;
       lhs.row(i) += ratio * f.row(i);
       rhs(i) += ratio * sustained_stress(i);
     }
     return lhs.partialPivLu().solve(rhs);
   }
-  // What the concrete carries: `sustained` less the steel forces.
   Vec3 action_on_concrete(const Eigen::VectorXd& steel_stress, const Vec3& sustained) const {
     Vec3 action = sustained;
     for (Eigen::Index i = 0; i < size(); ++i) action -= steel(i).A * steel_stress(i) * unit_force_at(steel(i));
@@ -184,7 +162,7 @@ struct ElasticSection {
 
 std::vector<double> to_vector(const Eigen::VectorXd& v) { return std::vector<double>(v.data(), v.data() + v.size()); }
 
-}  // namespace
+}
 
 std::vector<DisplacedDisc> displaced_concrete(const RcPolySection& s, const PassiveSteel& bars) {
   std::vector<DisplacedDisc> discs;
@@ -227,8 +205,6 @@ PrestressServiceState prestress_service_state(const RcPolySection& s, double Ecm
   PrestressServiceState state;
   state.tendon_stress = to_vector(steel.head(tendons));
   state.bar_stress = to_vector(steel.tail(steel.size() - tendons));
-  // the plane of the concrete stresses: at the tendons, then at the vertices
-  // of the rings and at the points asked for
   const Vec3 action = e.action_on_concrete(steel, sustained);
   state.concrete_stress = to_vector(e.stress_under(action).head(tendons));
   constexpr double kInf = std::numeric_limits<double>::infinity();
@@ -270,7 +246,6 @@ SectionLosses section_losses(const RcPolySection& s, const LossState& state) {
   const Eigen::VectorXd stress = e.steel_stresses(state.sustained);
   const Eigen::VectorXd sigma_qp = e.concrete_stresses(stress, state.sustained);
 
-  // (1 + (E_i / Ecm)(1 + chi phi) F) dsig = causes, one column per cause
   const Eigen::MatrixXd f = e.stress_per_steel_stress();
   Eigen::MatrixXd coupling = Eigen::MatrixXd::Identity(n, n);
   Eigen::MatrixXd causes = Eigen::MatrixXd::Zero(n, 3);
@@ -284,8 +259,6 @@ SectionLosses section_losses(const RcPolySection& s, const LossState& state) {
   }
   const Eigen::MatrixXd parts = coupling.partialPivLu().solve(causes);
   const Eigen::VectorXd total = parts.rowwise().sum();
-  // the concrete after the losses, on its short-term modulus: the stress the
-  // decompression of each tendon has to undo
   const Eigen::VectorXd sigma_after = sigma_qp + f * total;
 
   SectionLosses out;
@@ -296,8 +269,6 @@ SectionLosses section_losses(const RcPolySection& s, const LossState& state) {
     l.shrinkage = parts(i, 1);
     l.relaxation = parts(i, 2);
     l.total = total(i);
-    // the steel after its loss: its strain while the concrete at its level,
-    // at the stress the losses left there, is unstressed (a bar is bonded)
     const bool bonded = i >= tendons || e.tendon(i).bonded;
     l.eps_p0_after = (stress(i) - total(i)) / e.steel(i).E - (bonded ? sigma_after(i) / state.Ecm : 0.0);
     if (i >= tendons) {
@@ -307,7 +278,6 @@ SectionLosses section_losses(const RcPolySection& s, const LossState& state) {
     l.elastic_shortening = e.modular * std::fabs(alone(i));
     out.tendons.push_back(l);
   }
-  // what the steels lose loads the concrete: the plane of its stress change
   Vec3 relief = Vec3::Zero();
   for (Eigen::Index i = 0; i < n; ++i) relief += e.steel(i).A * total(i) * unit_force_at(e.steel(i));
   const Vec2 ab = stress_gradients(e.concrete, relief);
@@ -333,7 +303,7 @@ RcPolySection after_losses(const RcPolySection& s, const std::vector<TendonLoss>
 
 RcPolySection after_losses(const RcPolySection& s, const SectionLosses& losses) {
   RcPolySection out = after_losses(s, losses.tendons);
-  if (losses.bars.empty()) return out;  // the bars were left out of the losses
+  if (losses.bars.empty()) return out;
   require(losses.bars.size() == s.bars.size(), "after_losses: one entry per bar");
   for (std::size_t i = 0; i < losses.bars.size(); ++i) out.bars[i].eps0 = losses.bars[i].eps_p0_after;
   return out;
@@ -362,4 +332,4 @@ std::vector<LossAtAge> prestress_loss_history(const RcPolySection& s, const Loss
   return out;
 }
 
-}  // namespace keta::ec2
+}

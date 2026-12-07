@@ -30,8 +30,6 @@ VecX from_nodes(const DofMap& d, const std::vector<Vec6>& f) {
   return x;
 }
 
-// The structure without the severed bars (their per-bar data and their own
-// span loads go with them).
 Model severed(const Model& model, const std::set<Id>& cut) {
   Model m = model;
   std::erase_if(m.bars, [&](const Bar& b) { return cut.count(b.id) != 0; });
@@ -43,7 +41,6 @@ Model severed(const Model& model, const std::set<Id>& cut) {
   return m;
 }
 
-// The lowered load vectors of the timed cases on one structure.
 struct Lowered {
   std::vector<VecX> rhs;
   std::vector<std::function<double(double)>> f;
@@ -74,7 +71,7 @@ std::vector<Vec6> static_state(const Model& m, const Lowered& L, double t) {
   return to_nodes(m, ctx.asm_.dofs, ctx.solve_displacements(cl));
 }
 
-}  // namespace
+}
 
 RuptureHistoryResults rupture_time_history(const Model& model, const std::vector<TimedCase>& loads,
                                            const RuptureHistoryOptions& opt) {
@@ -113,7 +110,6 @@ RuptureHistoryResults rupture_time_history(const Model& model, const std::vector
   out.static_intact = static_state(model, L1, 0.0);
   out.static_severed = static_state(post, L2, opt.steps * opt.dt);
 
-  // segment 1: the intact structure, 0 -> rupture step
   VecX u0 = opt.start_static ? from_nodes(a1.dofs, out.static_intact) : VecX::Zero(n1);
   VecX v0 = VecX::Zero(n1);
   std::vector<Vec6> ur(model.nodes.size(), Vec6::Zero()), vr = ur;
@@ -132,8 +128,6 @@ RuptureHistoryResults rupture_time_history(const Model& model, const std::vector
     ur = to_nodes(model, a1.dofs, u0);
   }
 
-  // a DOF free before the rupture and fixed after it (a node left without
-  // stiffness) must be at rest there: the state would be lost silently
   for (std::size_t n = 0; n < model.nodes.size(); ++n)
     for (int c = 0; c < 6; ++c)
       if (a1.dofs.free_of(static_cast<int>(n), c) >= 0 && a2.dofs.free_of(static_cast<int>(n), c) < 0 &&
@@ -141,7 +135,6 @@ RuptureHistoryResults rupture_time_history(const Model& model, const std::vector
         fail(who + ": node " + std::to_string(model.nodes[n].id) + " DOF " + std::to_string(c) +
              " loses its last stiffness at the rupture while moving (a member left hanging free)");
 
-  // segment 2: the severed structure from the rupture state
   const int rest = opt.steps - opt.rupture_step;
   const VecX u2 = from_nodes(a2.dofs, ur), v2 = from_nodes(a2.dofs, vr);
   const TimeHistoryResults s2 = time_integrate_from(
@@ -171,7 +164,6 @@ CorotDynResult corot_rupture_history(const Model& model, Id case_id, const std::
   const Model post = severed(model, cut);
   post.validate();
 
-  // segment 1: the intact structure
   CorotDynResult out;
   std::vector<Vec6> ur = opt.initial_displacement, vr(model.nodes.size(), Vec6::Zero());
   if (ur.empty()) ur.assign(model.nodes.size(), Vec6::Zero());
@@ -184,7 +176,6 @@ CorotDynResult corot_rupture_history(const Model& model, Id case_id, const std::
     vr = out.node_vel;
   }
 
-  // a DOF free before the rupture and fixed after it must be at rest there
   const Assembled a1 = assemble_elements(model, true), a2 = assemble_elements(post, true);
   for (std::size_t n = 0; n < model.nodes.size(); ++n)
     for (int c = 0; c < 6; ++c)
@@ -193,7 +184,6 @@ CorotDynResult corot_rupture_history(const Model& model, Id case_id, const std::
         fail(who + ": node " + std::to_string(model.nodes[n].id) + " DOF " + std::to_string(c) +
              " loses its last stiffness at the rupture while moving (a member left hanging free)");
 
-  // segment 2: the severed structure from the state reached
   CorotDynOptions o2 = opt;
   o2.steps = opt.steps - rupture_step;
   o2.initial_displacement = ur;
@@ -220,4 +210,4 @@ CorotDynResult corot_rupture_history(const Model& model, Id case_id, const std::
   return out;
 }
 
-}  // namespace keta
+}

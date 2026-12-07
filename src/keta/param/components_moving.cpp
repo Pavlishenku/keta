@@ -1,18 +1,3 @@
-// Moving-load family over keta's influence engine (influence.h,
-// influence_surface.h).
-//
-// Physics / units: SI throughout. An ordinate is the response per unit force
-// along D (|D| scales it); the canonical direction is gravity (0, 0, -1).
-// Geometric tolerance: max(ctx.tolerance, 1 mm), so line -> bar matching agrees
-// with the Assemble welder. The Moving Load abscissa is cumulative along the
-// path in line order; a line authored against the travel direction is still
-// emitted in its own orientation with its local position mirrored, so the
-// convoy lands on the same physical station the influence line uses.
-//
-// Engine route: the sweep is by the adjoint (one solve K w = g, then
-// eta_k = w.r_k per station, see keta::unit_load_sweep) instead of one
-// back-substitution per station. The factorization persists across recomputes
-// in a SharedFactorCache; a convoy sweep takes S >= 1 steps (S + 1 positions).
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -42,8 +27,6 @@ ModelRef model_of(const Tree& t) {
   throw ComponentError::missing("M");
 }
 
-// ---- response quantities ----
-
 enum class Cat { BarForce, Reaction, Displacement };
 struct Quantity {
   const char* name;
@@ -63,7 +46,6 @@ std::string lower(std::string s) {
   return s;
 }
 
-// Exact case first ("Rz" reaction vs "rz" rotation), then case-insensitive.
 const Quantity& parse_quantity(const std::string& raw) {
   std::string t = raw;
   t.erase(0, t.find_first_not_of(" \t\r\n"));
@@ -94,7 +76,6 @@ Id nearest_node(const Model& m, const Vec3& p) {
   return best;
 }
 
-// The bar whose segment passes nearest p, with the clamped projection xi.
 std::pair<Id, double> nearest_bar_station(const Model& m, const Vec3& p) {
   Id best = 0;
   double bd = HUGE_VAL, bt = 0;
@@ -147,8 +128,6 @@ Vec3 direction(const Tree& d_in, const char* who) {
   return d;
 }
 
-// Travel flags of a contiguous chain of lines: flipped[i] = the path runs from
-// the line's b to its a.
 std::vector<bool> path_flips(const std::vector<Line>& lines, double tol) {
   std::vector<bool> flipped(lines.size(), false);
   if (lines.size() < 2) return flipped;
@@ -181,9 +160,7 @@ void check_convoy(const ConvoySpec& c, const char* who) {
       throw ComponentError(std::string(who) + ": a convoy segment is not finite");
 }
 
-}  // namespace
-
-// ============================ Load Path ============================
+}
 
 ComponentInfo LoadPathNode::info() const {
   return {"keta.loadpath", "Load Path", "Analyze", "Ordered contiguous beams forming a moving-load travel line"};
@@ -197,7 +174,7 @@ Outputs<Value> LoadPathNode::solve(const SolveCtx& ctx, const std::vector<Tree>&
   PathSpec p;
   for (const Value& v : in_at(in, 0).non_nulls())
     if (const auto* b = v.get<BeamSpec>()) p.lines.push_back(b->line);
-  if (p.lines.empty()) return {Tree()};  // empty in, empty out (not an error)
+  if (p.lines.empty()) return {Tree()};
   for (std::size_t i = 0; i < p.lines.size(); ++i)
     if (!finite3(p.lines[i].a) || !finite3(p.lines[i].b))
       throw ComponentError("load path: beam " + std::to_string(i + 1) + " has a non-finite endpoint");
@@ -211,8 +188,6 @@ Outputs<Value> LoadPathNode::solve(const SolveCtx& ctx, const std::vector<Tree>&
   p.name = first_text(in_at(in, 1)).value_or("");
   return {single(Value::of(std::move(p)))};
 }
-
-// ============================ Influence Line ============================
 
 ComponentInfo InfluenceLineNode::info() const {
   return {"keta.influenceline", "Influence Line", "Analyze", "Influence line of a response as a unit load travels a path"};
@@ -268,7 +243,7 @@ Outputs<Value> InfluenceLineNode::solve(const SolveCtx& ctx, const std::vector<T
     try {
       out->line = influence_line(*model, lp, dir, tgt.response, cache->cache, &hooks);
     } catch (const Cancelled&) {
-      throw ComponentError::cancelled();  // polls sit outside the factorization: the cache stays coherent
+      throw ComponentError::cancelled();
     } catch (const std::exception& e) {
       cache->cache.invalidate();
       throw ComponentError(std::string("influence line: ") + e.what());
@@ -284,8 +259,6 @@ Outputs<Value> InfluenceLineNode::solve(const SolveCtx& ctx, const std::vector<T
   if (ctx.progress) ctx.progress->report(info().name, "done", 1.0);
   return {single(Value::of(InfluenceRef(std::move(out)))), xs, vs};
 }
-
-// ============================ Convoy ============================
 
 ComponentInfo ConvoyNode::info() const {
   return {"keta.convoy", "Convoy", "Analyze", "Axle + uniform-segment convoy load pattern"};
@@ -318,15 +291,13 @@ Outputs<Value> ConvoyNode::solve(const SolveCtx&, const std::vector<Tree>& in) c
   if (sl && sw) {
     if (!std::isfinite(ss) || !std::isfinite(*sl) || !std::isfinite(*sw))
       throw ComponentError("convoy: segment start / length / total load must all be finite");
-    if (*sl > 0) c.segments.push_back({ss, *sl, *sw});  // a non-positive length is inert
+    if (*sl > 0) c.segments.push_back({ss, *sl, *sw});
   }
   if (c.axles.empty() && c.segments.empty())
     throw ComponentError("convoy is empty: wire axle offsets/loads (O, F) or a segment (SL and SW)");
   c.name = first_text(in_at(in, 5)).value_or("");
   return {single(Value::of(std::move(c)))};
 }
-
-// ============================ Moving Load ============================
 
 ComponentInfo MovingLoadNode::info() const {
   return {"keta.movingload", "Moving Load", "Analyze", "Sweep a convoy along a path into per-position load cases"};
@@ -375,7 +346,6 @@ Outputs<Value> MovingLoadNode::solve(const SolveCtx& ctx, const std::vector<Tree
   for (const Value& v : in_at(in, 5).non_nulls())
     if (auto i = v.as_int()) perm.push_back(*i);
 
-  // Reference sweep: every axle enters and leaves.
   double min_off = 0, max_off = 0;
   for (const auto& [o, f] : convoy->axles) {
     min_off = std::min(min_off, o);
@@ -387,7 +357,6 @@ Outputs<Value> MovingLoadNode::solve(const SolveCtx& ctx, const std::vector<Tree
       max_off = std::max(max_off, s[0] + s[1]);
     }
   const double start = -max_off, end = ltot - min_off, dr = (end - start) / static_cast<double>(steps);
-  // Earliest line whose span contains p (a junction lands at the end of the earlier line).
   auto locate = [&](double p) {
     for (std::size_t i = 0; i < len.size(); ++i)
       if (p <= cum[i] + len[i] || i + 1 == len.size()) return std::make_pair(i, std::clamp((p - cum[i]) / len[i], 0.0, 1.0));
@@ -404,7 +373,7 @@ Outputs<Value> MovingLoadNode::solve(const SolveCtx& ctx, const std::vector<Tree
     bool emitted = false;
     for (const auto& [o, f] : convoy->axles) {
       const double p = r + o;
-      if (p < 0 || p > ltot) continue;  // off-path axles are dropped
+      if (p < 0 || p > ltot) continue;
       const auto [li, t] = locate(p);
       LoadSpec l;
       l.case_id = case_id;
@@ -428,7 +397,6 @@ Outputs<Value> MovingLoadNode::solve(const SolveCtx& ctx, const std::vector<Tree
         emitted = true;
       }
     }
-    // A position without load makes no combination (its case would not exist).
     if (!perm.empty() && emitted) {
       ComboSpec c;
       char buf[96];
@@ -441,8 +409,6 @@ Outputs<Value> MovingLoadNode::solve(const SolveCtx& ctx, const std::vector<Tree
   }
   return {loads, combos, xs};
 }
-
-// ============================ IL Extremes ============================
 
 ComponentInfo IlExtremesNode::info() const {
   return {"keta.ilextremes", "IL Extremes", "Analyze", "Worst-case response of an influence line under a convoy / UDL"};
@@ -471,7 +437,6 @@ Outputs<Value> IlExtremesNode::solve(const SolveCtx&, const std::vector<Tree>& i
     pat.axles = convoy->axles;
     pat.segments = convoy->segments;
     const Extremes e = convoy_extreme((*il)->line, pat, steps);
-    // An optional variable action: leaving it off is always possible.
     mx += std::max(e.max, 0.0);
     mn += std::min(e.min, 0.0);
   }
@@ -483,8 +448,6 @@ Outputs<Value> IlExtremesNode::solve(const SolveCtx&, const std::vector<Tree>& i
   }
   return {single(Value::number(mx)), single(Value::number(mn))};
 }
-
-// ============================ Influence Surface ============================
 
 ComponentInfo InfluenceSurfaceNode::info() const {
   return {"keta.influence_surface", "Influence Surface", "Analyze", "Influence surface of a response over a deck node grid"};
@@ -502,7 +465,6 @@ std::vector<PinSpec> InfluenceSurfaceNode::outputs() const {
 }
 Outputs<Value> InfluenceSurfaceNode::solve(const SolveCtx& ctx, const std::vector<Tree>& in) const {
   const ModelRef model = model_of(in_at(in, 0));
-  // One branch per grid row; each point snapped to the nearest model node.
   std::vector<std::vector<Id>> rows;
   for (const auto& kv : in_at(in, 1).branches()) {
     std::vector<Id> row;
@@ -530,7 +492,7 @@ Outputs<Value> InfluenceSurfaceNode::solve(const SolveCtx& ctx, const std::vecto
     try {
       surf = influence_surface(*model, g, dir, tgt.response, cache->cache, &hooks);
     } catch (const Cancelled&) {
-      throw;  // polls sit outside the factorization: the cache stays coherent
+      throw;
     } catch (...) {
       cache->cache.invalidate();
       throw;
@@ -551,4 +513,4 @@ Outputs<Value> InfluenceSurfaceNode::solve(const SolveCtx& ctx, const std::vecto
   return {vs, ps};
 }
 
-}  // namespace keta::param
+}

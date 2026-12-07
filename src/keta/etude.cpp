@@ -2,14 +2,13 @@
 
 #include <algorithm>
 #include <cmath>
+#include <unordered_map>
+
+#include "keta/element.h"
 
 namespace keta {
 
-// ===================== 6.1 — study sections (ETUDE) =====================
-
 double bar_axis_length(const Model& model, const Bar& bar) {
-  // Same axis the element (and therefore the station recovery) uses: the chord
-  // between the ECCENTRIC ends, see element.cpp.
   Vec3 pi = model.node(bar.ni).x + bar.ecc[0];
   Vec3 pj = model.node(bar.nj).x + bar.ecc[1];
   double L = (pj - pi).norm();
@@ -23,7 +22,6 @@ bool etude_step_is_legal(double lpas) {
   long n = std::lround(inv);
   if (n < 1) return false;
   if (std::fabs(inv - static_cast<double>(n)) > 1e-9 * static_cast<double>(n)) return false;
-  // Terminating-decimal denominator: n = 2^a * 5^b (1/3, 1/7 rejected, p.97).
   while (n % 2 == 0) n /= 2;
   while (n % 5 == 0) n /= 5;
   return n == 1;
@@ -33,7 +31,7 @@ void EtudePlan::insert(Id bar, double L, double x, bool effort, bool depla) {
   std::vector<StudySection>& v = bars_[bar];
   double tol = 1e-9 * std::max(L, 1.0);
   for (StudySection& s : v)
-    if (std::fabs(s.x - x) <= tol) {  // same section: merge the families
+    if (std::fabs(s.x - x) <= tol) {
       s.effort = s.effort || effort;
       s.depla = s.depla || depla;
       return;
@@ -62,22 +60,20 @@ void EtudePlan::add(const Model& model, const EtudeSpec& spec) {
   if (!effort && !depla) effort = depla = true;
 
   switch (spec.mode) {
-    case EtudeMode::Default:  // "addition aux sections définies PAR DEFAUT"
+    case EtudeMode::Default:
       bars_.clear();
       add_default(model);
       break;
-    case EtudeMode::Seul:  // "sans prise en compte des sections par défaut"
+    case EtudeMode::Seul:
       bars_.clear();
       break;
-    case EtudeMode::Sup:  // "addition aux sections DEJA definies"
+    case EtudeMode::Sup:
       break;
   }
 
   for (const EtudeLine& line : spec.lines) {
     std::vector<Id> ids;
     if (line.all) {
-      // TOUT over a model with no active bar (a deck that DESACTIVER TOUT
-      // before its PHASAGE) reaches nothing — not an input error.
       for (const Bar& b : model.bars) ids.push_back(b.id);
       if (ids.empty()) continue;
     } else {
@@ -86,10 +82,10 @@ void EtudePlan::add(const Model& model, const EtudeSpec& spec) {
     require(!ids.empty(), "ETUDE: empty bar list (use TOUT to reach every bar)");
 
     for (Id bid : ids) {
-      const Bar& b = model.bar(bid);  // typed error on an unknown bar
+      const Bar& b = model.bar(bid);
       double L = bar_axis_length(model, b);
       double tol = 1e-9 * std::max(L, 1.0);
-      std::vector<double> xs;  // in the line's own unit (relative or absolute)
+      std::vector<double> xs;
 
       if (line.step > 0) {
         double lo = 0, hi = line.absolute ? L : 1.0;
@@ -106,7 +102,7 @@ void EtudePlan::add(const Model& model, const EtudeSpec& spec) {
           require(etude_step_is_legal(line.step),
                   "ETUDE PAS " + std::to_string(line.step) +
                       ": a relative step must be an exact fraction 1/n of the bar "
-                      "(1/2, 1/5, 1/10 legal; 1/3, 1/7 not) [ST1 v24 p.97]");
+                      "(1/2, 1/5, 1/10 legal; 1/3, 1/7 not) [original manual p.97]");
           double cnt = span / line.step;
           long n = std::lround(cnt);
           require(n >= 1 && std::fabs(cnt - static_cast<double>(n)) <= 1e-9 * static_cast<double>(n),
@@ -117,7 +113,7 @@ void EtudePlan::add(const Model& model, const EtudeSpec& spec) {
           require(line.step <= span + tol, "ETUDE PAS: absolute step longer than the range");
           long n = static_cast<long>(std::floor(span / line.step + 1e-9));
           for (long k = 0; k <= n; ++k) xs.push_back(lo + line.step * static_cast<double>(k));
-          if (std::fabs(xs.back() - hi) > tol) xs.push_back(hi);  // the range end always studied
+          if (std::fabs(xs.back() - hi) > tol) xs.push_back(hi);
         }
       } else {
         require(!line.abscissas.empty(), "ETUDE: no abscissa given (SE liste2)");
@@ -155,8 +151,6 @@ std::map<Id, std::vector<double>> EtudePlan::stations_abs(StudyFamily which) con
   return out;
 }
 
-// ================ 6.2 — generalized stress (CONTRG) ================
-
 namespace {
 
 void set_rule(ContrgDef& def, const std::vector<Id>& bar_ids, const ContrgRule& rule) {
@@ -173,14 +167,12 @@ void set_rule(ContrgDef& def, const std::vector<Id>& bar_ids, const ContrgRule& 
 double lerp_coeff(double a, double b, double xx) { return a + (b - a) * xx; }
 
 double para_coeff(double cor, double cmi, double cex, double xx) {
-  // Interpolating parabola through (0, cor), (1/2, cmi), (1, cex) — p.101
-  // (whose printed constant term "c = cfex" is a typo, see etude.h).
   double a = 2.0 * (cor - 2.0 * cmi + cex);
   double b = -3.0 * cor + 4.0 * cmi - cex;
   return a * xx * xx + b * xx + cor;
 }
 
-}  // namespace
+}
 
 void ContrgDef::set_cte(const std::vector<Id>& bar_ids, const ContrgCoeffs& c) {
   ContrgRule r;
@@ -208,9 +200,7 @@ void ContrgDef::set_var_para(const std::vector<Id>& bar_ids, const ContrgCoeffs&
   set_rule(*this, bar_ids, r);
 }
 
-Station st1_signs(const Station& st) {
-  // every effort as ST1 lists it (the ST1 edition negates all six, in
-  // SPATIALE too; a CONTRG coefficient on TY reads the listed Ty)
+Station legacy_signs(const Station& st) {
   Station s = st;
   s.N = -st.N;
   s.Vy = -st.Vy;
@@ -258,15 +248,13 @@ ContrgCoeffs contrg_coeffs(const ContrgDef& def, Id bar, double xx) {
 
 double contrg_at(const ContrgDef& def, Id bar, double xx, const Station& st, bool include_cst) {
   ContrgCoeffs c = contrg_coeffs(def, bar, xx);
-  const Station s = def.convention == ForceConvention::St1 ? st1_signs(st) : st;
+  const Station s = def.convention == ForceConvention::Legacy ? legacy_signs(st) : st;
   double v = c.cfn * s.N + c.cfty * s.Vy + c.cftz * s.Vz + c.cfmx * s.T + c.cfmy * s.My +
              c.cfmz * s.Mz;
   if (include_cst) v += c.cst;
   require(finite(v), "CONTRG " + std::to_string(def.id) + ": non-finite generalized stress");
   return v;
 }
-
-// ================ 13.2 / 13.4 — ENV and ENV COMB ================
 
 SectionFibers section_fibers(const Section& sec) {
   SectionFibers f;
@@ -290,19 +278,18 @@ SectionFibers section_fibers(const Section& sec) {
     f.wz = std::max(0.0, -zmin);
     return f;
   }
-  // Fallback: symmetric fibers from the elastic moduli (Wely = Iy / z_max).
   const SectionProps& p = sec.props;
   require(p.Wely > 0 && p.Welz > 0,
           "CONTR: section " + std::to_string(sec.id) +
               " has neither stress points nor elastic moduli — extreme fibers "
-              "vy/wy/vz/wz are undefined (ST1 CARA p.66)");
+              "vy/wy/vz/wz are undefined (CARA, original manual p.66)");
   f.vz = f.wz = p.Iy / p.Wely;
   f.vy = f.wy = p.Iz / p.Welz;
   return f;
 }
 
 double fiber_sigma(const Model& model, const Bar& bar, const Station& st, ContrFiber fiber,
-                   bool st1_sign) {
+                   bool legacy_sign) {
   const Section& sec = model.section(bar.section);
   SectionFibers f = section_fibers(sec);
   double y = 0, z = 0;
@@ -321,13 +308,11 @@ double fiber_sigma(const Model& model, const Bar& bar, const Station& st, ContrF
   double s = st.N / p.A;
   if (p.Iy > 0) s += st.My * z / p.Iy;
   if (p.Iz > 0) s -= st.Mz * y / p.Iz;
-  return st1_sign ? -s : s;
+  return legacy_sign ? -s : s;
 }
 
 namespace {
 
-// Results share the model's bar order, so the caller's index is a hit in one
-// compare; the linear scan is only the fallback (mixed-shape sources).
 const BarResult& bar_result(const CaseResult& r, Id bar, std::size_t hint = 0) {
   if (hint < r.bars.size() && r.bars[hint].bar == bar) return r.bars[hint];
   for (const BarResult& br : r.bars)
@@ -358,7 +343,7 @@ double station_value(const Model& model, const EnvSpec& spec, const CaseResult& 
         default: return st.Mz;
       }
     case EnvWhat::Contr:
-      return fiber_sigma(model, model.bar(bar), st, spec.fiber, spec.sigma_st1_sign);
+      return fiber_sigma(model, model.bar(bar), st, spec.fiber, spec.sigma_legacy_sign);
     case EnvWhat::Contrg:
       require(spec.contrg != nullptr, "ENV CONTRG: no generalized stress given");
       return contrg_at(*spec.contrg, bar, xx, st, spec.contrg_include_cst);
@@ -374,9 +359,6 @@ double station_value(const Model& model, const EnvSpec& spec, const CaseResult& 
   fail("ENV: unsupported privileged quantity");
 }
 
-// One term of the box: the extreme contribution of a source, choosing the
-// favourable coefficient (cmin or cmax) and — for an ENV-of-ENV source — the
-// favourable alternative among the wrapped bound states.
 template <class F>
 double pick_corner(const EnvSource& s, F&& value_of, bool maximize, double& coef,
                    std::size_t& alt, bool skip_null = false) {
@@ -384,23 +366,20 @@ double pick_corner(const EnvSource& s, F&& value_of, bool maximize, double& coef
   const CaseResult* const* items = s.alts.empty() ? one : s.alts.data();
   std::size_t count = s.alts.empty() ? 1 : s.alts.size();
   require(finite(s.cmin) && finite(s.cmax), "ENV: non-finite source coefficient");
-  // skip_null (EnvSource): an alternative whose value is null here does not
-  // compete unless they all are
-  const bool by_raw = skip_null && count > 1 && s.raw.size() == count;
-  std::vector<double> vals(count), raws(count);
-  double scale = 0;
+  std::vector<double> vals(count);
   for (std::size_t a = 0; a < count; ++a) {
     require(items[a] != nullptr, "ENV: source without a result");
     vals[a] = value_of(*items[a]);
     require(finite(vals[a]), "ENV: non-finite source value");
-    raws[a] = by_raw ? value_of(*s.raw[a]) : vals[a];
-    scale = std::max(scale, std::fabs(raws[a]));
   }
   bool first = true;
   double best = 0;
   for (std::size_t a = 0; a < count; ++a) {
     const double v = vals[a];
-    if (skip_null && count > 1 && std::fabs(raws[a]) <= 1e-9 * scale) continue;
+    if (skip_null && count > 1 && !first && std::fabs(best) > static_cast<double>(1e-4f) &&
+        std::fabs(s.cmin * v) < static_cast<double>(1e-8f) &&
+        std::fabs(s.cmax * v) < static_cast<double>(1e-8f))
+      continue;
     for (double c : {s.cmin, s.cmax}) {
       double t = c * v;
       if (first || (maximize ? t > best : t < best)) {
@@ -424,7 +403,7 @@ Vec6 reaction_of(const CaseResult& r, Id node) {
   fail("ENV REAC: node " + std::to_string(node) + " carries no reaction");
 }
 
-}  // namespace
+}
 
 EnvSource env_source_of_env(const Envelope& e, double cmin, double cmax) {
   EnvSource s;
@@ -467,8 +446,6 @@ EnvRun env_run(const Model& model, const EnvSpec& spec, const std::vector<EnvSou
     out.min += pick_corner(sources[i], value_of, false, out.coef_min[i], out.alt_min[i], skip);
   }
 
-  // Companion states: the WHOLE state assembled with the very coefficients the
-  // extreme was taken at (consistent state, never mixed per-field extrema).
   std::vector<const CaseResult*> smax, smin;
   for (std::size_t i = 0; i < n; ++i) {
     smax.push_back(source_state(sources[i], out.alt_max[i]));
@@ -505,7 +482,6 @@ std::vector<EnvPoint> env_run_sections(const Model& model, const EnvSpec& spec,
   std::size_t n = sources.size();
   std::vector<EnvPoint> out;
 
-  // Every source shares the shape of the first one (same model, same stations).
   const CaseResult& shape = *source_state(sources.front(), 0);
 
   for (std::size_t bi = 0; bi < shape.bars.size(); ++bi) {
@@ -513,9 +489,9 @@ std::vector<EnvPoint> env_run_sections(const Model& model, const EnvSpec& spec,
     if (br.stations.empty()) continue;
     if (spec.what == EnvWhat::Contrg) {
       require(spec.contrg != nullptr, "ENV CONTRG: no generalized stress given");
-      if (!spec.contrg->defined_for(br.bar)) continue;  // p.101: partial definition is legal
+      if (!spec.contrg->defined_for(br.bar)) continue;
     }
-    if (spec.what == EnvWhat::Press && br.soil_p.empty()) continue;  // no Winkler bed here
+    if (spec.what == EnvWhat::Press && br.soil_p.empty()) continue;
     double L = bar_axis_length(model, model.bar(br.bar));
 
     for (std::size_t k = 0; k < br.stations.size(); ++k) {
@@ -537,7 +513,6 @@ std::vector<EnvPoint> env_run_sections(const Model& model, const EnvSpec& spec,
         p.min += pick_corner(sources[i], value_of, false, p.coef_min[i], p.alt_min[i],
                              sources[i].skip_null);
       }
-      // Concomitant station state, assembled at the same corner.
       p.st_max.x = p.st_min.x = p.x;
       for (std::size_t i = 0; i < n; ++i) {
         const Station& a = station_of(*source_state(sources[i], p.alt_max[i]), br.bar, k, bi);
@@ -566,4 +541,181 @@ std::vector<EnvPoint> env_run_sections(const Model& model, const EnvSpec& spec,
   return out;
 }
 
-}  // namespace keta
+namespace {
+
+Station scaled(const Station& s, double c) {
+  Station o;
+  o.x = s.x;
+  o.N = c * s.N;
+  o.Vy = c * s.Vy;
+  o.Vz = c * s.Vz;
+  o.T = c * s.T;
+  o.My = c * s.My;
+  o.Mz = c * s.Mz;
+  o.defl = c * s.defl;
+  o.rot = c * s.rot;
+  return o;
+}
+
+void add_to(Station& acc, const Station& s) {
+  acc.N += s.N;
+  acc.Vy += s.Vy;
+  acc.Vz += s.Vz;
+  acc.T += s.T;
+  acc.My += s.My;
+  acc.Mz += s.Mz;
+  acc.defl += s.defl;
+  acc.rot += s.rot;
+}
+
+}
+
+DeplaConcom env_run_depla(const Model& model, int comp, const std::vector<DeplaTerm>& terms) {
+  require(comp >= 0 && comp < 6, "ENV DEPLA: component out of range (0..5)");
+  require(!terms.empty(), "ENV DEPLA: no sources");
+  for (const DeplaTerm& t : terms) {
+    require(!t.empty(), "ENV DEPLA: a term without alternative");
+    for (const DeplaAlt& a : t) {
+      require((a.r != nullptr) != (a.env != nullptr), "ENV DEPLA: an alternative needs one source");
+      require(finite(a.c), "ENV DEPLA: non-finite source coefficient");
+    }
+  }
+  model.index();
+  DeplaConcom out;
+  out.comp = comp;
+
+  auto pick = [&](const DeplaTerm& t, auto&& value, bool maximize) -> std::ptrdiff_t {
+    std::ptrdiff_t best = -1;
+    double bv = 0;
+    for (std::size_t a = 0; a < t.size(); ++a) {
+      double v = 0;
+      if (!value(t[a], v)) continue;
+      v *= t[a].c;
+      if (best < 0 || (maximize ? v > bv : v < bv)) {
+        best = static_cast<std::ptrdiff_t>(a);
+        bv = v;
+      }
+    }
+    return best;
+  };
+
+  for (std::size_t k = 0; k < model.nodes.size(); ++k) {
+    const Id nid = model.nodes[k].id;
+    auto state = [&](const DeplaAlt& a, Vec6& d) {
+      if (a.r) {
+        if (k >= a.r->node_disp.size()) return false;
+        d = a.r->node_disp[k];
+        return true;
+      }
+      auto it = a.env->nodes.find(nid);
+      if (it == a.env->nodes.end()) return false;
+      d = a.hi ? it->second.second : it->second.first;
+      return true;
+    };
+    Vec6 lo = Vec6::Zero(), hi = Vec6::Zero();
+    bool any = false;
+    for (const DeplaTerm& t : terms) {
+      auto value = [&](const DeplaAlt& a, double& v) {
+        Vec6 d;
+        if (!state(a, d)) return false;
+        v = d(comp);
+        return true;
+      };
+      const std::ptrdiff_t imin = pick(t, value, false), imax = pick(t, value, true);
+      if (imin < 0) continue;
+      Vec6 d;
+      state(t[static_cast<std::size_t>(imin)], d);
+      lo += t[static_cast<std::size_t>(imin)].c * d;
+      state(t[static_cast<std::size_t>(imax)], d);
+      hi += t[static_cast<std::size_t>(imax)].c * d;
+      any = true;
+    }
+    if (any) out.nodes[nid] = {lo, hi};
+  }
+
+  std::unordered_map<Id, Mat3> rot_t;
+  for (const Bar& b : model.bars)
+    rot_t[b.id] = bar_rotation(model.node(b.ni).x, model.node(b.nj).x, b.roll).transpose();
+  std::vector<std::pair<Id, std::vector<double>>> shape;
+  for (const DeplaTerm& t : terms) {
+    for (const DeplaAlt& a : t) {
+      if (a.r) {
+        for (const BarResult& br : a.r->bars) {
+          std::vector<double> xs;
+          for (const Station& st : br.stations) xs.push_back(st.x);
+          shape.emplace_back(br.bar, std::move(xs));
+        }
+      } else {
+        for (const EnvPoint& p : a.env->points) {
+          if (shape.empty() || shape.back().first != p.bar) shape.emplace_back(p.bar, std::vector<double>{});
+          shape.back().second.push_back(p.x);
+        }
+      }
+      break;
+    }
+    if (!shape.empty()) break;
+  }
+  for (const auto& [bar, xs] : shape) {
+    auto rt = rot_t.find(bar);
+    if (rt == rot_t.end()) continue;
+    const Mat3& Rt = rt->second;
+    for (std::size_t k = 0; k < xs.size(); ++k) {
+      auto station = [&](const DeplaAlt& a, Station& st) {
+        if (a.r) {
+          for (const BarResult& br : a.r->bars)
+            if (br.bar == bar) {
+              if (k >= br.stations.size()) return false;
+              st = br.stations[k];
+              return true;
+            }
+          return false;
+        }
+        for (const EnvPoint& p : a.env->points)
+          if (p.bar == bar && p.station == k) {
+            st = a.hi ? p.st_max : p.st_min;
+            return true;
+          }
+        return false;
+      };
+      auto value = [&](const DeplaAlt& a, double& v) {
+        Station st;
+        if (!station(a, st)) return false;
+        v = comp < 3 ? (Rt * st.defl)(comp) : (Rt * st.rot)(comp - 3);
+        return true;
+      };
+      EnvPoint p;
+      p.bar = bar;
+      p.station = k;
+      p.x = xs[k];
+      p.st_min.x = p.st_max.x = p.x;
+      bool any = false;
+      for (std::size_t ti = 0; ti < terms.size(); ++ti) {
+        const DeplaTerm& t = terms[ti];
+        const std::ptrdiff_t imin = pick(t, value, false), imax = pick(t, value, true);
+        if (imin < 0) continue;
+        const DeplaAlt& amin = t[static_cast<std::size_t>(imin)];
+        const DeplaAlt& amax = t[static_cast<std::size_t>(imax)];
+        Station smin, smax;
+        station(amin, smin);
+        station(amax, smax);
+        add_to(p.st_min, scaled(smin, amin.c));
+        add_to(p.st_max, scaled(smax, amax.c));
+        p.coef_min.push_back(amin.c);
+        p.coef_max.push_back(amax.c);
+        p.alt_min.push_back(static_cast<std::size_t>(imin));
+        p.alt_max.push_back(static_cast<std::size_t>(imax));
+        any = true;
+      }
+      if (!any) continue;
+      auto global = [&](const Station& st) {
+        return comp < 3 ? (Rt * st.defl)(comp) : (Rt * st.rot)(comp - 3);
+      };
+      p.min = global(p.st_min);
+      p.max = global(p.st_max);
+      out.points.push_back(std::move(p));
+    }
+  }
+  return out;
+}
+
+}

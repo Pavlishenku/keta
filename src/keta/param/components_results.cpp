@@ -1,4 +1,3 @@
-// Combination Family and Envelope components.
 #include <algorithm>
 #include <cctype>
 #include <set>
@@ -9,14 +8,11 @@ namespace keta::param {
 
 namespace {
 
-// Plain defaults applied when the matching pin is unwired — ordinary inputs,
-// no design code is built in.
 constexpr double kPermUnfav = 1.35;
 constexpr double kPermFav = 1.0;
 constexpr double kVarFactor = 1.5;
 constexpr double kPsi = 0.7;
 
-// Integer ids of a pin, duplicates dropped (first occurrence kept).
 std::vector<std::int64_t> ids_dedup(const Tree& t) {
   std::vector<std::int64_t> out;
   std::set<std::int64_t> seen;
@@ -25,8 +21,6 @@ std::vector<std::int64_t> ids_dedup(const Tree& t) {
   return out;
 }
 
-// Station quantity selector: a case-insensitive name or an int 0..5, in the
-// Station force order N, Vy, Vz, Mt, My, Mz.
 int station_quantity(const Value& v) {
   if (const std::string* s = v.as_text()) {
     std::string k;
@@ -56,15 +50,12 @@ double station_force(const Station& st, int k) {
   }
 }
 
-// The dominant-source label: its own name, else C{id} / LC{id}.
 std::string source_label(const EnvSource& s) {
   if (!s.name.empty()) return s.name;
   return (s.is_combo ? "C" : "LC") + std::to_string(s.id);
 }
 
-}  // namespace
-
-// ============================ Combination Family ============================
+}
 
 ComponentInfo ComboFamilyNode::info() const {
   return {"keta.combo_family", "Combination Family", "Analyze", "Generatively expand a family of load combinations"};
@@ -104,13 +95,11 @@ Outputs<Value> ComboFamilyNode::solve(const SolveCtx&, const std::vector<Tree>& 
     cb.append(Path::single(0), Value::of(std::move(c)));
   };
   const std::pair<double, const char*> signs[] = {{gs, "+"}, {gi, "-"}};
-  // Two permanent-only combinations: unfavourable (G+) then favourable (G-).
   for (const auto& [g, tag] : signs) {
     std::vector<std::pair<double, Id>> terms;
     for (std::int64_t p : perm) terms.emplace_back(g, p);
     emit(std::string("G") + tag, std::move(terms));
   }
-  // Each leading variable case: G+ then G-, leader at GV, the others at GV*psi.
   for (std::size_t i = 0; i < vars.size(); ++i)
     for (const auto& [g, tag] : signs) {
       std::vector<std::pair<double, Id>> terms;
@@ -122,8 +111,6 @@ Outputs<Value> ComboFamilyNode::solve(const SolveCtx&, const std::vector<Tree>& 
     }
   return {cb};
 }
-
-// ============================ Envelope ============================
 
 ComponentInfo EnvelopeNode::info() const {
   return {"keta.envelope", "Envelope", "Analyze", "Min/max envelope with the dominant source behind each extremum"};
@@ -148,13 +135,12 @@ Outputs<Value> EnvelopeNode::solve(const SolveCtx&, const std::vector<Tree>& in)
       break;
     }
   if (!analyzed) throw ComponentError::missing("R");
-  int q = 4;  // My
+  int q = 4;
   {
     const auto vals = input_or_empty(in, 1).non_nulls();
     if (!vals.empty()) q = station_quantity(vals.front());
   }
 
-  // Over the combinations when there are any, else over the load cases.
   const StaticResults& res = analyzed->results;
   const bool is_combo = !res.combos.empty();
   const std::vector<CaseResult>& chosen = is_combo ? res.combos : res.cases;
@@ -171,7 +157,7 @@ Outputs<Value> EnvelopeNode::solve(const SolveCtx&, const std::vector<Tree>& in)
   } catch (const std::exception& e) {
     throw ComponentError(std::string("envelope failed: ") + e.what());
   }
-  out->analyzed = analyzed;  // the section-stress envelope, on demand
+  out->analyzed = analyzed;
 
   Tree mn, mx, dmn, dmx;
   const auto& lo = out->env.lo;
@@ -188,4 +174,4 @@ Outputs<Value> EnvelopeNode::solve(const SolveCtx&, const std::vector<Tree>& in)
   return {single(Value::of(EnvelopeRef(std::move(out)))), mn, mx, dmn, dmx};
 }
 
-}  // namespace keta::param
+}

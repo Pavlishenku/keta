@@ -42,14 +42,13 @@ LoadCase modal_inertia_case(const Model& model, const ModalResults& modal, const
 }
 
 namespace {
-// the 8 vertices of the tangent octagon in units of g, deviations (a, b)
 std::vector<std::pair<double, double>> octagon(double sa, double sb, double rho) {
   const double p = std::sqrt(2 * (1 + rho)), q = std::sqrt(2 * (1 - rho));
   const std::pair<double, double> A{sa, sb * (p - 1)}, B{sa * (p - 1), sb}, C{sa * (1 - q), sb}, D{sa, sb * (1 - q)};
   auto neg = [](std::pair<double, double> v) { return std::make_pair(-v.first, -v.second); };
-  return {A, B, C, neg(D), neg(A), neg(B), neg(C), D};  // around the polygon
+  return {A, B, C, neg(D), neg(A), neg(B), neg(C), D};
 }
-}  // namespace
+}
 
 std::vector<Eigen::VectorXd> equiprobable_polyhedron(const Eigen::VectorXd& m, const Eigen::MatrixXd& S, double g) {
   const Eigen::Index k = m.size();
@@ -71,13 +70,12 @@ std::vector<Eigen::VectorXd> equiprobable_polyhedron(const Eigen::VectorXd& m, c
     const Eigen::VectorXd a = es.eigenvectors().col(act[0]) * std::sqrt(es.eigenvalues()(act[0]));
     return {m + g * a, m - g * a};
   }
-  if (r < k) {  // rank 2 of 3: the tangent octagon of the planar ellipse, principal frame
+  if (r < k) {
     const Eigen::VectorXd a1 = es.eigenvectors().col(act[0]) * std::sqrt(es.eigenvalues()(act[0]));
     const Eigen::VectorXd a2 = es.eigenvectors().col(act[1]) * std::sqrt(es.eigenvalues()(act[1]));
     for (const auto& [x, y] : octagon(1, 1, 0)) out.push_back(m + g * (x * a1 + y * a2));
     return out;
   }
-  // full rank: the octagon of every coordinate plane, the rest concomitant
   for (Eigen::Index a = 0; a < k; ++a)
     for (Eigen::Index b = a + 1; b < k; ++b) {
       const double sa = std::sqrt(S(a, a)), sb = std::sqrt(S(b, b)), rho = S(a, b) / (sa * sb);
@@ -105,10 +103,10 @@ WindLoopResult wind_nonlinear_loop(const Model& model, Id permanent_case, const 
   if (permanent_case != 0) base = model.load_case(permanent_case).loads;
   const LoadCase mean = mean_buffeting_case(model, spec, 1, "mean");
   base.insert(base.end(), mean.loads.begin(), mean.loads.end());
-  // a second-order static of `loads` on a copy of the model: (result, target value)
   auto so_static = [&](const std::vector<Load>& loads) {
     Model w = model;
     w.cases.clear();
+    w.combos.clear();
     w.cases.push_back({1, "wind loop", loads});
     SecondOrderOptions so;
     so.tol_rel_du = 1e-13;
@@ -127,7 +125,6 @@ WindLoopResult wind_nonlinear_loop(const Model& model, Id permanent_case, const 
     mo.axial_state = &N;
     const ModalResults modal = solve_modal(model, mo);
     const MultiBuffetingResults b = spectral_buffeting_multi(model, modal, spec, {target});
-    // the peak: modal LRC on the target, as inertia loads
     const Assembled asm_ = assemble_elements(model);
     const int f = asm_.dofs.free_ix[static_cast<std::size_t>(asm_.dofs.full(model.node_index(target.node), target.comp))];
     require(f >= 0, "wind loop: the target degree of freedom is restrained");
@@ -155,4 +152,4 @@ WindLoopResult wind_nonlinear_loop(const Model& model, Id permanent_case, const 
   return out;
 }
 
-}  // namespace keta
+}

@@ -1,4 +1,5 @@
 #include "keta/cable_tuning.h"
+#include "keta/errors.h"
 
 #include <algorithm>
 #include <cmath>
@@ -44,7 +45,6 @@ double target_value(const Model& model, const CaseResult& r, const TuningTarget&
 }
 
 namespace {
-// the QP of one tuning step: results r = b + A x
 VecX solve_tuning_qp(const MatX& A, const VecX& b, const std::vector<TuningUnknown>& unk,
                      const std::vector<TuningTarget>& tg) {
   const Eigen::Index n = A.cols();
@@ -106,16 +106,12 @@ VecX solve_tuning_qp(const MatX& A, const VecX& b, const std::vector<TuningUnkno
   const VecX e = Eigen::Map<const VecX>(ev.data(), static_cast<Eigen::Index>(ev.size()));
   const VecX d = Eigen::Map<const VecX>(iv.data(), static_cast<Eigen::Index>(iv.size()));
   if (!other) {
-    // exact: as many independent equal targets as unknowns
     require(E.rows() == n, "tuning: " + std::to_string(E.rows()) + " equal targets for " + std::to_string(n) +
                                " unknowns — add costs (optimised) or fitted targets (best fit)");
     const Eigen::FullPivLU<MatX> lu(E);
     require(lu.isInvertible(), "tuning: the targets do not determine the unknowns (singular influence matrix)");
     return lu.solve(e);
   }
-  // augment with the equalities' penalty (zero on the feasible set: the
-  // optimum is unchanged) so that G is definite whenever the problem has a
-  // unique solution
   if (E.rows() > 0) {
     const MatX EtE = E.transpose() * E;
     const double rho = std::max(G.diagonal().cwiseAbs().maxCoeff(), 1e-300) / EtE.diagonal().maxCoeff();
@@ -124,7 +120,7 @@ VecX solve_tuning_qp(const MatX& A, const VecX& b, const std::vector<TuningUnkno
   }
   return solve_qp(G, a, E, e, I, d).x;
 }
-}  // namespace
+}
 
 TuningResult tune_linear(const Model& model, const std::vector<Id>& base_cases,
                          const std::vector<TuningUnknown>& unknowns, const std::vector<TuningTarget>& targets) {
@@ -169,7 +165,7 @@ TuningResult tune_cables(const Model& model, Id case_id, const std::vector<Tunin
   require(!cables.empty() && !targets.empty(), "tune_cables: cables and targets needed");
   Model w = model;
   std::vector<std::size_t> bi;
-  std::vector<double> scale;  // per unknown: the length the finite-difference step is relative to
+  std::vector<double> scale;
   const std::vector<double> l0 = resolve_cable_l0(w);
   VecX x(static_cast<Eigen::Index>(cables.size()));
   for (std::size_t j = 0; j < cables.size(); ++j) {
@@ -196,7 +192,6 @@ TuningResult tune_cables(const Model& model, Id case_id, const std::vector<Tunin
       require(bi[i] != bi[j], "tune_cables: bar " + std::to_string(cables[j].case_id) + " is an unknown twice");
   bool has_cables = false;
   for (const Bar& b : w.bars) has_cables |= b.kind == BarKind::Cable;
-  // the responses of a set of unknowns
   auto evaluate = [&](const VecX& L, CaseResult* state) {
     Model t = w;
     LoadCase& lc = t.cases[static_cast<std::size_t>(&t.load_case(case_id) - t.cases.data())];
@@ -234,7 +229,7 @@ TuningResult tune_cables(const Model& model, Id case_id, const std::vector<Tunin
       if (state) *state = res;
       return v;
     }
-    if (!has_cables) {  // lack-of-fit unknowns alone: the linear statics
+    if (!has_cables) {
       StaticOptions so;
       so.stations_per_bar = opt.statics.stations_per_bar;
       Model t1 = t;
@@ -272,9 +267,6 @@ TuningResult tune_cables(const Model& model, Id case_id, const std::vector<Tunin
   TuningResult out;
   const Eigen::Index m = static_cast<Eigen::Index>(targets.size()), n = x.size();
   VecX v = evaluate(x, nullptr);
-  // the scale of each target quantity (a zero target included): its start
-  // value, and for a translation the size of the model (its bounding-box
-  // diagonal) — a deviation is measured against the structure
   VecX v_start = v.cwiseAbs();
   {
     Vec3 lo = Vec3::Constant(std::numeric_limits<double>::infinity()), hi = -lo;
@@ -289,7 +281,7 @@ TuningResult tune_cables(const Model& model, Id case_id, const std::vector<Tunin
         v_start(i) = std::max(v_start(i), diag);
   }
   MatX J(m, n);
-  bool step_targets = false;  // fitted or bounded targets: convergence also on the step
+  bool step_targets = false;
   for (const TuningTarget& tg : targets) step_targets |= tg.mode != TuningTarget::Mode::Equal;
   bool any_cost = false;
   for (const TuningUnknown& c : cables) any_cost |= c.cost > 0;
@@ -299,7 +291,6 @@ TuningResult tune_cables(const Model& model, Id case_id, const std::vector<Tunin
     return std::string(kinds[static_cast<int>(tg.kind)]) + " " + std::to_string(tg.id) + "/" + std::to_string(tg.comp);
   };
   for (int it = 0;; ++it) {
-    // converged: every equal target met (and the step settled)
     bool done = it > 0 && (!step_targets || last_step <= opt.tol);
     for (Eigen::Index i = 0; i < m && done; ++i)
       if (targets[static_cast<std::size_t>(i)].mode == TuningTarget::Mode::Equal) {
@@ -311,8 +302,7 @@ TuningResult tune_cables(const Model& model, Id case_id, const std::vector<Tunin
       out.iterations = it;
       break;
     }
-    require(it < opt.max_iter, "tune_cables: no convergence");
-    // central differences of the true coupled solve
+    require_converged(it < opt.max_iter, "tune_cables: no convergence", it);
     for (Eigen::Index j = 0; j < n; ++j) {
       const double h = cables[static_cast<std::size_t>(j)].kind == TuningUnknown::Kind::CableLength
                            ? 1e-6 * std::fabs(x(j))
@@ -322,15 +312,12 @@ TuningResult tune_cables(const Model& model, Id case_id, const std::vector<Tunin
       xm(j) -= h;
       J.col(j) = (evaluate(xp, nullptr) - evaluate(xm, nullptr)) / (2 * h);
     }
-    // rank of the equal targets (square or over-determined, no cost): a
-    // dependent set is named, never resolved by a silent choice
     std::vector<Eigen::Index> eq;
     for (Eigen::Index i = 0; i < m; ++i)
       if (targets[static_cast<std::size_t>(i)].mode == TuningTarget::Mode::Equal) eq.push_back(i);
     if (!any_cost && static_cast<Eigen::Index>(eq.size()) >= n) {
       MatX Je(static_cast<Eigen::Index>(eq.size()), n);
       for (std::size_t r = 0; r < eq.size(); ++r) Je.row(static_cast<Eigen::Index>(r)) = J.row(eq[r]);
-      // columns scaled to unit norm: the units of the unknowns do not count
       VecX cn = Je.colwise().norm().transpose();
       for (Eigen::Index j = 0; j < n; ++j) Je.col(j) /= cn(j) > 0 ? cn(j) : 1.0;
       Eigen::JacobiSVD<MatX> svd(Je, Eigen::ComputeFullU | Eigen::ComputeFullV);
@@ -349,7 +336,6 @@ TuningResult tune_cables(const Model& model, Id case_id, const std::vector<Tunin
              "] are dependent and the unknowns (bars) [" + un_names + "] are not determined by them");
       }
     }
-    // the step: the tuning QP on the linearisation, unknowns shifted to x
     std::vector<TuningUnknown> du = cables;
     for (Eigen::Index j = 0; j < n; ++j) {
       TuningUnknown& u = du[static_cast<std::size_t>(j)];
@@ -358,7 +344,6 @@ TuningResult tune_cables(const Model& model, Id case_id, const std::vector<Tunin
       u.ref -= x(j);
     }
     const VecX dx = solve_tuning_qp(J, v, du, targets);
-    // damped by the true response (halving while the equal-target misfit grows)
     auto misfit = [&](const VecX& vv) {
       double s = 0;
       for (Eigen::Index i = 0; i < m; ++i)
@@ -386,4 +371,4 @@ TuningResult tune_cables(const Model& model, Id case_id, const std::vector<Tunin
   return out;
 }
 
-}  // namespace keta
+}

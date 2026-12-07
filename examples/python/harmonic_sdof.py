@@ -17,90 +17,89 @@ against that closed form, three ways:
   * at resonance the amplitude is F/(2*zeta*k) -- the static response amplified
     by the resonance factor 1/(2*zeta) -- and the phase lags by exactly 90 deg.
 
-Damping is one modal ratio (zeta=); zetas=[...] or rayleigh=(a, b) are the other
-choices. The case index is the 0-based DENSE index of the load case (case=0 is
-the first case), not its user id.
+The damping is a keta.params.Damping: one modal ratio (zeta=) here; per_mode=
+(one ratio per mode) and rayleigh=(alpha, beta) are the other forms. The load
+pattern is the load case itself.
 
 Run after building the extension:
-    cmake --build build --target _keta   (then PYTHONPATH=build/python)
+    cmake --build build --target keta_python   (then PYTHONPATH=build/python)
     python examples/python/harmonic_sdof.py
 """
 
+from __future__ import annotations
+
 import math
 
-import keta as k
+import keta
+from keta.kinds import CaseKind
+from keta.params import Damping
+from keta.units import GPa, N, deg, kg, mm
 
-E = 210e9          # Young's modulus (Pa)
-A = 0.01           # axial area (m^2)
-L = 2.0            # bar length (m)
-MASS = 500.0       # lumped tip mass (kg)
-F = 1000.0         # harmonic tip force amplitude (N)
-ZETA = 0.03        # modal damping ratio (3 % of critical)
+E = 210 * GPa
+A = 0.01
+L = 2.0
+MASS = 500 * kg
+F = 1000 * N
+ZETA = 0.03
+UM = 1e-3 * mm
 
-stiffness = E * A / L                     # k = E*A/L
-w_n = math.sqrt(stiffness / MASS)         # natural angular frequency
-f_n = w_n / (2.0 * math.pi)               # natural frequency (Hz)
+stiffness = E * A / L
+w_n = math.sqrt(stiffness / MASS)
+f_n = w_n / (2.0 * math.pi)
 
-m = k.Model()
-# A material with NO density -> a massless bar; the only inertia is the tip mass.
-mat = m.add_material(E, nu=0.3)
-sec = m.add_section_props(sx=A, iy=8e-5, iz=8e-5, ix=1e-6)
+m = keta.Model()
+mat = m.materials.add(E=E, nu=0.3)
+sec = m.sections.props(A=A, Iy=8e-5, Iz=8e-5, J=1e-6)
 
-n1 = m.add_node(0.0, 0.0, 0.0)
-n2 = m.add_node(L, 0.0, 0.0)
-m.add_beam(n1, n2, section=sec, material=mat)
+n1 = m.nodes.add(0.0, 0.0, 0.0)
+n2 = m.nodes.add(L, 0.0, 0.0)
+m.bars.add(n1, n2, section=sec, material=mat)
 
-# Clamp the base; leave the tip free ONLY in dx -> a pure one-DOF axial oscillator.
-m.fix(n1)
-m.add_support(n2, dy=True, dz=True, rx=True, ry=True, rz=True)
-m.add_point_mass(n2, MASS)
+m.supports.fix(n1)
+m.supports.roller(n2, free="dx")
+m.masses.add(n2, MASS)
 
-# The harmonic excitation: a unit-pattern axial force at the tip, load case 1.
-m.add_point_load(n2, fx=F, case=1)
+force = m.cases.add("harmonic tip force", kind=CaseKind.VARIABLE)
+force.point(n2, fx=F)
 
 problems = m.validate()
 assert not problems, problems
 
-# A sweep from 0 (static) through resonance to well beyond it. Point i = 0 is
-# w = 0 (the static limit) and point i = 20 lands exactly on f_n (resonance).
 freqs = [f_n * i / 20.0 for i in range(0, 41)]
-h = m.harmonic(case=0, freqs=freqs, zeta=ZETA)
-print(h)
+h = m.dynamics.harmonic(force, frequencies=freqs, damping=Damping(zeta=ZETA))
+print(f"harmonic sweep: {len(h.frequencies)} frequencies in [{freqs[0]:.3f}, {freqs[-1]:.3f}] Hz, "
+      f"{h.n_modes} mode(s)")
 
+amplitude = h.amplitude(n2, "dx")
+phase = h.phase(n2, "dx")
 
-def frf_exact(w):
+def frf_exact(w: float) -> float:
     """Exact SDOF FRF magnitude |u(w)|."""
     c = 2.0 * ZETA * math.sqrt(stiffness * MASS)
     return F / math.sqrt((stiffness - MASS * w * w) ** 2 + (c * w) ** 2)
 
-
-# 1. The whole sweep matches the closed-form FRF.
 worst = 0.0
-for fi, f in enumerate(freqs):
-    got = h.amplitude_at(fi, n2, 0)           # dx amplitude at node 2
+for f, got in zip(freqs, amplitude):
     want = frf_exact(2.0 * math.pi * f)
-    worst = max(worst, abs(got - want) / want)
+    worst = max(worst, abs(float(got) - want) / want)
 print(f"\nsweep vs exact SDOF FRF : worst relative error = {worst:.2e}")
 assert worst < 1e-9, f"FRF off by {worst:.2e}"
 
-# 2. Static limit (w -> 0): amplitude F/k, in phase with the load.
 static = F / stiffness
-amp0 = h.amplitude_at(0, n2, 0)
-phase0 = h.phase(0, n2, 0)
-print(f"\nstatic amplitude (w=0)  : {amp0 * 1e6:9.4f} um   (F/k = {static * 1e6:.4f} um)")
-print(f"static phase            : {math.degrees(phase0):9.4f} deg  (expect 0)")
+amp0, phase0 = float(amplitude[0]), float(phase[0])
+print(f"\nstatic amplitude (w=0)  : {amp0 / UM:9.4f} um   (F/k = {static / UM:.4f} um)")
+print(f"static phase            : {phase0 / deg:9.4f} deg  (expect 0)")
 assert abs(amp0 - static) / static < 1e-9
 assert abs(phase0) < 1e-6
 
-# 3. Resonance: peak amplitude F/(2*zeta*k) and a 90 deg phase lag.
-peak_f, peak_amp = h.peak(n2, 0)
+peak_f, peak_amp = h.peak(n2, "dx")
 resonant = F / (2.0 * ZETA * stiffness)
 amplification = peak_amp / static
-phase_res = h.phase(20, n2, 0)                # index 20 sits on f_n
+phase_res = float(phase[20])
 print(f"\npeak at                 : {peak_f:9.4f} Hz  (f_n = {f_n:.4f} Hz)")
-print(f"peak amplitude          : {peak_amp * 1e6:9.4f} um   (F/(2*zeta*k) = {resonant * 1e6:.4f} um)")
+print(f"peak amplitude          : {peak_amp / UM:9.4f} um   (F/(2*zeta*k) = {resonant / UM:.4f} um)")
 print(f"resonance amplification : {amplification:9.4f}      (1/(2*zeta) = {1.0 / (2.0 * ZETA):.4f})")
-print(f"phase at resonance      : {math.degrees(phase_res):9.4f} deg  (expect -90)")
+print(f"phase at resonance      : {phase_res / deg:9.4f} deg  (expect -90)")
 assert abs(peak_f - f_n) / f_n < 1e-9, "peak should sit on the natural frequency"
 assert abs(peak_amp - resonant) / resonant < 1e-3, "peak amplitude off"
 assert abs(amplification - 1.0 / (2.0 * ZETA)) / (1.0 / (2.0 * ZETA)) < 1e-3

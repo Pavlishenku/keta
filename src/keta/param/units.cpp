@@ -1,4 +1,3 @@
-// Display units (see units.h).
 #include "keta/param/units.h"
 
 #include <array>
@@ -33,7 +32,6 @@ const char* name_of(const Names<E, N>& t, E e) {
   return "";
 }
 
-// Error wording: unknown variant `X`, expected one of `A`, `B`, `C`.
 template <class E, std::size_t N>
 void read(const json::Value& v, const char* key, const Names<E, N>& t, E& out) {
   const json::Value* x = v.get(key);
@@ -49,10 +47,9 @@ void read(const json::Value& v, const char* key, const Names<E, N>& t, E& out) {
   fail(std::string("units.") + key + ": unknown variant `" + x->as_string() + "`, expected one of " + list);
 }
 
-// Scale tables indexed by the enum value, in declaration order.
 constexpr double k3[] = {1.0, 1e-3, 1e-6};
 
-}  // namespace
+}
 
 double factor(ForceUnit u) { return k3[static_cast<int>(u)]; }
 double factor(MomentUnit u) { return k3[static_cast<int>(u)]; }
@@ -133,4 +130,4 @@ DisplayUnits DisplayUnits::from_json(const json::Value& v) {
   return d;
 }
 
-}  // namespace keta::param
+}

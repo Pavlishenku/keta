@@ -1,4 +1,4 @@
-<!doctype html><html lang="fr"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width, initial-scale=1"/><title>Programmation des données — Manuel d&#x27;utilisation de l&#x27;API Python — keta</title><meta name="description" content="Les données d&#x27;un calcul keta sont un programme Python : variables, expressions mathématiques, boucles, conditions, fonctions et structures de données sont …"/><link rel="canonical" href="https://pavlishenku.github.io/keta/fr/manuel/21-programmation-des-donnees.html"/><link rel="alternate" hreflang="fr" href="https://pavlishenku.github.io/keta/fr/manuel/21-programmation-des-donnees.html"/><link rel="alternate" hreflang="en" href="https://pavlishenku.github.io/keta/en/manual/21-programming-the-data.html"/><link rel="stylesheet" href="../../assets/fonts.css"/><link rel="stylesheet" href="../../assets/katex/katex.min.css"/><link rel="stylesheet" href="../../assets/site.css"/></head><body><header class="bandeau"><div class="bandeau-int"><a class="nom" href="../../fr/index.html">keta</a><nav><a href="../../fr/index.html">Accueil</a><a href="../../fr/manuel/index.html" class="actif">Manuel d'utilisation</a><a href="../../fr/principes/index.html">Principes de calcul</a><a href="../../fr/manuel/commandes.html">Aide-mémoire</a></nav><span class="langue"><b>FR</b> · <a href="../../en/manual/21-programming-the-data.html" hreflang="en">English</a></span></div></header><div class="cadre"><nav class="table-nav"><div class="doc"><a href="../../fr/manuel/index.html">Manuel d'utilisation de l'API Python</a></div><div class="partie">Présentation et installation</div><ol><li><a href="../../fr/manuel/01-presentation-de-keta.html"><span class="n">1</span>Présentation de keta</a></li><li><a href="../../fr/manuel/02-installation.html"><span class="n">2</span>Installation</a></li><li><a href="../../fr/manuel/03-unites-reperes-et-conventions-de-signe.html"><span class="n">3</span>Unités, repères et conventions de signe</a></li><li><a href="../../fr/manuel/04-organisation-d-un-calcul.html"><span class="n">4</span>Organisation d'un calcul</a></li></ol><div class="partie">Description des commandes</div><ol><li><a href="../../fr/manuel/05-commandes-generales.html"><span class="n">5</span>Commandes générales</a></li><li><a href="../../fr/manuel/06-description-de-la-geometrie.html"><span class="n">6</span>Description de la géométrie</a></li><li><a href="../../fr/manuel/07-materiaux.html"><span class="n">7</span>Matériaux</a></li><li><a href="../../fr/manuel/08-precontrainte.html"><span class="n">8</span>Précontrainte</a></li><li><a href="../../fr/manuel/09-activation-selective.html"><span class="n">9</span>Activation sélective</a></li><li><a href="../../fr/manuel/10-domaine-d-etude.html"><span class="n">10</span>Domaine d'étude</a></li><li><a href="../../fr/manuel/11-chargements-fixes.html"><span class="n">11</span>Chargements fixes</a></li><li><a href="../../fr/manuel/12-charges-d-exploitation.html"><span class="n">12</span>Charges d'exploitation</a></li><li><a href="../../fr/manuel/13-phasage-de-construction.html"><span class="n">13</span>Phasage de construction</a></li><li><a href="../../fr/manuel/14-dynamique.html"><span class="n">14</span>Dynamique</a></li><li><a href="../../fr/manuel/15-vent.html"><span class="n">15</span>Vent</a></li><li><a href="../../fr/manuel/16-flambement-et-non-linearite-geometrique.html"><span class="n">16</span>Flambement et non-linéarité géométrique</a></li><li><a href="../../fr/manuel/17-liaisons-non-lineaires-sols-et-materiaux-non-lineaires.html"><span class="n">17</span>Liaisons non linéaires, sols et matériaux non linéaires</a></li><li><a href="../../fr/manuel/18-calcul-au-feu.html"><span class="n">18</span>Calcul au feu</a></li><li><a href="../../fr/manuel/19-enveloppes-et-combinaisons.html"><span class="n">19</span>Enveloppes et combinaisons</a></li><li><a href="../../fr/manuel/20-rappel-des-donnees-et-edition-des-resultats.html"><span class="n">20</span>Rappel des données et édition des résultats</a></li><li class="courant"><a href="../../fr/manuel/21-programmation-des-donnees.html"><span class="n">21</span>Programmation des données</a><ol class="sections"><li><a href="#s21.1"><span class="n">21.1</span>Présentation</a></li><li><a href="#s21.2"><span class="n">21.2</span>Variables et expressions</a></li><li><a href="#s21.3"><span class="n">21.3</span>Listes et dictionnaires d'identifiants</a></li><li><a href="#s21.4"><span class="n">21.4</span>Boucles et conditions</a></li><li><a href="#s21.5"><span class="n">21.5</span>Fonctions</a></li><li><a href="#s21.6"><span class="n">21.6</span>Récupération des résultats dans des variables</a></li><li><a href="#s21.7"><span class="n">21.7</span>Gestion des erreurs</a></li></ol></li><li><a href="../../fr/manuel/22-outils-de-verification-de-sections.html"><span class="n">22</span>Outils de vérification de sections</a></li></ol><div class="partie">Exemples complets commentés</div><ol><li><a href="../../fr/manuel/23-cadre-ferme-sur-sol-elastique.html"><span class="n">23</span>Cadre fermé sur sol élastique</a></li><li><a href="../../fr/manuel/24-pont-a-haubans.html"><span class="n">24</span>Pont à haubans</a></li></ol><div class="partie">Exemples d'application</div><ol><li><a href="../../fr/manuel/25-console-de-timoshenko.html"><span class="n">25</span>Console de Timoshenko</a></li><li><a href="../../fr/manuel/26-poutre-encastree-sur-appui-intermediaire.html"><span class="n">26</span>Poutre encastrée sur appui intermédiaire</a></li><li><a href="../../fr/manuel/27-portique-deux-fois-hyperstatique.html"><span class="n">27</span>Portique deux fois hyperstatique</a></li><li><a href="../../fr/manuel/28-cadre-en-l-soumis-a-un-gradient-thermique.html"><span class="n">28</span>Cadre en L soumis à un gradient thermique</a></li><li><a href="../../fr/manuel/29-treillis-plan-articule.html"><span class="n">29</span>Treillis plan articulé</a></li><li><a href="../../fr/manuel/30-fils-suspendus-sous-action-thermique.html"><span class="n">30</span>Fils suspendus sous action thermique</a></li><li><a href="../../fr/manuel/31-longrine-sur-sol-elastique-chargee-a-son-extremite.html"><span class="n">31</span>Longrine sur sol élastique chargée à son extrémité</a></li><li><a href="../../fr/manuel/32-flambement-d-une-colonne-telescopique.html"><span class="n">32</span>Flambement d'une colonne télescopique</a></li><li><a href="../../fr/manuel/33-elastica-d-un-mat-comprime.html"><span class="n">33</span>Élastica d'un mât comprimé</a></li><li><a href="../../fr/manuel/34-frequences-propres-d-une-poutre-portant-une-annexe.html"><span class="n">34</span>Fréquences propres d'une poutre portant une annexe</a></li><li><a href="../../fr/manuel/35-treillis-de-sierpinski.html"><span class="n">35</span>Treillis de Sierpiński</a></li></ol><div class="partie">Annexes</div><ol><li><a href="../../fr/manuel/a-principes-de-calcul.html"><span class="n">A</span>Principes de calcul</a></li><li><a href="../../fr/manuel/b-formats-des-resultats.html"><span class="n">B</span>Formats des résultats</a></li><li><a href="../../fr/manuel/c-fonctionnalites-en-attente-d-interface-python.html"><span class="n">C</span>Fonctionnalités en attente d'interface Python</a></li></ol></nav><main><h1 class="chapitre" id="c21"><span class="chap-label">Chapitre 21 </span><span class="chap-titre">Programmation des données</span></h1>
+<!doctype html><html lang="fr"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width, initial-scale=1"/><title>Programmation des données — Manuel d&#x27;utilisation de l&#x27;API Python — keta</title><meta name="description" content="Les données d&#x27;un calcul keta sont un programme Python : variables, expressions mathématiques, boucles, conditions, fonctions et structures de données sont …"/><link rel="canonical" href="https://pavlishenku.github.io/keta/fr/manuel/21-programmation-des-donnees.html"/><link rel="alternate" hreflang="fr" href="https://pavlishenku.github.io/keta/fr/manuel/21-programmation-des-donnees.html"/><link rel="alternate" hreflang="en" href="https://pavlishenku.github.io/keta/en/manual/21-programming-the-data.html"/><link rel="stylesheet" href="../../assets/fonts.css"/><link rel="stylesheet" href="../../assets/katex/katex.min.css"/><link rel="stylesheet" href="../../assets/site.css"/></head><body><header class="bandeau"><div class="bandeau-int"><a class="nom" href="../../fr/index.html">keta</a><nav><a href="../../fr/index.html">Accueil</a><a href="../../fr/manuel/index.html" class="actif">Manuel d'utilisation</a><a href="../../fr/principes/index.html">Principes de calcul</a><a href="../../fr/manuel/commandes.html">Aide-mémoire</a></nav><span class="langue"><b>FR</b> · <a href="../../en/manual/21-programming-the-data.html" hreflang="en">English</a></span></div></header><div class="cadre"><nav class="table-nav"><div class="doc"><a href="../../fr/manuel/index.html">Manuel d'utilisation de l'API Python</a></div><div class="partie">Présentation et installation</div><ol><li><a href="../../fr/manuel/01-presentation-de-keta.html"><span class="n">1</span>Présentation de keta</a></li><li><a href="../../fr/manuel/02-installation.html"><span class="n">2</span>Installation</a></li><li><a href="../../fr/manuel/03-unites-reperes-et-conventions-de-signe.html"><span class="n">3</span>Unités, repères et conventions de signe</a></li><li><a href="../../fr/manuel/04-organisation-d-un-calcul.html"><span class="n">4</span>Organisation d'un calcul</a></li></ol><div class="partie">Description des commandes</div><ol><li><a href="../../fr/manuel/05-commandes-generales.html"><span class="n">5</span>Commandes générales</a></li><li><a href="../../fr/manuel/06-description-de-la-geometrie.html"><span class="n">6</span>Description de la géométrie</a></li><li><a href="../../fr/manuel/07-materiaux.html"><span class="n">7</span>Matériaux</a></li><li><a href="../../fr/manuel/08-precontrainte.html"><span class="n">8</span>Précontrainte</a></li><li><a href="../../fr/manuel/09-activation-selective.html"><span class="n">9</span>Activation sélective</a></li><li><a href="../../fr/manuel/10-domaine-d-etude.html"><span class="n">10</span>Domaine d'étude</a></li><li><a href="../../fr/manuel/11-chargements-fixes.html"><span class="n">11</span>Chargements fixes</a></li><li><a href="../../fr/manuel/12-charges-d-exploitation.html"><span class="n">12</span>Charges d'exploitation</a></li><li><a href="../../fr/manuel/13-phasage-de-construction.html"><span class="n">13</span>Phasage de construction</a></li><li><a href="../../fr/manuel/14-dynamique.html"><span class="n">14</span>Dynamique</a></li><li><a href="../../fr/manuel/15-vent.html"><span class="n">15</span>Vent</a></li><li><a href="../../fr/manuel/16-flambement-et-non-linearite-geometrique.html"><span class="n">16</span>Flambement et non-linéarité géométrique</a></li><li><a href="../../fr/manuel/17-liaisons-non-lineaires-sols-et-materiaux-non-lineaires.html"><span class="n">17</span>Liaisons non linéaires, sols et matériaux non linéaires</a></li><li><a href="../../fr/manuel/18-calcul-au-feu.html"><span class="n">18</span>Calcul au feu</a></li><li><a href="../../fr/manuel/19-enveloppes-et-combinaisons.html"><span class="n">19</span>Enveloppes et combinaisons</a></li><li><a href="../../fr/manuel/20-rappel-des-donnees-et-edition-des-resultats.html"><span class="n">20</span>Rappel des données et édition des résultats</a></li><li class="courant"><a href="../../fr/manuel/21-programmation-des-donnees.html"><span class="n">21</span>Programmation des données</a><ol class="sections"><li><a href="#s21.1"><span class="n">21.1</span>Présentation</a></li><li><a href="#s21.2"><span class="n">21.2</span>Variables et expressions</a></li><li><a href="#s21.3"><span class="n">21.3</span>Listes et dictionnaires d'entités</a></li><li><a href="#s21.4"><span class="n">21.4</span>Boucles et conditions</a></li><li><a href="#s21.5"><span class="n">21.5</span>Fonctions</a></li><li><a href="#s21.6"><span class="n">21.6</span>Récupération des résultats dans des variables</a></li><li><a href="#s21.7"><span class="n">21.7</span>Unités</a></li><li><a href="#s21.8"><span class="n">21.8</span>Entités typées et cas nommés</a></li><li><a href="#s21.9"><span class="n">21.9</span>Relire le modèle</a></li><li><a href="#s21.10"><span class="n">21.10</span>Tableaux numpy et pandas</a></li><li><a href="#s21.11"><span class="n">21.11</span>Gestion des erreurs</a></li></ol></li><li><a href="../../fr/manuel/22-outils-de-verification-de-sections.html"><span class="n">22</span>Outils de vérification de sections</a></li></ol><div class="partie">Exemples complets commentés</div><ol><li><a href="../../fr/manuel/23-cadre-ferme-sur-sol-elastique.html"><span class="n">23</span>Cadre fermé sur sol élastique</a></li><li><a href="../../fr/manuel/24-pont-a-haubans.html"><span class="n">24</span>Pont à haubans</a></li></ol><div class="partie">Exemples d'application</div><ol><li><a href="../../fr/manuel/25-console-de-timoshenko.html"><span class="n">25</span>Console de Timoshenko</a></li><li><a href="../../fr/manuel/26-poutre-encastree-sur-appui-intermediaire.html"><span class="n">26</span>Poutre encastrée sur appui intermédiaire</a></li><li><a href="../../fr/manuel/27-portique-deux-fois-hyperstatique.html"><span class="n">27</span>Portique deux fois hyperstatique</a></li><li><a href="../../fr/manuel/28-cadre-en-l-soumis-a-un-gradient-thermique.html"><span class="n">28</span>Cadre en L soumis à un gradient thermique</a></li><li><a href="../../fr/manuel/29-treillis-plan-articule.html"><span class="n">29</span>Treillis plan articulé</a></li><li><a href="../../fr/manuel/30-fils-suspendus-sous-action-thermique.html"><span class="n">30</span>Fils suspendus sous action thermique</a></li><li><a href="../../fr/manuel/31-longrine-sur-sol-elastique-chargee-a-son-extremite.html"><span class="n">31</span>Longrine sur sol élastique chargée à son extrémité</a></li><li><a href="../../fr/manuel/32-flambement-d-une-colonne-telescopique.html"><span class="n">32</span>Flambement d'une colonne télescopique</a></li><li><a href="../../fr/manuel/33-elastica-d-un-mat-comprime.html"><span class="n">33</span>Élastica d'un mât comprimé</a></li><li><a href="../../fr/manuel/34-frequences-propres-d-une-poutre-portant-une-annexe.html"><span class="n">34</span>Fréquences propres d'une poutre portant une annexe</a></li><li><a href="../../fr/manuel/35-treillis-de-sierpinski.html"><span class="n">35</span>Treillis de Sierpiński</a></li></ol><div class="partie">Annexes</div><ol><li><a href="../../fr/manuel/a-principes-de-calcul.html"><span class="n">A</span>Principes de calcul</a></li><li><a href="../../fr/manuel/b-formats-des-resultats.html"><span class="n">B</span>Formats des résultats</a></li><li><a href="../../fr/manuel/c-fonctionnalites-en-attente-d-interface-python.html"><span class="n">C</span>Fonctionnalités en attente d'interface Python</a></li><li><a href="../../fr/manuel/d-passer-de-la-1-0-a-la-2-0.html"><span class="n">D</span>Passer de la 1.0 à la 2.0</a></li></ol></nav><main><h1 class="chapitre" id="c21"><span class="chap-label">Chapitre 21 </span><span class="chap-titre">Programmation des données</span></h1>
 
 <h2 id="s21.1"><span class="num">21.1</span> Présentation<a class="ancre" href="#s21.1" aria-hidden="true">#</a></h2>
 <p>Les données d'un calcul keta sont un programme Python : variables, expressions mathématiques,
@@ -15,20 +15,24 @@ I = 0.4 * h**3 / 12</pre>
 <p>Le module <code>math</code> fournit les fonctions usuelles (<code>sqrt</code>, <code>sin</code>,
 <code>cos</code>, <code>exp</code>, <code>log</code>, <code>pi</code>, …).</p>
 
-<h2 id="s21.3"><span class="num">21.3</span> Listes et dictionnaires d'identifiants<a class="ancre" href="#s21.3" aria-hidden="true">#</a></h2>
-<p>Les identifiants renvoyés par les méthodes <code>add_…</code> se rangent dans des listes ou des
+<h2 id="s21.3"><span class="num">21.3</span> Listes et dictionnaires d'entités<a class="ancre" href="#s21.3" aria-hidden="true">#</a></h2>
+<p>Les entités renvoyées par les méthodes de création se rangent dans des listes ou des
 dictionnaires, qui tiennent lieu de listes nommées d'objets :</p>
-<pre class="court">noeuds = [m.add_node(L * i / n, 0, 0) for i in range(n + 1)]
-barres = [m.add_beam(noeuds[i], noeuds[i + 1], sec, mat) for i in range(n)]
+<pre class="court">noeuds = [m.nodes.add(L * i / n, 0, 0) for i in range(n + 1)]
+barres = [m.bars.add(noeuds[i], noeuds[i + 1], section=sec, material=mat) for i in range(n)]
 piles = {"P1": noeuds[4], "P2": noeuds[8]}
 travee_centrale = barres[4:8]</pre>
-
+<p>Pour une file de barres alignées, <code>m.bars.line</code> crée d'un coup les nœuds et les
+barres et rend les deux listes :</p>
+<pre class="court">ligne = m.bars.line((0, 0, 0), (L, 0, 0), n=n, section=sec, material=mat)
+ligne.nodes, ligne.bars                          # n + 1 nœuds, n barres
+p1 = ligne.nodes.at(x=4 * L / n)                 # le nœud de la file à cette abscisse</pre>
 <h2 id="s21.4"><span class="num">21.4</span> Boucles et conditions<a class="ancre" href="#s21.4" aria-hidden="true">#</a></h2>
 <pre class="court">for i, nd in enumerate(noeuds):
     if i in (0, n):
-        m.add_support(nd, dz=True)
+        m.supports.add(nd, block="dz")
     elif i % 4 == 0:
-        m.add_support(nd, kz=50e6)</pre>
+        m.supports.add(nd, springs={"dz": 50e6})</pre>
 <p>Les instructions <code>break</code> et <code>continue</code> interrompent une boucle ou passent à
 l'itération suivante.</p>
 
@@ -44,34 +48,37 @@ dans un tableau CSV et l'enveloppe des moments est formée.</p>
 <span class="kw">import</span> csv
 <span class="kw">import</span> io
 <span class="kw">import</span> keta
+<span class="kw">from</span> keta.kinds <span class="kw">import</span> Bar
 
 L, pas_maillage, q = <span class="nu">90.0</span>, <span class="nu">2.5</span>, -<span class="nu">150e3</span>
 appuis_fixes = [-<span class="nu">90.0</span>, -<span class="nu">60.0</span>, -<span class="nu">30.0</span>, <span class="nu">0.0</span>, <span class="nu">30.0</span>, <span class="nu">60.0</span>, <span class="nu">90.0</span>]
 
-<span class="kw">def</span> tablier(avance):
+<span class="kw">def</span> tablier(avance: <span class="bi">float</span>) -&gt; <span class="bi">tuple</span>[keta.Model, <span class="bi">list</span>[Bar], <span class="bi">list</span>[<span class="bi">float</span>]]:
     <span class="st">&quot;&quot;&quot;Modèle du tablier dont l&#x27;about avant est en x = avance.&quot;&quot;&quot;</span>
     m = keta.<span class="fn">Model</span>()
-    beton = m.<span class="fn">add_material</span>(e=<span class="nu">36e9</span>, nu=<span class="nu">0.2</span>, rho=<span class="nu">0.0</span>)
-    sec = m.<span class="fn">add_section_props</span>(sx=<span class="nu">6.0</span>, iy=<span class="nu">5.0</span>, iz=<span class="nu">40.0</span>, ix=<span class="nu">8.0</span>)
+    beton = m.materials.<span class="fn">add</span>(E=<span class="nu">36e9</span>, nu=<span class="nu">0.2</span>, rho=<span class="nu">0.0</span>)
+    sec = m.sections.<span class="fn">props</span>(A=<span class="nu">6.0</span>, Iy=<span class="nu">5.0</span>, Iz=<span class="nu">40.0</span>, J=<span class="nu">8.0</span>)
     xs = [avance - L + pas_maillage * i <span class="kw">for</span> i <span class="kw">in</span> <span class="bi">range</span>(<span class="bi">int</span>(L / pas_maillage) + <span class="nu">1</span>)]
-    nd = {<span class="bi">round</span>(x, <span class="nu">6</span>): m.<span class="fn">add_node</span>(x, <span class="nu">0</span>, <span class="nu">0</span>) <span class="kw">for</span> x <span class="kw">in</span> xs}
+    nd = {<span class="bi">round</span>(x, <span class="nu">6</span>): m.nodes.<span class="fn">add</span>(x, <span class="nu">0</span>, <span class="nu">0</span>) <span class="kw">for</span> x <span class="kw">in</span> xs}
     cles = <span class="bi">sorted</span>(nd)
-    barres = [m.<span class="fn">add_beam</span>(nd[cles[i]], nd[cles[i + <span class="nu">1</span>]], sec, beton) <span class="kw">for</span> i <span class="kw">in</span> <span class="bi">range</span>(<span class="bi">len</span>(cles) - <span class="nu">1</span>)]
+    barres = [m.bars.<span class="fn">add</span>(nd[cles[i]], nd[cles[i + <span class="nu">1</span>]], section=sec, material=beton)
+              <span class="kw">for</span> i <span class="kw">in</span> <span class="bi">range</span>(<span class="bi">len</span>(cles) - <span class="nu">1</span>)]
     sous = [x <span class="kw">for</span> x <span class="kw">in</span> appuis_fixes <span class="kw">if</span> cles[<span class="nu">0</span>] &lt;= x &lt;= cles[-<span class="nu">1</span>]]
     <span class="kw">for</span> k, x <span class="kw">in</span> <span class="bi">enumerate</span>(sous):
-        m.<span class="fn">add_support</span>(nd[x], dx=(k == <span class="nu">0</span>), dy=<span class="kw">True</span>, dz=<span class="kw">True</span>, rx=<span class="kw">True</span>)
-    <span class="kw">for</span> b <span class="kw">in</span> barres:
-        m.<span class="fn">add_udl</span>(b, wz=q)
+        m.supports.<span class="fn">add</span>(nd[x], block=<span class="st">&quot;dx dy dz rx&quot;</span> <span class="kw">if</span> k == <span class="nu">0</span> <span class="kw">else</span> <span class="st">&quot;dy dz rx&quot;</span>)
+    poids = m.cases.<span class="fn">add</span>(<span class="st">&quot;poids&quot;</span>, kind=<span class="st">&quot;permanent&quot;</span>)
+    poids.<span class="fn">udl</span>(barres, wz=q)
     <span class="kw">return</span> m, barres, sous
 
 table = io.<span class="fn">StringIO</span>()                       <span class="co"># tableau CSV (ici en mémoire ; open(&quot;poussage.csv&quot;, &quot;w&quot;) sinon)</span>
 ecrit = csv.<span class="fn">writer</span>(table, delimiter=<span class="st">&quot;;&quot;</span>)
 ecrit.<span class="fn">writerow</span>([<span class="st">&quot;avance [m]&quot;</span>, <span class="st">&quot;appuis&quot;</span>, <span class="st">&quot;M min [kN.m]&quot;</span>, <span class="st">&quot;M max [kN.m]&quot;</span>])
-env_min, env_max = (<span class="nu">0.0</span>, <span class="kw">None</span>), (<span class="nu">0.0</span>, <span class="kw">None</span>)
+env_min: <span class="bi">tuple</span>[<span class="bi">float</span>, <span class="bi">float</span> | <span class="kw">None</span>] = (<span class="nu">0.0</span>, <span class="kw">None</span>)
+env_max: <span class="bi">tuple</span>[<span class="bi">float</span>, <span class="bi">float</span> | <span class="kw">None</span>] = (<span class="nu">0.0</span>, <span class="kw">None</span>)
 <span class="kw">for</span> avance <span class="kw">in</span> [<span class="nu">5.0</span> * i <span class="kw">for</span> i <span class="kw">in</span> <span class="bi">range</span>(<span class="nu">19</span>)]:
     m, barres, sous = tablier(avance)
-    cas = m.<span class="fn">analyze</span>(stations=<span class="nu">3</span>).<span class="fn">case</span>(<span class="nu">1</span>)
-    M = [s[<span class="nu">5</span>] <span class="kw">for</span> b <span class="kw">in</span> barres <span class="kw">for</span> s <span class="kw">in</span> cas.<span class="fn">bar_forces</span>(b)]
+    cas = m.<span class="fn">analyze</span>(stations=<span class="nu">3</span>)[<span class="st">&quot;poids&quot;</span>]
+    M = [My <span class="kw">for</span> b <span class="kw">in</span> barres <span class="kw">for</span> My <span class="kw">in</span> cas.<span class="fn">forces</span>(b).My]
     ecrit.<span class="fn">writerow</span>([avance, <span class="bi">len</span>(sous), <span class="bi">round</span>(<span class="bi">min</span>(M) / <span class="nu">1e3</span>, <span class="nu">1</span>) + <span class="nu">0.0</span>, <span class="bi">round</span>(<span class="bi">max</span>(M) / <span class="nu">1e3</span>, <span class="nu">1</span>) + <span class="nu">0.0</span>])
     <span class="kw">if</span> <span class="bi">min</span>(M) &lt; env_min[<span class="nu">0</span>]:
         env_min = (<span class="bi">min</span>(M), avance)
@@ -106,22 +113,117 @@ contrôle : console de 25 m, q L²/2 = 46875.0 kN.m
 </pre></div>
 
 <h2 id="s21.6"><span class="num">21.6</span> Récupération des résultats dans des variables<a class="ancre" href="#s21.6" aria-hidden="true">#</a></h2>
-<p>Toute valeur de résultat est un nombre Python qui peut être affecté à une variable, comparé ou
-utilisé dans un calcul ultérieur :</p>
+<p>Toute valeur de résultat est un nombre Python, un n-uplet nommé ou une colonne numpy qui peut être
+affecté à une variable, comparé ou utilisé dans un calcul ultérieur :</p>
 <div class="tableau"><table class="simple"><thead><tr><th>Grandeur</th><th>Expression</th></tr></thead><tbody>
-<tr><td>déplacement vertical d'un nœud</td><td><code>r.case(1).displacement(n)[2]</code></td></tr>
-<tr><td>réaction verticale d'un appui</td><td><code>dict(r.case(1).reactions())[n][2]</code></td></tr>
-<tr><td>moment My d'une barre à sa section d'étude k</td><td><code>r.case(1).bar_forces(b)[k][5]</code></td></tr>
-<tr><td>moment maximal d'une liste de barres</td><td><code>max(s[5] for b in barres for s in cas.bar_forces(b))</code></td></tr>
-<tr><td>valeur extrême d'un convoi</td><td><code>keta.convoy_extreme(ligne, convoi)[0]</code></td></tr>
-<tr><td>effort effectif d'un câble en fin de phase</td><td><code>r.phase(i).tendons()[0][3]</code></td></tr>
-<tr><td>premier facteur critique de flambement</td><td><code>m.buckling().factors[0]</code></td></tr>
-<tr><td>première fréquence propre</td><td><code>m.modal().frequencies[0]</code></td></tr>
+<tr><td>déplacement vertical d'un nœud</td><td><code>r["G"].displacement(n).uz</code></td></tr>
+<tr><td>réaction verticale d'un appui</td><td><code>r["G"].reactions[n].fz</code></td></tr>
+<tr><td>moment My d'une barre à mi-longueur</td><td><code>r["G"].forces(b).at(xi=0.5).My</code></td></tr>
+<tr><td>moment maximal d'une barre</td><td><code>r["G"].forces(b).My.max()</code></td></tr>
+<tr><td>moment maximal d'une liste de barres</td><td><code>max(s.forces(b).My.max() for b in barres)</code></td></tr>
+<tr><td>valeur extrême d'un convoi</td><td><code>ligne_influence.convoy_extreme(convoi).max</code></td></tr>
+<tr><td>effort effectif d'un câble en fin de phase</td><td><code>phases["clavage"].tendons()[0].effective</code></td></tr>
+<tr><td>premier facteur critique de flambement</td><td><code>m.stability.buckling(G).factors[0]</code></td></tr>
+<tr><td>première fréquence propre</td><td><code>m.dynamics.modal().frequencies[0]</code></td></tr>
 </tbody></table></div>
 
-<h2 id="s21.7"><span class="num">21.7</span> Gestion des erreurs<a class="ancre" href="#s21.7" aria-hidden="true">#</a></h2>
-<p>Un calcul qui échoue lève une exception (paragraphe 1.5). Dans une boucle, l'instruction
-<code>try … except ValueError</code> note l'échec et laisse la boucle se poursuivre, comme dans l'exemple du
+<p>Les résultats sont nommés : un déplacement est un n-uplet <code>Displacement</code> de composantes
+<code>ux … rz</code>, une réaction ou une force de liaison un n-uplet <code>Forces</code> de composantes
+<code>fx … mz</code> ; <code>d.uz</code> et <code>d[2]</code> désignent la même valeur. Les efforts
+d'une barre sont un objet <code>BarForces</code> dont les colonnes portent le nom des composantes
+(<code>xi</code>, <code>x</code>, <code>N</code>, <code>Vy</code>, <code>Vz</code>, <code>T</code>,
+<code>My</code>, <code>Mz</code>) : la colonne <code>f.My</code> est un tableau numpy, une valeur par
+section d'étude ; une ligne, obtenue par <code>f.at(xi=…)</code> ou en parcourant l'objet, est un
+n-uplet <code>Station</code>. Les paramètres <code>comp</code> reçoivent le nom de la composante :
+<code>comp="My"</code>, <code>comp="fz"</code>, <code>comp="uz"</code>.</p>
+<p>Les états se désignent par le nom ou par l'entité du cas ou de la combinaison
+(<code>r["ELU"]</code>, <code>r[elu]</code>), jamais par un numéro : <code>r[1]</code> est refusé avec
+l'écriture à employer. Les dictionnaires de résultats sont indexés par les entités :
+<code>s.reactions[n]</code>, <code>s.displacements[n]</code>, <code>result.terms[G]</code>.</p>
+
+<h2 id="s21.7"><span class="num">21.7</span> Unités<a class="ancre" href="#s21.7" aria-hidden="true">#</a></h2>
+<p>keta calcule en unités SI (m, N, Pa, kg). Le module <code>keta.units</code> fournit les facteurs de
+conversion usuels, de simples nombres qui rendent le script lisible comme une note de calcul :</p>
+<pre class="court">from keta.units import MPa, GPa, kN, kN_m, kNm, mm
+acier = m.materials.add(E=210 * GPa, nu=0.3, rho=7850)
+Q.udl(b, wz=-20 * kN_m)
+eps = keta.ec3.epsilon(355 * MPa)
+print(r[Q].forces(b).My[0] / kNm)                 # un résultat lu en kN.m</pre>
+<p>Une valeur invraisemblable en SI déclenche un avertissement <code>keta.UnitWarning</code> qui propose
+la correction : <code>keta.ec3.epsilon(355)</code> signale « fy = 355 Pa … did you mean 355e6 (355 MPa) ? ».
+Les résistances inférieures à 0,1 MPa, les modules inférieurs à 1 MPa et les masses volumiques hors
+de [10 ; 23 000] kg/m³ sont signalés, y compris dans les objets-paramètres. L'avertissement ne
+modifie pas le calcul ; le filtre <code>warnings.simplefilter("error", keta.UnitWarning)</code> le
+change en erreur.</p>
+
+<p>Les fonctions normatives sont rangées par domaine, sous un nom qui ne répète pas le
+préfixe : <code>keta.ec2</code>, <code>keta.ec3</code>, <code>keta.ec4</code>, <code>keta.ec8</code>,
+<code>keta.road</code> (trafic routier), <code>keta.rail</code>, <code>keta.footbridge</code>,
+<code>keta.soil</code>, <code>keta.fire</code>, <code>keta.wind</code>, <code>keta.prestress</code>,
+<code>keta.sections</code>, <code>keta.rc</code>, <code>keta.dynamics</code> (par exemple
+<code>keta.ec3.epsilon</code>). Elles renvoient des nombres ou des classes de données figées dont
+chaque champ est documenté avec son unité ; leurs choix sont des énumérations de
+<code>keta.kinds</code> qui acceptent aussi leur chaîne (<code>Curve.B</code> ou <code>"b"</code>).</p>
+
+<h2 id="s21.8"><span class="num">21.8</span> Entités typées et cas nommés<a class="ancre" href="#s21.8" aria-hidden="true">#</a></h2>
+<p>Les objets du modèle sont des entités (<code>keta.kinds.Node</code>, <code>Bar</code>,
+<code>Section</code>, <code>Material</code>, <code>Case</code>, <code>Combination</code>…) : elles
+s'impriment (<code>Node(3, x=12.0, y=0.0, z=0.0)</code>), se comparent et servent de clés de
+dictionnaire, mais une entité d'une autre sorte est refusée.
+<code>m.bars.add(n1, n2, section=acier, material=sec)</code>, section et matériau inversés, lève
+<code>keta.errors.IdKindError</code> ; un éditeur ou un contrôleur de types (mypy) le signale avant
+l'exécution, grâce aux annotations du paquet. Les cas de charge et les combinaisons se créent
+explicitement, avec leur nom :</p>
+<pre class="court">G = m.cases.add("G", kind="permanent")
+Q = m.cases.add("Q", kind="variable")
+G.self_weight()
+elu = m.combinations.add("ELU", {G: 1.35, Q: 1.5})
+r = m.analyze()
+r["Q"], r[elu]                                    # un cas ou une combinaison, par son nom ou son entité
+m.cases["G"], m.combinations["ELU"]               # l'entité, par son nom</pre>
+<p>Il n'existe pas de cas créé implicitement par une charge : une faute de frappe dans un nom de cas
+est une erreur (<code>keta.NotFoundError</code>, avec le nom le plus proche), jamais un nouveau
+cas.</p>
+
+<h2 id="s21.9"><span class="num">21.9</span> Relire le modèle<a class="ancre" href="#s21.9" aria-hidden="true">#</a></h2>
+<p>Les collections <code>m.nodes</code>, <code>m.bars</code>, <code>m.sections</code>,
+<code>m.materials</code>, <code>m.supports</code>, <code>m.cases</code> et <code>m.combinations</code>
+donnent les entités du modèle, lues au moment de l'accès : une entité lit toujours l'état courant du
+modèle.</p>
+<pre class="court">p2 = m.nodes.near(30.0, 0, 0)                     # le nœud à x = 30 m
+travee = m.bars.where(lambda b: 20 &lt;= b.midpoint[0] &lt;= 50)
+sec.Iy, m.cases["G"].id, m.nodes[12].z
+print(m.summary())                                 # comptes, cas, combinaisons, validation</pre>
+
+<h2 id="s21.10"><span class="num">21.10</span> Tableaux numpy et pandas<a class="ancre" href="#s21.10" aria-hidden="true">#</a></h2>
+<p>numpy est une dépendance du module : les efforts sont des colonnes numpy et
+<code>f.to_numpy()</code> donne le tableau complet. pandas est facultatif : seules les méthodes qui
+rendent un tableau de données (<code>to_frame</code>, <code>…_frame</code>) l'importent. Les
+tableaux longs sont prêts pour les regroupements et les écritures de pandas :</p>
+<pre class="court">f = r["G"].forces(b).to_numpy()                   # tableau (sections, 8) : xi, x, N … Mz
+efforts = r.forces_frame(states=["ELU"])          # colonnes case, bar, xi, x, N, Vy, Vz, T, My, Mz
+reactions = r.reactions_frame()                    # case, node, fx … mz
+bas, haut = r.envelope()
+mmin = bas.forces_frame().groupby("bar").My.min()  # moment minimal de l'enveloppe, par barre
+modes = m.dynamics.modal(n_modes=6).to_frame()     # f, T, omega, masses effectives, cumuls
+noeuds = m.nodes.to_frame()                        # x, y, z, indexés par numéro</pre>
+
+<h2 id="s21.11"><span class="num">21.11</span> Gestion des erreurs<a class="ancre" href="#s21.11" aria-hidden="true">#</a></h2>
+<p>Un calcul qui échoue lève une exception de keta (paragraphe 1.5), qui dérive aussi de l'exception
+Python d'origine. Son type est fixé à la source, par le noyau de calcul, et ses attributs disent où
+corriger :</p>
+<div class="tableau"><table class="simple"><thead><tr><th>Exception</th><th>Dérive de</th><th>Cas</th></tr></thead><tbody>
+<tr><td><code>keta.ModelError</code></td><td><code>ValueError</code></td><td>argument, donnée ou calcul invalide</td></tr>
+<tr><td><code>keta.MechanismError</code></td><td><code>ModelError</code></td><td>raideur singulière ; <code>e.node</code> (entité <code>Node</code>) et <code>e.dof</code> (<code>"dx"</code> … <code>"rz"</code>) désignent un degré de liberté du mécanisme, ou valent None</td></tr>
+<tr><td><code>keta.ConvergenceError</code></td><td><code>ModelError</code></td><td>calcul itératif sans convergence ; <code>e.iterations</code>, <code>e.residual</code>, <code>e.load_factor</code> (None quand le calcul ne les connaît pas)</td></tr>
+<tr><td><code>keta.errors.UnknownKeyError</code></td><td><code>ModelError</code></td><td>clé inconnue d'une donnée (« did you mean … »)</td></tr>
+<tr><td><code>keta.NotFoundError</code></td><td><code>KeyError</code></td><td>nœud, barre, cas… inexistant ; <code>e.kind</code>, <code>e.id</code></td></tr>
+<tr><td><code>keta.errors.IdKindError</code></td><td><code>TypeError</code></td><td>entité d'une autre sorte, ou entier à la place d'une entité</td></tr>
+</tbody></table></div>
+<p>Toutes dérivent de <code>keta.KetaError</code>. Un argument nommé mal orthographié
+(<code>fz</code> écrit <code>Fz</code>) est refusé par un <code>TypeError</code> qui donne le nom le plus
+proche. Dans une boucle, l'instruction <code>try … except keta.ConvergenceError</code> (ou
+<code>except ValueError</code>) note l'échec et laisse la boucle se poursuivre, comme dans l'exemple du
 calcul au feu (chapitre 18) où l'absence d'équilibre signale la ruine.</p>
 <p>Enfin, l'instruction <code>assert condition</code> arrête le script si une condition n'est pas
 remplie : elle sert à contrôler un résultat par une valeur connue (formes fermées des exemples de ce

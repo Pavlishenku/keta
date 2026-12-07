@@ -1,4 +1,5 @@
 #include "keta/continuum.h"
+#include "keta/errors.h"
 #include "keta/continuum_loads.h"
 #include "keta/conduction.h"
 #include "keta/continuum_plastic.h"
@@ -18,7 +19,6 @@ namespace keta {
 
 namespace {
 
-// a first-order dual number in up to 3 variables (exact polynomial derivatives)
 struct D3 {
   double v = 0;
   double d[3] = {0, 0, 0};
@@ -94,7 +94,6 @@ std::vector<D3> shapes(int dim, int n, const double* x) {
         N.push_back(0.125 * a * b * c * (cx[i] * xi + cy[i] * eta + cz[i] * ze - cst(2)));
     }
     if (n == 20) {
-      // mid-edges: bottom 01 12 23 30, top 45 56 67 74, verticals 04 15 26 37
       const int e[12][2] = {{0, 1}, {1, 2}, {2, 3}, {3, 0}, {4, 5}, {5, 6}, {6, 7}, {7, 4}, {0, 4}, {1, 5}, {2, 6}, {3, 7}};
       for (const auto& ed : e) {
         const double mx = (cx[ed[0]] + cx[ed[1]]) / 2, my = (cy[ed[0]] + cy[ed[1]]) / 2, mz = (cz[ed[0]] + cz[ed[1]]) / 2;
@@ -127,13 +126,11 @@ std::vector<GP> gauss_line(int p) {
   for (std::size_t i = 0; i < x.size(); ++i) g.push_back({{x[i], 0, 0}, w[i]});
   return g;
 }
-// a rule exact to `deg` on the reference element
 std::vector<GP> rule(int dim, int n, int deg) {
   std::vector<GP> r;
   if (dim == 2 && (n == 3 || n == 6)) {
     if (deg <= 1) return {{{1.0 / 3, 1.0 / 3, 0}, 0.5}};
     if (deg <= 2) return {{{1.0 / 6, 1.0 / 6, 0}, 1.0 / 6}, {{2.0 / 3, 1.0 / 6, 0}, 1.0 / 6}, {{1.0 / 6, 2.0 / 3, 0}, 1.0 / 6}};
-    // Dunavant degree 5 (7 points)
     const double a1 = 0.059715871789770, b1 = 0.470142064105115, a2 = 0.797426985353087, b2 = 0.101286507323456;
     const double w0 = 0.225 / 2, w1 = 0.132394152788506 / 2, w2 = 0.125939180544827 / 2;
     return {{{1.0 / 3, 1.0 / 3, 0}, w0}, {{b1, b1, 0}, w1}, {{a1, b1, 0}, w1}, {{b1, a1, 0}, w1},
@@ -156,7 +153,7 @@ std::vector<GP> rule(int dim, int n, int deg) {
       for (const GP& c : l) r.push_back({{a.x[0], b.x[0], c.x[0]}, a.w * b.w * c.w});
   return r;
 }
-int order_of(int dim, int n) {  // polynomial order of the shape functions
+int order_of(int dim, int n) {
   return (n == 3 || (dim == 3 && n == 4) || (dim == 2 && n == 4) || (dim == 3 && n == 8)) ? 1 : 2;
 }
 int dim_of(Continuum::Kind k) { return k == Continuum::Kind::Solid ? 3 : 2; }
@@ -174,14 +171,14 @@ MatX elasticity(Continuum::Kind k, double E, double nu) {
     D << c * (1 - nu), c * nu, 0, c * nu, c * (1 - nu), 0, 0, 0, c * (1 - 2 * nu) / 2;
     return D;
   }
-  if (k == Continuum::Kind::Axisymmetric) {  // (er, ez, etheta, grz)
+  if (k == Continuum::Kind::Axisymmetric) {
     MatX D = MatX::Zero(4, 4);
     for (int i = 0; i < 3; ++i)
       for (int j = 0; j < 3; ++j) D(i, j) = c * (i == j ? 1 - nu : nu);
     D(3, 3) = c * (1 - 2 * nu) / 2;
     return D;
   }
-  MatX D = MatX::Zero(6, 6);  // (ex, ey, ez, gxy, gyz, gzx)
+  MatX D = MatX::Zero(6, 6);
   for (int i = 0; i < 3; ++i)
     for (int j = 0; j < 3; ++j) D(i, j) = c * (i == j ? 1 - nu : nu);
   for (int i = 3; i < 6; ++i) D(i, i) = c * (1 - 2 * nu) / 2;
@@ -190,7 +187,7 @@ MatX elasticity(Continuum::Kind k, double E, double nu) {
 
 struct Geo {
   int dim = 2, n = 0;
-  MatX X;  // n x dim
+  MatX X;
 };
 Geo geometry(const Model& model, const Continuum& c) {
   Geo g;
@@ -207,7 +204,6 @@ Geo geometry(const Model& model, const Continuum& c) {
   return g;
 }
 
-// B (strain-displacement) at a point, its Jacobian determinant and r
 struct Pt {
   MatX B;
   VecX N;
@@ -217,11 +213,11 @@ Pt point(const Continuum& c, const Geo& g, const double* xi) {
   VecX N;
   MatX dN;
   continuum_shape(g.dim, g.n, xi, N, dN);
-  const MatX J = dN.transpose() * g.X;  // dim x dim, J(a, k) = d x_k / d xi_a
+  const MatX J = dN.transpose() * g.X;
   Pt p;
   p.detJ = J.determinant();
   require(p.detJ > 0, "continuum " + std::to_string(c.id) + ": non-positive Jacobian (node order or distortion)");
-  const MatX dX = dN * J.inverse().transpose();  // n x dim: d N_i / d x_k
+  const MatX dX = dN * J.inverse().transpose();
   p.N = N;
   const int nd = g.dim;
   if (c.kind == Continuum::Kind::Solid) {
@@ -258,7 +254,7 @@ Pt point(const Continuum& c, const Geo& g, const double* xi) {
   }
   return p;
 }
-}  // namespace
+}
 
 void continuum_shape(int dim, int n, const double* xi, VecX& N, MatX& dN) {
   const std::vector<D3> s = shapes(dim, n, xi);
@@ -300,15 +296,10 @@ ContinuumKernel continuum_kernel(const Model& model, const Continuum& c) {
   const double tt = (c.kind == Continuum::Kind::PlaneStress || c.kind == Continuum::Kind::PlaneStrain) ? c.t : 1.0;
   k.K = MatX::Zero(nd, nd);
   k.M = MatX::Zero(nd, nd);
-  // stiffness rules (see the header): simplices exact on affine elements
-  // (axisymmetric one order more); Q4 / H8 2 x 2 (x 2); Q8 2 x 2 (the
-  // reduced rule);
-  // H20 3 x 3 x 3 (2 x 2 x 2 leaves spurious modes in a single-element
-  // column)
   int sdeg = 2 * (o - 1) + (axi ? 2 : 0);
-  if (g.dim == 2 && (g.n == 4 || g.n == 8)) sdeg = 2;   // 2 x 2
-  if (g.dim == 3 && g.n == 8) sdeg = 2;                 // 2 x 2 x 2
-  if (g.dim == 3 && g.n == 20) sdeg = 4;                // 3 x 3 x 3
+  if (g.dim == 2 && (g.n == 4 || g.n == 8)) sdeg = 2;
+  if (g.dim == 3 && g.n == 8) sdeg = 2;
+  if (g.dim == 3 && g.n == 20) sdeg = 4;
   for (const GP& q : rule(g.dim, g.n, sdeg)) {
     const Pt p = point(c, g, q.x);
     const double w = q.w * p.detJ * tt * (axi ? p.r : 1.0);
@@ -370,7 +361,7 @@ std::vector<Load> face_load_impl(const Model& model, Id element, int face, const
     const int a = face, b = (face + 1) % nc;
     const int deg = order_of(2, n) * 2 + (c.kind == Continuum::Kind::Axisymmetric ? 1 : 0) + (linear ? 1 : 0);
     for (const GP& q : gauss_line(std::min(4, (deg + 2) / 2))) {
-      const double s = (q.x[0] + 1) / 2;  // along the edge a -> b
+      const double s = (q.x[0] + 1) / 2;
       double xi[2];
       for (int k = 0; k < 2; ++k) xi[k] = nat[a][k] + s * (nat[b][k] - nat[a][k]);
       VecX N;
@@ -384,10 +375,10 @@ std::vector<Load> face_load_impl(const Model& model, Id element, int face, const
         t += g(0) * x.head<2>();
         r += N(i) * x.x();
       }
-      const double dl = t.norm() * q.w / 2;  // |dx/ds| ds, ds = dxi/2
+      const double dl = t.norm() * q.w / 2;
       const double w = dl * (c.kind == Continuum::Kind::Axisymmetric ? r : (c.kind == Continuum::Kind::Solid ? 1.0 : c.t));
       Vec3 tr = traction + s * (tb - traction);
-      if (is_pressure) {  // the LOCAL normal of the (possibly curved) edge, pushing inwards
+      if (is_pressure) {
         Vec3 nl(t(1), -t(0), 0);
         nl /= nl.norm();
         Vec3 x = Vec3::Zero(), cen = Vec3::Zero();
@@ -405,7 +396,6 @@ std::vector<Load> face_load_impl(const Model& model, Id element, int face, const
     require(!linear, "continuum edge load: a linear traction is for 2-D elements");
     require(n == 8 || n == 20, "continuum face load: hexahedra only (H8, H20)");
     require(face >= 0 && face < 6, "continuum face load: face out of range");
-    // face: fixed natural coordinate and its value
     const int fix[6] = {2, 2, 1, 0, 1, 0};
     const double val[6] = {-1, 1, -1, 1, 1, -1};
     const int a = fix[face];
@@ -427,7 +417,7 @@ std::vector<Load> face_load_impl(const Model& model, Id element, int face, const
         }
         const double w = tu.cross(tv).norm() * q1.w * q2.w;
         Vec3 tr = traction;
-        if (is_pressure) {  // the local normal of the (possibly curved) face
+        if (is_pressure) {
           Vec3 nl = tu.cross(tv).normalized();
           Vec3 x = Vec3::Zero(), cen = Vec3::Zero();
           for (int i = 0; i < n; ++i) {
@@ -448,37 +438,29 @@ std::vector<Load> face_load_impl(const Model& model, Id element, int face, const
   }
   return out;
 }
-}  // namespace
-
-std::vector<Load> continuum_face_pressure(const Model& model, Id element, int face, double p) {
-  // a uniform pressure along the LOCAL inward normal of the edge / face,
-  // exact on curved (quadratic) sides too
-  return face_load_impl(model, element, face, Vec3::Zero(), Vec3::Zero(), false, p, true);
 }
 
-// ---------------- J2 plasticity ----------------
+std::vector<Load> continuum_face_pressure(const Model& model, Id element, int face, double p) {
+  return face_load_impl(model, element, face, Vec3::Zero(), Vec3::Zero(), false, p, true);
+}
 
 namespace {
 using Mat6d = Eigen::Matrix<double, 6, 6>;
 using Vec6d = Eigen::Matrix<double, 6, 1>;
 struct GPState {
-  Vec6d ep = Vec6d::Zero();  // plastic strain (engineering shears)
+  Vec6d ep = Vec6d::Zero();
   double ebar = 0;
 };
-// the 3-D strain (xx, yy, zz, gxy, gyz, gzx) from the element's strain vector
 MatX expand(Continuum::Kind k) {
   if (k == Continuum::Kind::Solid) return MatX::Identity(6, 6);
   MatX S = MatX::Zero(6, k == Continuum::Kind::Axisymmetric ? 4 : 3);
-  if (k == Continuum::Kind::Axisymmetric) {  // (er, ez, et, grz) -> (xx = rr, yy = zz, zz = tt, xy = rz)
+  if (k == Continuum::Kind::Axisymmetric) {
     S(0, 0) = S(1, 1) = S(2, 2) = S(3, 3) = 1;
-  } else {  // plane strain (ex, ey, gxy)
+  } else {
     S(0, 0) = S(1, 1) = S(3, 2) = 1;
   }
   return S;
 }
-// the J2 return: stress and algorithmic tangent at the total strain eps
-// the scalar root of a strictly increasing g on [lo, hi] (g(lo) <= 0 <= g(hi)):
-// Newton safeguarded by bisection, to round-off
 template <class G>
 double increasing_root(G g, double lo, double hi) {
   double x = hi;
@@ -500,7 +482,7 @@ void j2_update(const Vec6d& eps, const GPState& st, double E, double nu, const J
   const double G = E / (2 * (1 + nu)), K = E / (3 * (1 - 2 * nu));
   Vec6d one;
   one << 1, 1, 1, 0, 0, 0;
-  Mat6d P = Mat6d::Zero();  // deviatoric projector, engineering strain -> stress-like
+  Mat6d P = Mat6d::Zero();
   for (int i = 0; i < 3; ++i)
     for (int j = 0; j < 3; ++j) P(i, j) = (i == j ? 1.0 : 0.0) - 1.0 / 3;
   for (int i = 3; i < 6; ++i) P(i, i) = 0.5;
@@ -516,8 +498,6 @@ void j2_update(const Vec6d& eps, const GPState& st, double E, double nu, const J
   const double sn = std::sqrt(s(0) * s(0) + s(1) * s(1) + s(2) * s(2) + 2 * (s(3) * s(3) + s(4) * s(4) + s(5) * s(5)));
   const double c = m->creep_A > 0 && t1 > t0 ? cfac * m->creep_A * (std::pow(t1, m->creep_m) - std::pow(t0, m->creep_m)) : 0.0;
   if (c > 0) {
-    // creep (and plasticity): the von Mises stress q = q_tr - 3G (d ep + d ec)
-    // with d ec = c q^n, and q = R0 + H d ep while yielding
     const double G3 = 3 * G, qtr = std::sqrt(1.5) * sn, n_ = m->creep_n, R0 = m->sigma_y + m->H * st.ebar;
     if (qtr <= 0) return;
     double q = increasing_root(
@@ -554,13 +534,13 @@ void j2_update(const Vec6d& eps, const GPState& st, double E, double nu, const J
     D = K * one * one.transpose() + 2 * G * beta * P + 2 * G * (ct - beta) * n * n.transpose();
     return;
   }
-  if (!(m->sigma_y > 0)) return;  // viscous only, no time elapsed
+  if (!(m->sigma_y > 0)) return;
   const double R = std::sqrt(2.0 / 3) * (m->sigma_y + m->H * st.ebar);
   const double f = sn - R;
   if (f <= 0) return;
   const Vec6d n = s / sn;
   const double dg = f / (2 * G + 2.0 / 3 * m->H);
-  sig -= 2 * G * dg * n;  // the shear components of n are stress-like: 2G n gives the stress correction
+  sig -= 2 * G * dg * n;
   Vec6d nstrain = n;
   for (int i = 3; i < 6; ++i) nstrain(i) *= 2;
   out.ep = st.ep + dg * nstrain;
@@ -568,13 +548,9 @@ void j2_update(const Vec6d& eps, const GPState& st, double E, double nu, const J
   const double beta = 1 - 2 * G * dg / sn, gbar = 1 / (1 + m->H / (3 * G)) - (1 - beta);
   D = K * one * one.transpose() + 2 * G * beta * P - 2 * G * gbar * n * n.transpose();
 }
-}  // namespace
-
-// ---------------- scalar conduction (keta/conduction.h) ----------------
+}
 
 namespace {
-// the Gauss points of an element side: shape values of the WHOLE element
-// and the weight (length / area times thickness, or r for axisymmetry)
 void face_points(const Model& model, const Continuum& c, int face, const std::function<void(const VecX&, double)>& cb) {
   const int dim = dim_of(c.kind), n = static_cast<int>(c.n.size());
   const auto nat = continuum_node_naturals(dim, n);
@@ -629,11 +605,10 @@ const Continuum& continuum_by_id(const Model& model, Id element) {
     if (c.id == element) return c;
   throw Error("continuum: no element " + std::to_string(element));
 }
-}  // namespace
+}
 
 ConductionResult solve_conduction(const Model& model, const ConductionProblem& p, const ConductionOptions& opt) {
   require(!model.continua.empty(), "conduction: no continuum element");
-  // unknowns: the nodes of the elements (and of the links)
   std::map<Id, int> idx;
   for (const Continuum& c : model.continua)
     for (Id id : c.n) idx.emplace(id, 0);
@@ -649,7 +624,6 @@ ConductionResult solve_conduction(const Model& model, const ConductionProblem& p
   }
   const int n = static_cast<int>(ids.size());
   for (const auto& [id, v] : p.fixed) require(idx.count(id), "conduction: fixed node " + std::to_string(id) + " is not on an element");
-  // element data at the Gauss points
   struct GPt {
     VecX N;
     MatX dX;
@@ -657,7 +631,7 @@ ConductionResult solve_conduction(const Model& model, const ConductionProblem& p
   };
   struct El {
     std::vector<int> dof;
-    std::vector<GPt> gk, gm;  // conduction and capacity rules
+    std::vector<GPt> gk, gm;
     const ConductionMaterial* m = nullptr;
   };
   std::vector<El> els;
@@ -682,11 +656,10 @@ ConductionResult solve_conduction(const Model& model, const ConductionProblem& p
         out.push_back({N, dN * J.inverse().transpose(), q.w * pt.detJ * tt * (axi ? pt.r : 1.0)});
       }
     };
-    fill(2 * o + (axi ? 1 : 0) + 1, e.gk);  // full integration (k linear in u)
+    fill(2 * o + (axi ? 1 : 0) + 1, e.gk);
     fill(2 * o + (axi ? 1 : 0), e.gm);
     els.push_back(std::move(e));
   }
-  // faces: precomputed (N_i, w) per point
   struct FacePts {
     std::vector<int> dof;
     std::vector<std::pair<VecX, double>> pts;
@@ -710,7 +683,6 @@ ConductionResult solve_conduction(const Model& model, const ConductionProblem& p
     is_fixed[static_cast<std::size_t>(idx.at(id))] = 1;
     ufix(idx.at(id)) = v;
   }
-  // the residual R(u) = internal - external (all nodes) and its tangent
   auto assemble = [&](const VecX& u, VecX& R, SpMat* J) {
     R = VecX::Zero(n);
     std::vector<Triplet> t;
@@ -722,7 +694,7 @@ ConductionResult solve_conduction(const Model& model, const ConductionProblem& p
       MatX ke = MatX::Zero(ne, ne);
       for (const GPt& g : e.gk) {
         const double ug = g.N.dot(ue);
-        const VecX grad = g.dX.transpose() * ue;  // dim
+        const VecX grad = g.dX.transpose() * ue;
         VecX kd(dim);
         kd(0) = e.m->kx + e.m->k1 * ug;
         kd(1) = e.m->ky + e.m->k1 * ug;
@@ -773,7 +745,6 @@ ConductionResult solve_conduction(const Model& model, const ConductionProblem& p
       J->setFromTriplets(t.begin(), t.end());
     }
   };
-  // the consistent capacity matrix
   SpMat C(n, n);
   {
     std::vector<Triplet> t;
@@ -786,17 +757,15 @@ ConductionResult solve_conduction(const Model& model, const ConductionProblem& p
     }
     C.setFromTriplets(t.begin(), t.end());
   }
-  // free-node map
   std::vector<int> fr(static_cast<std::size_t>(n), -1);
   int nf = 0;
   for (int i = 0; i < n; ++i)
     if (!is_fixed[static_cast<std::size_t>(i)]) fr[static_cast<std::size_t>(i)] = nf++;
   ConductionResult out;
-  // Newton on the free nodes for R(u) + C (u - u_old) / dt = 0 (dt = 0: steady)
   auto newton = [&](VecX& u, const VecX& u_old, double dt) {
     double scale = 0;
     for (int it = 0;; ++it) {
-      require(it < opt.max_iter, "conduction: no convergence (nonlinear conductivity: reduce the steps)");
+      require_converged(it < opt.max_iter, "conduction: no convergence (nonlinear conductivity: reduce the steps)", it);
       VecX R;
       SpMat J;
       assemble(u, R, &J);
@@ -824,7 +793,7 @@ ConductionResult solve_conduction(const Model& model, const ConductionProblem& p
       Jf.makeCompressed();
       Eigen::SparseLU<SpMat, Eigen::COLAMDOrdering<int>> lu;
       lu.compute(Jf);
-      require(lu.info() == Eigen::Success, "conduction: singular system (a region without any fixed value or exchange?)");
+      require_regular(lu.info() == Eigen::Success, "conduction: singular system (a region without any fixed value or exchange?)");
       const VecX du = lu.solve(Rf);
       require(du.allFinite(), "conduction: non-finite Newton step");
       for (int i = 0; i < n; ++i)
@@ -905,16 +874,12 @@ std::vector<Load> continuum_thermal_load(const Model& model, Id element, const s
   return out;
 }
 
-// ---------------- frictional plasticity (Drucker-Prager, Mohr-Coulomb) ----------------
-
 namespace {
-// Voigt (xx, yy, zz, xy, yz, zx) of a symmetric 3x3 tensor (stress-like)
 Vec6 voigt(const Eigen::Matrix3d& T) {
   Vec6 v;
   v << T(0, 0), T(1, 1), T(2, 2), T(0, 1), T(1, 2), T(2, 0);
   return v;
 }
-// the symmetric tensor of an engineering-shear strain vector
 Eigen::Matrix3d strain_tensor(const Vec6& e) {
   Eigen::Matrix3d T;
   T << e(0), e(3) / 2, e(5) / 2, e(3) / 2, e(1), e(4) / 2, e(5) / 2, e(4) / 2, e(2);
@@ -948,7 +913,7 @@ void dp_coefficients(FrictionalMaterial::DpFit fit, double ang, double& eta, dou
     xi = 3 / q;
   }
 }
-}  // namespace
+}
 
 FrictionalPoint frictional_update(const FrictionalMaterial& m, double E, double nu, const Vec6& eps, const Vec6& ep,
                                   double ebar) {
@@ -970,14 +935,14 @@ FrictionalPoint frictional_update(const FrictionalMaterial& m, double E, double 
     Vec6 s = st;
     for (int i = 0; i < 3; ++i) s(i) -= p;
     const double sn = std::sqrt(s(0) * s(0) + s(1) * s(1) + s(2) * s(2) + 2 * (s(3) * s(3) + s(4) * s(4) + s(5) * s(5)));
-    const double J2s = sn / std::sqrt(2.0);  // sqrt(J2)
+    const double J2s = sn / std::sqrt(2.0);
     const double f = J2s + eta * p - xi * cn;
     out.sigma = st;
     out.D = De;
     if (f <= 1e-14 * std::max({std::fabs(p), J2s, xi * cn, 1e-300})) return out;
     const double A = 1 / (G + K * eta * etab + xi * xi * m.H);
     const double dg = f * A;
-    if (J2s - G * dg >= 0 && sn > 0) {  // smooth cone
+    if (J2s - G * dg >= 0 && sn > 0) {
       const Vec6 n = s / sn;
       out.sigma = (1 - G * dg / J2s) * s + (p - K * etab * dg) * one;
       out.ebar = ebar + xi * dg;
@@ -990,7 +955,7 @@ FrictionalPoint frictional_update(const FrictionalMaterial& m, double E, double 
               std::sqrt(2.0) * G * A * K * (eta * n * one.transpose() + etab * one * n.transpose()) +
               K * (1 - K * eta * etab * A) * one * one.transpose();
       out.mode = 1;
-    } else {  // apex: s = 0, eta p = xi c(ebar + xi / eta_bar dev)
+    } else {
       require(etab > 0 && eta > 0, "Drucker-Prager: the apex is reached with no dilatancy (psi = 0) or phi = 0");
       const double al = xi / etab, be = xi / eta;
       const double dev = (p - be * cn) / (K + al * be * m.H);
@@ -1003,15 +968,14 @@ FrictionalPoint frictional_update(const FrictionalMaterial& m, double E, double 
     const double pn = (sd(0) + sd(1) + sd(2)) / 3;
     for (int i = 0; i < 3; ++i) sd(i) -= pn;
     Vec6 een = sd / (2 * G);
-    for (int i = 3; i < 6; ++i) een(i) *= 2;  // engineering shear
+    for (int i = 3; i < 6; ++i) een(i) *= 2;
     for (int i = 0; i < 3; ++i) een(i) += pn / (3 * K);
     out.ep = eps - een;
     return out;
   }
-  // ---- Mohr-Coulomb in principal space ----
   Eigen::SelfAdjointEigenSolver<Eigen::Matrix3d> es(strain_tensor(ee));
   Eigen::Vector3d e;
-  Eigen::Matrix3d Q;  // columns: principal directions, descending strains
+  Eigen::Matrix3d Q;
   for (int i = 0; i < 3; ++i) {
     e(i) = es.eigenvalues()(2 - i);
     Q.col(i) = es.eigenvectors().col(2 - i);
@@ -1021,7 +985,6 @@ FrictionalPoint frictional_update(const FrictionalMaterial& m, double E, double 
   const Eigen::Vector3d str = E3 * e;
   const double sf = std::sin(m.phi), cf = std::cos(m.phi), sp = std::sin(m.psi);
   auto plane = [&](int k, Eigen::Vector3d& mv, Eigen::Vector3d& nv) {
-    // 0 main (1, 3), 1 right edge (1, 2), 2 left edge (2, 3)
     const int a = k == 2 ? 1 : 0, b = k == 1 ? 1 : 2;
     mv.setZero();
     nv.setZero();
@@ -1049,7 +1012,6 @@ FrictionalPoint frictional_update(const FrictionalMaterial& m, double E, double 
         N.col(j) = b;
         f(j) = a.dot(str) - 2 * cn * cf;
       }
-      // dc/d(dgamma) = 2 cos phi H: each plane's -2 cos phi dc
       A = M.transpose() * E3 * N + Eigen::MatrixXd::Constant(n, n, 4 * cf * cf * m.H);
       const Eigen::VectorXd dg = A.lu().solve(f);
       for (int j = 0; j < n; ++j)
@@ -1077,7 +1039,6 @@ FrictionalPoint frictional_update(const FrictionalMaterial& m, double E, double 
     }
   }
   out.mode = mode;
-  // back to the global frame
   Eigen::Matrix3d S = Q * s.asDiagonal() * Q.transpose();
   out.sigma = voigt(S);
   const Eigen::Vector3d een = E3.inverse() * s;
@@ -1123,7 +1084,6 @@ ContinuumPlasticResult solve_continuum_plastic(const Model& model, Id case_id, c
   require(!as.red.active, "continuum plasticity: rigid links / constraints are not supported");
   const DofMap& d = as.dofs;
   const CaseLoads cl = lower_case(model, as, model.load_case(case_id));
-  // prescribed support displacements: scaled by the load factor
   std::vector<double> presc(static_cast<std::size_t>(kDofPerNode * d.n_nodes), 0.0);
   for (const auto& [full, val] : cl.prescribed) presc[static_cast<std::size_t>(full)] = val;
   const VecX f = cl.rhs;
@@ -1135,22 +1095,21 @@ ContinuumPlasticResult solve_continuum_plastic(const Model& model, Id case_id, c
             "continuum plasticity: frictional law needs c >= 0, 0 <= psi <= phi < 90 deg, H >= 0");
   }
   const int nf = d.n_free;
-  // Gauss points of every element
   struct GPt {
-    MatX B;   // element strain-displacement
-    MatX dX;  // n x dim: d N_i / d X_k (total Lagrangian)
+    MatX B;
+    MatX dX;
     double w = 0;
-    double cfac = 1;  // thermally activated creep: exp(-Q / T) at the point
+    double cfac = 1;
   };
   struct El {
     const Continuum* c = nullptr;
-    std::vector<int> dof;  // free index per element DOF (-1 blocked)
+    std::vector<int> dof;
     std::vector<GPt> gp;
     MatX S;
     double E = 0, nu = 0;
     const J2Material* m = nullptr;
     const FrictionalMaterial* fm = nullptr;
-    std::vector<int> full;  // full DOF index per element DOF (prescribed values)
+    std::vector<int> full;
   };
   bool unsym = false;
   std::vector<El> els;
@@ -1210,7 +1169,6 @@ ContinuumPlasticResult solve_continuum_plastic(const Model& model, Id case_id, c
               "continuum large displacements: elastic plane stress, plane strain or solid elements only");
     e.S = expand(c.kind);
     if (c.kind == Continuum::Kind::PlaneStress) {
-      // elastic plane stress: the 3-D law is not used — handled by D below
     }
     els.push_back(std::move(e));
   }
@@ -1218,9 +1176,9 @@ ContinuumPlasticResult solve_continuum_plastic(const Model& model, Id case_id, c
   for (std::size_t k = 0; k < els.size(); ++k) state[k].assign(els[k].gp.size(), GPState{});
   ContinuumPlasticResult out;
   VecX u = VecX::Zero(nf);
-  double tA = 0, tB = 0;  // the time step of the current increment
-  double lam_now = 0;     // load factor of the evaluation (prescribed displacements)
-  VecX fblocked = VecX::Zero(kDofPerNode * d.n_nodes);  // internal forces on the blocked DOFs
+  double tA = 0, tB = 0;
+  double lam_now = 0;
+  VecX fblocked = VecX::Zero(kDofPerNode * d.n_nodes);
   auto element_u = [&](const El& e, const VecX& uu) {
     const int nd = static_cast<int>(e.dof.size());
     VecX ue(nd);
@@ -1244,7 +1202,6 @@ ContinuumPlasticResult solve_continuum_plastic(const Model& model, Id case_id, c
       for (std::size_t q = 0; q < e.gp.size(); ++q) {
         const GPt& g = e.gp[q];
         if (opt.large_displacements) {
-          // total Lagrangian: F = I + H, E = (H + H' + H'H) / 2, S = D E
           const int dim = static_cast<int>(g.dX.cols()), nn = static_cast<int>(g.dX.rows());
           MatX H = MatX::Zero(dim, dim);
           for (int i = 0; i < nn; ++i)
@@ -1261,11 +1218,9 @@ ContinuumPlasticResult solve_continuum_plastic(const Model& model, Id case_id, c
           MatX St(dim, dim);
           if (dim == 2) St << Sv(0), Sv(2), Sv(2), Sv(1);
           else St << Sv(0), Sv(3), Sv(5), Sv(3), Sv(1), Sv(4), Sv(5), Sv(4), Sv(2);
-          // B_nl: dE = B_nl du
           MatX Bn = MatX::Zero(ns, dim * nn);
           for (int i = 0; i < nn; ++i)
             for (int a = 0; a < dim; ++a) {
-              // dE_kl = (F_ak dN_l + F_al dN_k) / 2 per unit u_ia
               auto dE = [&](int k2, int l2) { return 0.5 * (F(a, k2) * g.dX(i, l2) + F(a, l2) * g.dX(i, k2)); };
               const int col = dim * i + a;
               if (dim == 2) {
@@ -1327,15 +1282,15 @@ ContinuumPlasticResult solve_continuum_plastic(const Model& model, Id case_id, c
     Kt.resize(nf, nf);
     Kt.setFromTriplets(t.begin(), t.end());
   };
-  // one load increment to factor l over the time step [tA, tB]: Newton from
-  // the committed state; false when it finds no equilibrium
   std::string fail_msg;
+  bool fail_singular = false;
   auto increment = [&](double l) {
     lam_now = l;
     const VecX F = l * f;
     double last = 1e300;
     for (int it = 0;; ++it) {
       if (it >= opt.max_iter) {
+        fail_singular = false;
         fail_msg = "continuum plasticity: no convergence at load factor " + std::to_string(l) +
                    " (beyond the limit load, or reduce the increments)";
         return false;
@@ -1344,8 +1299,6 @@ ContinuumPlasticResult solve_continuum_plastic(const Model& model, Id case_id, c
       SpMat Kt;
       assemble(u, fint, Kt);
       const VecX r = F - fint;
-      // the residual's tolerance, or a Newton correction at the round-off
-      // of the displacements (stiff materials: |K u| carries eps |K| |u|)
       const double scale = std::max(F.norm(), fblocked.norm());
       if (r.norm() <= opt.tol * std::max(scale, 1e-30) || last <= 1e-13 * std::max(u.norm(), 1e-300)) return true;
       ++out.iterations;
@@ -1355,6 +1308,7 @@ ContinuumPlasticResult solve_continuum_plastic(const Model& model, Id case_id, c
         Eigen::SparseLU<SpMat, Eigen::COLAMDOrdering<int>> lu;
         lu.compute(Kt);
         if (lu.info() != Eigen::Success) {
+          fail_singular = true;
           fail_msg = "continuum plasticity: singular tangent at load factor " + std::to_string(l);
           return false;
         }
@@ -1362,12 +1316,14 @@ ContinuumPlasticResult solve_continuum_plastic(const Model& model, Id case_id, c
       } else {
         Eigen::SimplicialLDLT<SpMat> ld(Kt);
         if (ld.info() != Eigen::Success) {
+          fail_singular = true;
           fail_msg = "continuum plasticity: singular tangent at load factor " + std::to_string(l);
           return false;
         }
         du = ld.solve(r);
       }
       if (!du.allFinite()) {
+        fail_singular = true;
         fail_msg = "continuum plasticity: singular tangent at load factor " + std::to_string(l);
         return false;
       }
@@ -1380,8 +1336,6 @@ ContinuumPlasticResult solve_continuum_plastic(const Model& model, Id case_id, c
   for (std::size_t li = 0; li < opt.lambdas.size() && !stopped; ++li) {
     const double target = opt.lambdas[li];
     const double from = lam, tfrom = time, tto = opt.times.empty() ? 0.0 : opt.times[li];
-    // progress phi in [0, 1] over the leg: substeps equal increments, halved
-    // from the last converged state on a failure (stop_at_limit)
     int k = 0, cuts = 0;
     double phi = 0, dphi = 1.0 / opt.substeps;
     while (phi < 1.0 - 1e-15) {
@@ -1391,7 +1345,10 @@ ContinuumPlasticResult solve_continuum_plastic(const Model& model, Id case_id, c
       tB = cuts == 0 ? tfrom + (tto - tfrom) * (k + 1) / opt.substeps : tfrom + (tto - tfrom) * phin;
       const VecX u0 = u;
       if (!increment(l)) {
-        require(opt.stop_at_limit, fail_msg);
+        if (!opt.stop_at_limit) {
+          if (fail_singular) fail_mechanism(fail_msg);
+          fail_convergence(fail_msg, std::nullopt, std::nullopt, l);
+        }
         u = u0;
         lam_now = from + (target - from) * phi;
         if (cuts < opt.limit_cuts) {
@@ -1403,14 +1360,13 @@ ContinuumPlasticResult solve_continuum_plastic(const Model& model, Id case_id, c
         stopped = true;
         break;
       }
-      state = trial;  // commit
+      state = trial;
       phi = phin;
       ++k;
     }
     lam = from + (target - from) * phi;
     if (!stopped || phi > 0) {
       if (stopped) {
-        // re-evaluate the converged state for its reactions
         lam_now = lam;
         VecX fint;
         SpMat Kt;
@@ -1434,7 +1390,6 @@ ContinuumPlasticResult solve_continuum_plastic(const Model& model, Id case_id, c
     out.reactions.push_back(reac);
     out.lambdas_done.push_back(lam);
   }
-  // final Gauss-point stresses
   for (std::size_t k = 0; k < els.size(); ++k) {
     El& e = els[k];
     const VecX ue = element_u(e, u);
@@ -1448,7 +1403,7 @@ ContinuumPlasticResult solve_continuum_plastic(const Model& model, Id case_id, c
         Mat6d D;
         GPState o2;
         GPState zero_inc = st;
-        j2_update(eps, zero_inc, e.E, e.nu, nullptr, sig, D, o2);  // committed: the elastic law on eps - ep
+        j2_update(eps, zero_inc, e.E, e.nu, nullptr, sig, D, o2);
         for (int i = 0; i < 6; ++i) a[static_cast<std::size_t>(i)] = sig(i);
         a[6] = st.ebar;
       }
@@ -1459,4 +1414,4 @@ ContinuumPlasticResult solve_continuum_plastic(const Model& model, Id case_id, c
   return out;
 }
 
-}  // namespace keta
+}

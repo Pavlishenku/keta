@@ -10,12 +10,6 @@ namespace keta {
 
 namespace {
 
-// ---------------------------------------------------------------------------
-// Transfer functions (note RDM ST1 §6)
-// ---------------------------------------------------------------------------
-
-// A decoupled field of the member: order 4 (bending, y'''' = -r y + s) or
-// order 2 (axial / torsion, y'' = +r y + s), r = k / R >= 0.
 struct FieldKind {
   int n = 4;
   double sgn = -1.0;
@@ -23,8 +17,6 @@ struct FieldKind {
 constexpr FieldKind kBending{4, -1.0};
 constexpr FieldKind kSecond{2, +1.0};
 
-// phi_p(x) = sum_m (sgn r)^m x^(p+n m) / (p+n m)!  for p >= 0 (f_p / g_p of
-// the note); for p < 0, phi_p = sgn r phi_(p+n) (derivative of phi_0).
 double phi(const FieldKind& f, int p, double x, double r) {
   if (p < 0) return f.sgn * r * phi(f, p + f.n, x, r);
   if (x <= 0) return p == 0 ? 1.0 : 0.0;
@@ -43,33 +35,28 @@ double phi(const FieldKind& f, int p, double x, double r) {
   return sum;
 }
 
-// A particular-solution source inside a piece: amp * phi_(base - i)(xi - a)
-// for the i-th derivative, active for xi >= a.
 struct Src {
   double a = 0;
   double amp = 0;
   int base = 0;
-  bool jump = false;  // a concentrated jump (side matters exactly at xi == a)
+  bool jump = false;
 };
 
 struct Piece {
   double xa = 0, xb = 0;
-  double r = 0;   // k / R
-  double k = 0;   // modulus (soil pressure recovery)
+  double r = 0;
+  double k = 0;
   double len() const { return xb - xa; }
 };
 
-// One field of the bar: its pieces, sources (bar coordinates) and imposed
-// strain / curvature aux(x) = aux0 + aux1 x.
 struct Field {
   FieldKind kind;
-  double R = 1;  // EI / EA / GJ
+  double R = 1;
   bool bending = true;
   std::vector<Piece> pieces;
 };
 
 struct Loads {
-  // bar-coordinate distributed segments: s(x) linear on [a, b]
   struct Dist {
     double a, b, sa, sb;
   };
@@ -82,7 +69,6 @@ struct Loads {
   double aux0 = 0, aux1 = 0;
 };
 
-// Sources of one piece (local coordinate xi = x - xa).
 std::vector<Src> piece_sources(const Field& f, std::size_t p, const Loads& ld) {
   const Piece& pc = f.pieces[p];
   const int n = f.kind.n;
@@ -108,9 +94,6 @@ std::vector<Src> piece_sources(const Field& f, std::size_t p, const Loads& ld) {
   return out;
 }
 
-// i-th derivative of the particular solution at xi. `at_bar_end`: a
-// concentrated source sitting exactly at the station is excluded (it acts on
-// the joint — the statics convention of the end station).
 double particular(const FieldKind& fk, const std::vector<Src>& srcs, int i, double xi, double r,
                   bool at_bar_end) {
   double v = 0;
@@ -122,7 +105,6 @@ double particular(const FieldKind& fk, const std::vector<Src>& srcs, int i, doub
   return v;
 }
 
-// Initial state s_0..s_(n-1) of a piece from its end displacements.
 std::array<double, 4> initial_state(const Field& f, const Piece& pc, const std::vector<Src>& srcs,
                                     const double* dA, const double* dB) {
   const int n = f.kind.n, h = n / 2;
@@ -150,19 +132,12 @@ double deriv(const Field& f, const Piece& pc, const std::vector<Src>& srcs,
   return v;
 }
 
-// Canonical end forces of a piece (DOF order y0, y0', y1, y1' for bending; y0,
-// y1 for second order):
-//   bending  [ R(y'''+aux')(0), -R(y''+aux)(0), -R(y'''+aux')(l), R(y''+aux)(l) ]
-//   2nd ord. [ -R(y' - aux)(0),  R(y' - aux)(l) ]
 Eigen::Vector4d piece_end_forces(const Field& f, const Piece& pc, const std::vector<Src>& srcs,
                                  const std::array<double, 4>& s, double aux0, double aux1) {
   const double l = pc.len();
   Eigen::Vector4d e = Eigen::Vector4d::Zero();
   if (f.kind.n == 4) {
     double ka = aux0 + aux1 * pc.xa, kb = aux0 + aux1 * pc.xb;
-    // the start of the piece is its LEFT limit: a concentrated source at
-    // xi = 0 (a load on a piece node) acts inside the piece — taken on both
-    // ends, it would cancel out of the piece's fixed-end forces
     e(0) = f.R * (deriv(f, pc, srcs, s, 3, 0.0, true) + aux1);
     e(1) = -f.R * (deriv(f, pc, srcs, s, 2, 0.0, true) + ka);
     e(2) = -f.R * (deriv(f, pc, srcs, s, 3, l, false) + aux1);
@@ -175,7 +150,6 @@ Eigen::Vector4d piece_end_forces(const Field& f, const Piece& pc, const std::vec
   return e;
 }
 
-// Exact piece stiffness (n x n in canonical DOF order).
 Eigen::Matrix4d piece_stiffness(const Field& f, const Piece& pc) {
   const int n = f.kind.n, h = n / 2;
   Eigen::Matrix4d K = Eigen::Matrix4d::Zero();
@@ -192,14 +166,13 @@ Eigen::Matrix4d piece_stiffness(const Field& f, const Piece& pc) {
   return K;
 }
 
-// Chain of pieces condensed on the two bar ends.
 struct Chain {
   Field f;
-  std::vector<Eigen::Matrix4d> kp;  // piece stiffness
-  int h = 2, nn = 0;                // dofs per node, node count
-  MatX Kii, Kie;                    // interior / interior-end blocks
-  Eigen::PartialPivLU<MatX> lu;     // of Kii (when interior nodes exist)
-  Eigen::Matrix4d Kc = Eigen::Matrix4d::Zero();  // condensed (end) stiffness
+  std::vector<Eigen::Matrix4d> kp;
+  int h = 2, nn = 0;
+  MatX Kii, Kie;
+  Eigen::PartialPivLU<MatX> lu;
+  Eigen::Matrix4d Kc = Eigen::Matrix4d::Zero();
 
   int dof(int node, int c) const { return node * h + c; }
 
@@ -235,7 +208,6 @@ struct Chain {
     Kc.topLeftCorner(2 * h, 2 * h) = Kee;
   }
 
-  // Fixed-end forces of the loads on every piece, assembled on the chain.
   VecX fixed(const Loads& ld, std::vector<std::vector<Src>>& srcs) const {
     VecX F = VecX::Zero(nn * h);
     srcs.clear();
@@ -249,7 +221,6 @@ struct Chain {
     return F;
   }
 
-  // Condensed fixed-end force vector (end dofs).
   Eigen::Vector4d fixed_end(const Loads& ld) const {
     std::vector<std::vector<Src>> srcs;
     VecX F = fixed(ld, srcs);
@@ -266,7 +237,6 @@ struct Chain {
     return out;
   }
 
-  // Node displacements of the chain for end displacements `ue` (canonical).
   VecX node_disp(const Loads& ld, const Eigen::Vector4d& ue, std::vector<std::vector<Src>>& srcs) const {
     VecX F = fixed(ld, srcs);
     VecX u = VecX::Zero(nn * h);
@@ -284,7 +254,6 @@ struct Chain {
   }
 };
 
-// The prepared member: four chains and their DOF maps.
 struct BefModel {
   BefBar bar;
   Chain v, w, ax, tor;
@@ -361,13 +330,8 @@ std::shared_ptr<const BefModel> prepare(const BefBar& b) {
   return m;
 }
 
-// Canonical loads of each field from a keta span record.
 void field_loads(const BefBar& b, const BarSpanLoads& sp, Loads& lv, Loads& lw, Loads& la,
                  Loads& lt) {
-  // concentrated dislocations (DEFOR CON, creep fields lowered as Gauss-point
-  // dislocations): a jump of the field (base 0) or of its slope (base 1),
-  // the homogeneous solution phi_base started at the abscissa — the same
-  // sign as the prismatic recovery (v' jumps -theta_z, w' +theta_y)
   for (const KinkAt& k : sp.kinks) {
     if (k.theta_z != 0.0) lv.jumps.push_back({k.a, -k.theta_z, 1});
     if (k.dvy != 0.0) lv.jumps.push_back({k.a, k.dvy, 0});
@@ -382,22 +346,18 @@ void field_loads(const BefBar& b, const BarSpanLoads& sp, Loads& lv, Loads& lw, 
     lv.dist.push_back({d.a, d.b, d.qa.y() / b.EIz, d.qb.y() / b.EIz});
     lw.dist.push_back({d.a, d.b, d.qa.z() / b.EIy, d.qb.z() / b.EIy});
     la.dist.push_back({d.a, d.b, -d.qa.x() / b.EA, -d.qb.x() / b.EA});
-    // a distributed moment, by parts: a point moment field is equivalent to
-    // the transverse load -m' plus the end forces m(b) at b, -m(a) at a (the
-    // deflection is exact, the shear the equivalent one)
     if (d.ma.z() != 0 || d.mb.z() != 0) {
       const double dm = (d.mb.z() - d.ma.z()) / (d.b - d.a);
       lv.dist.push_back({d.a, d.b, -dm / b.EIz, -dm / b.EIz});
       lv.jumps.push_back({d.a, -d.ma.z() / b.EIz, 3});
       lv.jumps.push_back({d.b, d.mb.z() / b.EIz, 3});
     }
-    if (d.ma.y() != 0 || d.mb.y() != 0) {  // theta_y = -dw/dx
+    if (d.ma.y() != 0 || d.mb.y() != 0) {
       const double dm = (d.mb.y() - d.ma.y()) / (d.b - d.a);
       lw.dist.push_back({d.a, d.b, dm / b.EIy, dm / b.EIy});
       lw.jumps.push_back({d.a, d.ma.y() / b.EIy, 3});
       lw.jumps.push_back({d.b, -d.mb.y() / b.EIy, 3});
     }
-    // a distributed torque: GJ th'' - k th = -m, the axial field's form
     if (d.ma.x() != 0 || d.mb.x() != 0) lt.dist.push_back({d.a, d.b, -d.ma.x() / b.GJ, -d.mb.x() / b.GJ});
   }
   require_no_imposed_twist(sp, "beam on elastic foundation");
@@ -419,7 +379,6 @@ void field_loads(const BefBar& b, const BarSpanLoads& sp, Loads& lv, Loads& lw, 
   la.aux1 = sp.deps0;
 }
 
-// Canonical DOF maps (local index, sign) of the four fields.
 struct DofMap4 {
   int idx[4];
   double sgn[4];
@@ -458,7 +417,6 @@ Vec12 f0_of(const BefModel& m, const BarSpanLoads& sp) {
   return f0;
 }
 
-// Field state (derivatives 0..3) at bar abscissa x.
 struct FieldEval {
   const Chain* c;
   std::vector<std::vector<Src>> srcs;
@@ -474,7 +432,6 @@ FieldEval eval_field(const Chain& c, const DofMap4& d, const Loads& ld, const Ve
   return fe;
 }
 
-// Returns (y, y', y'', y''') and the piece modulus at x.
 std::array<double, 5> state_at(const FieldEval& fe, double x, double L) {
   const Chain& c = *fe.c;
   const std::vector<Piece>& ps = c.f.pieces;
@@ -497,7 +454,7 @@ std::array<double, 5> state_at(const FieldEval& fe, double x, double L) {
   return out;
 }
 
-}  // namespace
+}
 
 Mat12 bef_ke(const BefBar& bar) { return ke_of(*prepare(bar)); }
 
@@ -538,7 +495,7 @@ void recover_with(const BefModel& m, const BarSpanLoads& sp, const Vec12& ul,
   }
 }
 
-}  // namespace
+}
 
 void install_bef(Model& model, Id bar_id, const std::vector<BefZone>& zones) {
   const Bar& b = model.bar(bar_id);
@@ -549,8 +506,6 @@ void install_bef(Model& model, Id bar_id, const std::vector<BefZone>& zones) {
   const Material& mat = model.material(b.material);
   const SectionProps& sec = model.section(b.section).props;
   BefBar bb;
-  // Element axis length: between the OFFSET ends of an eccentric bar (the
-  // rigid arms belong to the element transform, the bed to the axis).
   bb.L = BarElement(model, b).L();
   bb.EA = mat.E * sec.A;
   bb.EIy = mat.E * sec.Iy;
@@ -591,4 +546,4 @@ int install_exact_beds(Model& model) {
   return converted;
 }
 
-}  // namespace keta
+}

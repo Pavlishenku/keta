@@ -25,8 +25,6 @@ MobileVehicle MobileVehicle::from_margins(std::vector<std::pair<double, double>>
   return v;
 }
 
-// ---------------- sign-split prefix ----------------
-
 IlSignPrefix::IlSignPrefix(const InfluenceLine& il) : il_(il) {
   const std::size_t n = il.s.size();
   require(n >= 2, "influence line: 2 samples at least");
@@ -40,7 +38,6 @@ IlSignPrefix::IlSignPrefix(const InfluenceLine& il) : il_(il) {
       if ((ea < 0 && eb > 0) || (ea > 0 && eb < 0)) x_.push_back(a + h * ea / (ea - eb));
       continue;
     }
-    // cubic piece: sign changes on 8 sub-intervals, each root by bisection
     constexpr int m = 8;
     double xl = a, fl = il.on(i, a);
     for (int k = 1; k <= m; ++k) {
@@ -76,7 +73,6 @@ std::pair<double, double> IlSignPrefix::integrals(double a, double b) const {
   a = std::max(a, x_.front());
   b = std::min(b, x_.back());
   if (b <= a) return {0.0, 0.0};
-  // pieces of constant sign: [x_k, x_k+1]
   auto piece = [&](double x) {
     std::size_t k = static_cast<std::size_t>(std::upper_bound(x_.begin(), x_.end(), x) - x_.begin());
     return k == 0 ? 0 : std::min(k - 1, x_.size() - 2);
@@ -89,15 +85,11 @@ std::pair<double, double> IlSignPrefix::integrals(double a, double b) const {
   return {pa + (cpos_[kb] - cpos_[ka + 1]) + pb, na + (cneg_[kb] - cneg_[ka + 1]) + nb};
 }
 
-// ---------------- the exact placement ----------------
-
 namespace {
 struct Place {
   int v;
   double lo, hi, r, score;
 };
-// the best sum of one score per vehicle over non-overlapping occupancies
-// (touching allowed), by DP over (vehicles placed, rightmost end)
 double best_placement(const std::vector<Place>& pl, int k, std::vector<double>& r_out) {
   const std::size_t P = pl.size();
   const std::size_t M = std::size_t(1) << k;
@@ -109,9 +101,9 @@ double best_placement(const std::vector<Place>& pl, int k, std::vector<double>& 
     return pl[a].lo != pl[b].lo ? pl[a].lo < pl[b].lo : pl[a].hi < pl[b].hi;
   });
   std::sort(by_hi.begin(), by_hi.end(), [&](std::size_t a, std::size_t b) { return pl[a].hi < pl[b].hi; });
-  std::vector<double> g(P * M, NEG);       // best total ending with placement p, vehicles `mask` placed
-  std::vector<int> pred(P * M, -1);        // the placement before p in that configuration
-  std::vector<double> avail(M, NEG);       // best total of `mask` among the placements ended so far
+  std::vector<double> g(P * M, NEG);
+  std::vector<int> pred(P * M, -1);
+  std::vector<double> avail(M, NEG);
   std::vector<int> avail_arg(M, -1);
   avail[0] = 0;
   std::size_t h = 0;
@@ -152,7 +144,7 @@ double best_placement(const std::vector<Place>& pl, int k, std::vector<double>& 
   }
   return best;
 }
-}  // namespace
+}
 
 MultiVehicleResult multi_vehicle_extreme(const InfluenceLine& il, const std::vector<MobileVehicle>& vehicles,
                                          double udl, int steps) {
@@ -191,4 +183,4 @@ MultiVehicleResult multi_vehicle_extreme(const InfluenceLine& il, const std::vec
   return out;
 }
 
-}  // namespace keta
+}

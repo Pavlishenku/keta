@@ -8,7 +8,6 @@ namespace keta::soil {
 namespace {
 constexpr double kDeg45 = kPi / 4;
 
-// 8-point Gauss-Legendre on [0, 1]
 constexpr double kGx[8] = {0.019855071751231856, 0.10166676129318664, 0.2372337950418355, 0.4082826787521751,
                            0.5917173212478249,   0.7627662049581645,  0.8983332387068134, 0.9801449282487681};
 constexpr double kGw[8] = {0.05061426814518813, 0.11119051722668724, 0.15685332293894363, 0.18134189168918100,
@@ -21,7 +20,6 @@ double gauss(double a, double b, F f) {
   return s * (b - a);
 }
 
-// odd-symmetric law through (y_k, p_k), y ascending from 0, flat beyond the last
 LinkLaw odd_law(const std::vector<double>& y, const std::vector<double>& p) {
   LinkLaw l;
   const std::size_t n = y.size();
@@ -32,7 +30,7 @@ LinkLaw odd_law(const std::vector<double>& y, const std::vector<double>& p) {
   l.pts.emplace_back(y.back() + ext, p.back());
   return l;
 }
-}  // namespace
+}
 
 double ka_rankine(double phi) { return std::pow(std::tan(kDeg45 - phi / 2), 2); }
 double kp_rankine(double phi) { return std::pow(std::tan(kDeg45 + phi / 2), 2); }
@@ -86,7 +84,6 @@ LinkLaw law_scaled(const LinkLaw& a, double f) {
   return s;
 }
 
-// ---------------------------------------------------------- earth pressure
 EarthPoint earth_pressure_at(const EarthLayer& l, double y) {
   const double depth = l.top - y;
   const double sv = l.sv_top + l.gamma * depth;
@@ -141,7 +138,6 @@ std::vector<Id> add_earth_pressure(Model& m, const std::vector<Id>& wall, const 
         if (o < 0 || o >= static_cast<long>(wall.size())) continue;
         const Vec3 &xi = X[i], &xo = X[static_cast<std::size_t>(o)];
         const double L = (xo - xi).norm(), yi = xi.dot(u), yo = xo.dot(u);
-        // t in [0, 1] from node i; N_i = 1 - t; the part inside the layer
         double t0 = 0, t1 = 1;
         if (yo != yi) {
           double ta = (l.top - yi) / (yo - yi), tb = (l.bottom - yi) / (yo - yi);
@@ -153,7 +149,6 @@ std::vector<Id> add_earth_pressure(Model& m, const std::vector<Id>& wall, const 
         }
         if (t1 <= t0) continue;
         if (dist == EarthDistribution::Lumped) {
-          // the half-segment next to node i: t in [0, 1/2]
           const double h1 = std::min(t1, 0.5);
           if (h1 <= t0) continue;
           const EarthPoint e = earth_pressure_at(l, std::clamp(yi, l.bottom, l.top));
@@ -165,7 +160,6 @@ std::vector<Id> add_earth_pressure(Model& m, const std::vector<Id>& wall, const 
           continue;
         }
         auto at = [&](double t) { return earth_pressure_at(l, yi + t * (yo - yi)); };
-        // split at the active cut-off (Ka sv - Kac c = 0), linear in t
         std::vector<double> cuts{t0, t1};
         const double fa0 = l.Ka * (l.sv_top + l.gamma * (l.top - yi)) - l.Kac * l.c;
         const double fa1 = l.Ka * (l.sv_top + l.gamma * (l.top - yo)) - l.Kac * l.c;
@@ -191,7 +185,6 @@ std::vector<Id> add_earth_pressure(Model& m, const std::vector<Id>& wall, const 
   return out;
 }
 
-// ---------------------------------------------------------- piles
 std::vector<double> tributary_lengths(const Model& m, const std::vector<Id>& chain) {
   std::vector<double> L(chain.size(), 0.0);
   for (std::size_t i = 0; i + 1 < chain.size(); ++i) {
@@ -240,7 +233,7 @@ LinkLaw py_stiff_clay(double c, double gamma_eff, double X, double D, double eps
   require(eps50 > 0 && n >= 2, "p-y stiff clay: eps50 > 0, n >= 2");
   const double pu = pu_clay(c, gamma_eff, X, D, 0.5), y50 = 2.5 * eps50 * D;
   std::vector<double> y, p;
-  for (int k = 0; k <= n; ++k) {  // equal force steps on p / pu = 0.5 (y / y50)^(1/4)
+  for (int k = 0; k <= n; ++k) {
     const double s = static_cast<double>(k) / n;
     y.push_back(16 * std::pow(s, 4) * y50);
     p.push_back(s * pu);
@@ -253,9 +246,9 @@ LinkLaw py_sand(double phi, double gamma_eff, double X, double D, double k, bool
   const double pu = pu_sand(phi, gamma_eff, X, D);
   if (pu <= 0) return LinkLaw{{{-1.0, 0.0}, {1.0, 0.0}}};
   const double A = cyclic ? 0.9 : std::max(0.9, 3.0 - 0.8 * X / D);
-  const double s = k * X / (A * pu);  // p = A pu tanh(s y)
+  const double s = k * X / (A * pu);
   std::vector<double> y, p;
-  for (int i = 0; i <= n; ++i) {  // equal steps of s y up to 4 (tanh 4 = 0.99933), flat beyond
+  for (int i = 0; i <= n; ++i) {
     const double a = 4.0 * i / n;
     y.push_back(a / s);
     p.push_back(A * pu * std::tanh(a));
@@ -296,4 +289,4 @@ double api_alpha(double c, double sv_eff) {
   return std::min(1.0, psi <= 1 ? 0.5 / std::sqrt(psi) : 0.5 * std::pow(psi, -0.25));
 }
 
-}  // namespace keta::soil
+}

@@ -14,7 +14,6 @@ constexpr double kPiS = 3.14159265358979323846;
 struct PrP {
   double n, ec2, ecu2;
 };
-// EN 1992-1-1 Table 3.1 (fck in Pa)
 PrP pr_of(double fck) {
   const double f = fck / 1e6;
   if (f <= 50) return {2.0, 2.0e-3, 3.5e-3};
@@ -23,8 +22,6 @@ PrP pr_of(double fck) {
           (2.6 + 35 * std::pow(r, 4)) * 1e-3};
 }
 
-// The strains of the concrete that set the ultimate planes: crushing (pivot
-// B) and the strain of pivot C, where the law reaches its largest compression.
 struct PivotStrains {
   double ecu = 0, ec = 0;
 };
@@ -43,12 +40,6 @@ PivotStrains pivot_strains(const RcPolySection& s) {
   return p;
 }
 
-// The concrete by the contour integrals of keta/contour_integrals.h: the law
-// of the section (the parabola-rectangle of Table 3.1 for fck at fcd when
-// unset) over the rings less the discs its steels displace. An ultimate
-// plane never strains the concrete past crushing; a strain beyond it — an ulp
-// at the pivot itself, or a plane a caller hands in — reads the stress of the
-// bound, not the zero a law gives past it.
 Vec3 concrete_by_contours(const RcPolySection& s, double omega, const StrainPlane& p) {
   const PivotStrains pivots = pivot_strains(s);
   const PrP pr = pr_of(s.fck);
@@ -56,12 +47,12 @@ Vec3 concrete_by_contours(const RcPolySection& s, double omega, const StrainPlan
   contour::Law read = contour::concrete_law(law, "ec2 section");
   const double bound = -pivots.ecu * (1 - 1e-14);
   read.sigma = [law, bound](double eps) { return law.sigma(std::max(eps, bound)); };
-  read.tangent = nullptr;  // the resistance engine reads resultants alone
+  read.tangent = nullptr;
   std::vector<contour::Disc> discs;
   if (s.deduct_displaced) discs = displaced_concrete(s, {omega, true});
   return contour::response(s.rings, discs, read, Vec3(p.e0, p.ky, p.kz)).R;
 }
-}  // namespace
+}
 
 UniaxialLaw bilinear_concrete(double fck, double fcd) {
   require(std::isfinite(fck) && fck > 0 && std::isfinite(fcd) && fcd > 0, "bilinear concrete: fck and fcd > 0");
@@ -72,7 +63,7 @@ UniaxialLaw bilinear_concrete(double fck, double fcd) {
 }
 
 Vec3 section_resultants(const RcPolySection& s, double omega, const StrainPlane& p) {
-  const Vec3 c = concrete_by_contours(s, omega, p);  // (N, My, Mz)
+  const Vec3 c = concrete_by_contours(s, omega, p);
   double N = c(0), Sy = -c(2), Sz = c(1);
   for (const auto& b : s.bars) {
     const double A = omega * b.w;
@@ -97,13 +88,12 @@ void require_steel_law(const UniaxialLaw& l) {
   require(l.kind == K::Elastic || l.kind == K::SteelBilinear || l.kind == K::SteelHardening || l.kind == K::Strand,
           "ec2 tendon: the law must be elastic, steel, steel_hardening or strand");
 }
-// the largest stress of a steel law (+inf for the elastic one)
 double law_top(const UniaxialLaw& l) {
   if (l.kind == UniaxialLaw::Kind::Elastic) return std::numeric_limits<double>::infinity();
   const double em = l.eps_max();
   return l.sigma(std::isfinite(em) ? em : 1.0);
 }
-}  // namespace
+}
 
 double tendon_stress(const RcPolySection& s, const RcPolySection::Tendon& t, const StrainPlane& p) {
   require_steel_law(s.strand);
@@ -124,7 +114,6 @@ double tendon_initial_strain(const UniaxialLaw& law, double sigma_pm, double sig
           "tendon_initial_strain: 0 <= sigma_pm below the top of the law");
   require(std::isfinite(sigma_cp) && (sigma_cp == 0 || (std::isfinite(Ecm) && Ecm > 0)),
           "tendon_initial_strain: a concrete stress needs Ecm > 0");
-  // the law rises strictly up to its top: bisection on [0, eps_max]
   double lo = 0, hi = std::isfinite(law.eps_max()) ? law.eps_max() : 1.0;
   if (law.kind == UniaxialLaw::Kind::Elastic) hi = sigma_pm / law.E * 2 + 1e-300;
   for (int i = 0; i < 200 && hi - lo > 0; ++i) {
@@ -165,8 +154,6 @@ std::vector<Vec3> interaction_diagram(const RcPolySection& s, double omega, doub
 
 StrainPlane ultimate_plane(const RcPolySection& s, double alpha, double tau) {
   const PivotStrains pivots = pivot_strains(s);
-  // compression on the +u side: eps = e_top + g (s - s_top), g < 0 ... take
-  // eps(s) = A + B s with the pivots
   const Vec2 u(std::cos(alpha), std::sin(alpha));
   double sc_max = -1e300, sc_min = 1e300;
   for (const auto& r : s.rings)
@@ -174,8 +161,6 @@ StrainPlane ultimate_plane(const RcPolySection& s, double alpha, double tau) {
       sc_max = std::max(sc_max, p.dot(u));
       sc_min = std::min(sc_min, p.dot(u));
     }
-  // tension bounds of the reinforcement along u: (level s_i, strain bound);
-  // the concrete edge at the steel limit without bars nor bounded tendons
   struct Lim {
     double s, lim;
   };
@@ -188,8 +173,6 @@ StrainPlane ultimate_plane(const RcPolySection& s, double alpha, double tau) {
   for (const Lim& l : lims) e_a = std::min(e_a, l.lim);
   require(e_a > 0, "ec2: the initial strain of a bar or of a bonded tendon at or past its bound");
   const double h = sc_max - sc_min, ecu = pivots.ecu, ec2 = pivots.ec;
-  // the steepest slope keeping every bound for a top strain e_top <= e_a:
-  // eps(s_i) = e_top - slope_i (sc_max - s_i) <= lim_i
   auto slope_of = [&](double e_top) {
     bool any = false;
     double sl = 0;
@@ -202,27 +185,22 @@ StrainPlane ultimate_plane(const RcPolySection& s, double alpha, double tau) {
     }
     return any ? sl : 0.0;
   };
-  double e_top, slope;  // eps(s) = e_top + slope (s - sc_max)
+  double e_top, slope;
   if (tau <= 1) {
-    // pivot A: the first bound reached, eps(sc_max) from e_a to -ecu2
     e_top = e_a - tau * (e_a + ecu);
     slope = slope_of(e_top);
   } else if (tau <= 2) {
-    // pivot B: eps(sc_max) = -ecu2, eps(sc_min) from its value at the end of
-    // A to 0
     e_top = -ecu;
     const double slope_a = slope_of(-ecu);
-    const double eb_a = -ecu - slope_a * h;  // eps at sc_min at the A/B joint
+    const double eb_a = -ecu - slope_a * h;
     const double eb = eb_a + (tau - 1) * (0.0 - eb_a);
     slope = (e_top - eb) / h;
   } else {
-    // pivot C: -ec2 at sC = sc_max - (1 - ec2/ecu2) h, eps(sc_max) from -ecu2 to -ec2
     const double t = std::min(tau, 3.0) - 2;
     e_top = -ecu + t * (ecu - ec2);
     const double dc = (1 - ec2 / ecu) * h;
     slope = dc > 0 ? (e_top + ec2) / dc : 0.0;
   }
-  // eps(p) = e_top + slope (p.u - sc_max) = e0 + ky z - kz y
   StrainPlane p;
   p.e0 = e_top - slope * sc_max;
   p.ky = slope * u.y();
@@ -236,7 +214,6 @@ SectionDesign moment_resistance(const RcPolySection& s, double omega, double NEd
   double wsum = 0;
   for (const auto& b : s.bars) wsum += b.w;
   out.As = omega * wsum;
-  // the plane of direction alpha at N = NEd (N decreases with tau)
   auto at_N = [&](double alpha, double& tau, Vec3& R) {
     double lo = 0, hi = 3;
     const Vec3 Rlo = section_resultants(s, omega, ultimate_plane(s, alpha, lo));
@@ -250,9 +227,7 @@ SectionDesign moment_resistance(const RcPolySection& s, double omega, double NEd
     R = section_resultants(s, omega, ultimate_plane(s, alpha, tau));
     return true;
   };
-  const Vec2 dir(std::cos(theta), std::sin(theta));  // (My, Mz) direction
-  // the component of M_R across dir, as alpha turns: a sign change where
-  // M_R points along dir
+  const Vec2 dir(std::cos(theta), std::sin(theta));
   auto cross = [&](double alpha, double& tau, Vec3& R, bool& ok) {
     ok = at_N(alpha, tau, R);
     if (!ok) return 0.0;
@@ -268,11 +243,8 @@ SectionDesign moment_resistance(const RcPolySection& s, double omega, double NEd
     const double a = 2 * kPiS * k / ns;
     bool ok;
     const double c = cross(a, tau, R, ok);
-    if (!ok) return out;  // NEd outside the axial capacity
+    if (!ok) return out;
     const double along = dir.x() * R(1) + dir.y() * R(2);
-    // a sample that is itself the root (a symmetric section loaded along an
-    // axis: the crossing falls on alpha = 0): the sign test below would miss
-    // it, the neighbours having the same sign on both sides
     if (along > 0 && std::fabs(c) <= 1e-12 * std::hypot(R(1), R(2))) {
       a_prev = best_a = a;
       found = true;
@@ -313,7 +285,6 @@ SectionDesign moment_resistance(const RcPolySection& s, double omega, double NEd
 SectionDesign design_section(const RcPolySection& s, double NEd, double MyEd, double MzEd, double omega_max) {
   const double M = std::hypot(MyEd, MzEd);
   const double theta = std::atan2(MzEd, MyEd);
-  // capacity margin along MEd: |M_R| - |M_Ed| (negative / infeasible below)
   auto holds = [&](double omega, SectionDesign& r) {
     r = moment_resistance(s, omega, NEd, M > 0 ? theta : 0.0);
     if (!r.feasible) return false;
@@ -335,20 +306,17 @@ SectionDesign design_section(const RcPolySection& s, double NEd, double MyEd, do
   return r;
 }
 
-// ---------------------------------------------------- shell reinforcement
 ShellReinforcement design_shell_point(double nx, double ny, double nxy, double mx, double my, double mxy,
                                       double qx, double qy, const ShellDesignInput& in) {
   ShellReinforcement r;
   const double z = in.z > 0 ? in.z : 0.9 * in.d;
   require(z > 0, "ec2 shell design: lever arm z (or d) needed");
-  // sandwich layers (keta: m > 0 stretches the face +z)
   const MembraneSteel top = membrane_reinforcement(nx / 2 + mx / z, ny / 2 + my / z, nxy / 2 + mxy / z);
   const MembraneSteel bot = membrane_reinforcement(nx / 2 - mx / z, ny / 2 - my / z, nxy / 2 - mxy / z);
   r.asx_top = top.Zx / in.fyd;
   r.asy_top = top.Zy / in.fyd;
   r.asx_bot = bot.Zx / in.fyd;
   r.asy_bot = bot.Zy / in.fyd;
-  // transverse shear: principal v0, eq. 6.2a per unit width, else eq. 6.8
   r.v0 = std::hypot(qx, qy);
   if (in.d > 0) {
     VrdcInput vi;
@@ -364,4 +332,4 @@ ShellReinforcement design_shell_point(double nx, double ny, double nxy, double m
   return r;
 }
 
-}  // namespace keta::ec2
+}

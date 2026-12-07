@@ -1,10 +1,3 @@
-// Sets family and the Catalog Section component.
-//
-// FLAT-INDEX SEMANTICS (shared by every set-aware node): a SetSpec addresses
-// items by FLAT position — walk the branches in path order and count every slot,
-// nulls included (DataTree::flatten order). The selectors' I output, Create
-// Set, Filter by Set and Selection all count the same way, so a selection built
-// against a list filters that same list exactly.
 #include <algorithm>
 #include <cctype>
 #include <cmath>
@@ -19,7 +12,7 @@ namespace keta::param {
 namespace {
 
 const char* const kSets = "Sets";
-constexpr double kDefaultWeldTol = 1e-3;  // = Assemble's default tolerance
+constexpr double kDefaultWeldTol = 1e-3;
 
 const Tree& in_at(const std::vector<Tree>& in, std::size_t i) { return input_or_empty(in, i); }
 std::int64_t opt_int(const Tree& t, std::int64_t d) { return first_int(t).value_or(d); }
@@ -31,8 +24,6 @@ bool point_in_box(const Vec3& p, const Vec3& lo, const Vec3& hi) {
   return (p.array() >= lo.array()).all() && (p.array() <= hi.array()).all();
 }
 
-// Does the segment a-b touch the closed AABB [lo, hi]? (Liang-Barsky slab clip;
-// a fully-inside segment counts.)
 bool segment_intersects_box(const Vec3& a, const Vec3& b, const Vec3& lo, const Vec3& hi) {
   Vec3 d = b - a;
   double t0 = 0, t1 = 1;
@@ -58,10 +49,6 @@ double point_seg_dist(const Vec3& p, const Vec3& a, const Vec3& b) {
   return (p - (a + t * ab)).norm();
 }
 
-// The selector engine: S = matching items (paths kept, misses dropped, empty
-// branches kept), I = flat indices of the matches at {0}, M = bool mask aligned
-// 1:1 with the input (a null slot stays null). The flat counter advances over
-// every slot, nulls included.
 template <class Pred>
 std::vector<Tree> select_by(const Tree& t, Pred pred) {
   Tree s, idx, mask;
@@ -105,8 +92,6 @@ bool lines_match(const Line& a, const Line& b, double tol) {
          ((a.a - b.b).norm() <= tol && (a.b - b.a).norm() <= tol);
 }
 
-// Duplicate test: same type only; numbers / points / vectors / lines within
-// tol (lines direction-agnostic), text and bool exact.
 bool values_match(const Value& a, const Value& b, double tol) {
   if (const auto* x = a.get<double>())
     if (const auto* y = b.get<double>()) return std::fabs(*x - *y) <= tol;
@@ -131,10 +116,8 @@ bool iequals(const std::string& a, const std::string& b) {
          });
 }
 
-// Group keys: numbers and ints collapse (Int(2) and 2.0 share a group, keyed
-// 2.0); total order numbers (total_cmp-like) < bools < texts.
 struct GroupKey {
-  int rank = 0;  // 0 number, 1 bool, 2 text
+  int rank = 0;
   double num = 0;
   bool b = false;
   std::string text;
@@ -146,7 +129,6 @@ GroupKey key_of(const Value& v) {
   if (const auto* s = v.get<std::string>()) return {2, 0, false, *s};
   throw ComponentError("Group By: cannot group by a key of type " + v.type_tag());
 }
-// IEEE-754 totalOrder on doubles: -0 < +0, NaNs ordered.
 std::int64_t total_key(double x) {
   std::int64_t bits;
   std::memcpy(&bits, &x, sizeof bits);
@@ -172,9 +154,7 @@ const SetSpec& require_set(const Value& v, const char* what) {
   throw ComponentError(std::string(what) + " must be a set");
 }
 
-}  // namespace
-
-// ============================ cull / sort ============================
+}
 
 ComponentInfo CullIndexNode::info() const {
   return {"keta.cull_index", "Cull Index", kSets, "Drop the items at the given per-branch indices (K keeps them instead)"};
@@ -292,8 +272,6 @@ Outputs<Value> SortPointsNode::solve(const SolveCtx&, const std::vector<Tree>& i
   return {sorted, idxmap};
 }
 
-// ============================ selectors ============================
-
 ComponentInfo SelectBoxNode::info() const {
   return {"keta.select_box", "Select by Box", kSets, "Select points/lines inside the axis-aligned box A-B (C = crossing mode)"};
 }
@@ -380,7 +358,7 @@ Outputs<Value> SelectOrientationNode::solve(const SolveCtx&, const std::vector<T
     if (!l) return false;
     Vec3 axis = l->b - l->a;
     double an = axis.norm();
-    if (an <= 0 || dn <= 0) return false;  // never a NaN comparison
+    if (an <= 0 || dn <= 0) return false;
     return std::fabs(axis.dot(d) / (an * dn)) >= cos_tol;
   });
 }
@@ -425,7 +403,6 @@ Outputs<Value> SelectBySectionNode::solve(const SolveCtx&, const std::vector<Tre
   if (in_at(in, 0).empty()) return empty_select();
   const std::string want = opt_text(in_at(in, 1), "");
   if (want.empty()) throw ComponentError("Select by Section: S (section designation) is required");
-  // Same key as the catalog resolver: "IPE 300" == "IPE300" == "ipe-300".
   const std::string norm = normalize_designation(want);
   return select_by(in_at(in, 0), [&](const Value& v) {
     const auto* b = v.get<BeamSpec>();
@@ -449,8 +426,6 @@ Outputs<Value> SelectByMaterialNode::solve(const SolveCtx&, const std::vector<Tr
     return b && !b->material.m.name.empty() && iequals(b->material.m.name, want);
   });
 }
-
-// ============================ group / sets ============================
 
 ComponentInfo GroupByNode::info() const {
   return {"keta.group_by", "Group By", kSets, "Group each branch by key into child branches (keys sorted ascending)"};
@@ -583,7 +558,7 @@ std::vector<PinSpec> FilterBySetNode::outputs() const {
 }
 Outputs<Value> FilterBySetNode::solve(const SolveCtx&, const std::vector<Tree>& in) const {
   if (in_at(in, 0).empty()) return {Tree(), Tree()};
-  const SetSpec* set = first_of<SetSpec>(in_at(in, 1));  // borrowed from the input tree
+  const SetSpec* set = first_of<SetSpec>(in_at(in, 1));
   if (!set) throw ComponentError("Filter by Set: S is required");
   Tree a, b;
   std::int64_t flat = 0;
@@ -598,8 +573,6 @@ Outputs<Value> FilterBySetNode::solve(const SolveCtx&, const std::vector<Tree>& 
   }
   return {a, b};
 }
-
-// ============================ Selection ============================
 
 ComponentInfo SelectionNode::info() const {
   return {"keta.selection", "Selection", kSets,
@@ -621,7 +594,7 @@ Outputs<Value> SelectionNode::solve(const SolveCtx&, const std::vector<Tree>& in
   std::vector<std::int64_t> idx;
   Tree warn;
   if (kind == "bars" && !elements.empty()) {
-    std::vector<std::int64_t> nonnull_flat;  // flat slot of the k-th non-null element
+    std::vector<std::int64_t> nonnull_flat;
     std::int64_t flat = 0;
     for (const auto& kv : elements.branches())
       for (const auto& slot : kv.second) {
@@ -672,15 +645,13 @@ void SelectionNode::set_params(const json::Value& p) {
   if (const auto* n = p.get("name"); n && n->is_string()) name = n->as_string();
 }
 
-// ============================ Catalog Section ============================
-
 namespace {
 Value catalog_value(const std::string& designation) {
   auto s = catalog_section(designation);
   if (!s) throw ComponentError("unknown catalog section '" + designation + "'");
   return Value::of(SectionSpec{*s});
 }
-}  // namespace
+}
 
 ComponentInfo SectionCatalogNode::info() const {
   return {"keta.section_catalog", "Catalog Section", "Model", "European steel profile by designation"};
@@ -695,8 +666,6 @@ std::vector<PinSpec> SectionCatalogNode::outputs() const { return {PinSpec::item
 Outputs<Value> SectionCatalogNode::solve(const SolveCtx&, const std::vector<Tree>& in) const {
   const Tree& d = in_at(in, 0);
   if (!has_values(d)) return {single(catalog_value(designation))};
-  // Wired: one section per D SLOT, nulls included (never dropped — that would
-  // misalign every following section against the lines Beam pairs them with).
   Tree out;
   for (const auto& [path, slots] : d.branches()) {
     auto& dst = out.ensure_path(path);
@@ -721,4 +690,4 @@ void SectionCatalogNode::set_params(const json::Value& p) {
   if (const auto* d = p.get("designation"); d && d->is_string()) designation = d->as_string();
 }
 
-}  // namespace keta::param
+}

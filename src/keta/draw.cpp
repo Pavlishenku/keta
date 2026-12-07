@@ -9,18 +9,12 @@
 #include <unordered_map>
 #include <unordered_set>
 
-#include "keta/element.h"  // bar_rotation (local axes for the deformed shape)
+#include "keta/element.h"
 
 namespace keta {
 
 namespace {
 
-// ---------------------------------------------------------------------------
-// Locale-independent fixed-point formatting.  std::to_string / snprintf follow
-// the C locale (a comma decimal separator would silently corrupt every SVG and
-// DXF number), so numbers are rendered with integer arithmetic.  Non-finite
-// values are a typed error, never a "nan" token in the output.
-// ---------------------------------------------------------------------------
 std::string fmt_fixed(double v, int nd) {
   require(std::isfinite(v), "draw: non-finite coordinate/value in the display list");
   static const double kPow[] = {1, 10, 100, 1000, 10000, 100000, 1000000};
@@ -59,8 +53,6 @@ std::string escape_xml(const std::string& in) {
   return out;
 }
 
-// DXF is a line-oriented (group code, value) stream: a newline inside a value
-// would desynchronize every reader.
 std::string one_line(const std::string& in) {
   std::string out = in;
   for (char& c : out)
@@ -74,8 +66,6 @@ bool contains(const std::vector<Id>& v, Id id) {
 
 int family_index(Family f) { return static_cast<int>(f); }
 
-// The set of nodes a command acts on: with a bar selection, ST1 acts on the
-// nodes of the selected bars too (they are what is visible on screen).
 std::unordered_set<Id> selected_nodes(const DrawState& st, const Model& m) {
   std::unordered_set<Id> out;
   if (st.sel.all) {
@@ -94,8 +84,6 @@ std::unordered_set<Id> selected_nodes(const DrawState& st, const Model& m) {
 
 std::vector<const Bar*> selected_bars(const DrawState& st, const Model& m, const char* what) {
   std::vector<const Bar*> out;
-  // Selection::has_bar over every bar, with the id lists hashed once (a
-  // linear membership test per bar was O(bars x selection))
   const Selection& sel = st.sel;
   const std::unordered_set<Id> sel_bars(sel.bars.begin(), sel.bars.end());
   const std::unordered_set<Id> sel_nodes(sel.nodes.begin(), sel.nodes.end());
@@ -111,7 +99,6 @@ std::vector<const Bar*> selected_bars(const DrawState& st, const Model& m, const
   return out;
 }
 
-// Index BarResult by bar id (a CaseResult need not be in model order).
 std::unordered_map<Id, const BarResult*> index_bars(const CaseResult& r) {
   std::unordered_map<Id, const BarResult*> ix;
   ix.reserve(r.bars.size());
@@ -152,7 +139,6 @@ void push_text(DrawState& st, Family fam, const Pt& at, const std::string& text,
   st.items.push_back(std::move(pr));
 }
 
-// Fit the projected bounding box of `nodes` into the canvas with a 5 % margin.
 constexpr double kMargin = 0.05;
 
 void fit(DrawState& st, const Model& m, const std::unordered_set<Id>& nodes) {
@@ -182,8 +168,6 @@ void fit(DrawState& st, const Model& m, const std::unordered_set<Id>& nodes) {
   double sx = dx > 0 ? usable_w / dx : std::numeric_limits<double>::infinity();
   double sy = dy > 0 ? usable_h / dy : std::numeric_limits<double>::infinity();
   double s = std::min(sx, sy);
-  // A structure that projects to a single point (or a line seen end-on) has no
-  // finite fit: fall back to a unit scale so the drawing still exists.
   if (!std::isfinite(s) || s <= 0) s = 1.0;
   st.window.valid = true;
   st.window.center = Pt(0.5 * (x0 + x1), 0.5 * (y0 + y1));
@@ -192,13 +176,9 @@ void fit(DrawState& st, const Model& m, const std::unordered_set<Id>& nodes) {
 }
 
 void ensure_window(DrawState& st, const Model& m) {
-  // "Lors d'un premier dessin, le centrage s'effectue par défaut sur la
-  // géométrie de la structure" (ST1 p248).
   if (!st.window.valid) fit(st, m, selected_nodes(st, m));
 }
 
-// Diagram amplitude in device pixels for a family: the `CENTR ... MAX xmax`
-// calibration when given, else 10 % of the fitted structure extent.
 double amplitude_px(const DrawState& st, Family fam) {
   double cm = st.max_cm[static_cast<std::size_t>(family_index(fam))];
   if (cm > 0) return cm * kPixelsPerCm;
@@ -206,9 +186,6 @@ double amplitude_px(const DrawState& st, Family fam) {
   return a > 0 ? a : 0.10 * std::min(canvas_of(st.screen).width, canvas_of(st.screen).height);
 }
 
-// Unit normal to the projected bar, in device pixels: the side positive values
-// are plotted on.  A bar seen end-on (zero projected length) has no side; the
-// caller skips it.
 bool bar_normal(const Pt& pi, const Pt& pj, Pt& n) {
   Pt d = pj - pi;
   double L = d.norm();
@@ -218,9 +195,7 @@ bool bar_normal(const Pt& pi, const Pt& pj, Pt& n) {
   return true;
 }
 
-}  // namespace
-
-// ------------------------------------------------------------------ screen --
+}
 
 Canvas canvas_of(Screen s) {
   switch (s) {
@@ -240,8 +215,6 @@ Screen screen_from_name(const std::string& name) {
   fail("draw: unknown ECRAN preset '" + name + "' (w800_600, w1024_768, w1280_1024)");
 }
 
-// ----------------------------------------------------------------- plotter --
-
 Plotter plotter_from_name(const std::string& name) {
   std::string k;
   for (char c : name) k += static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
@@ -257,8 +230,6 @@ Plotter plotter_from_name(const std::string& name) {
 bool plotter_is_dxf(Plotter p) { return p == Plotter::Dxf; }
 
 std::string plotter_buffer_name(Plotter p) {
-  // ST1 writes pos.st1 (PostScript) / dxf.st1 (DXF); keta substitutes SVG for
-  // the PostScript and Calcomp drivers and keeps the extension honest.
   switch (p) {
     case Plotter::Post:
     case Plotter::PostP:
@@ -270,16 +241,6 @@ std::string plotter_buffer_name(Plotter p) {
   fail("draw: unknown plotter driver");
 }
 
-// ----------------------------------------------------------------- palette --
-
-// ST1 names 16 screen colours (p249) and maps them, per plotter, to a pen table
-// held in the parameter file.  keta has no parameter file, so the mapping to RGB
-// is fixed here.  The choice: the eight "primary" ST1 names take their obvious
-// saturated web value; the six mixed names take the shade their French name
-// describes (marron = brown, neutre = mid grey-beige, pistache = pistachio
-// green, ciel = sky blue, corail = coral, mauve = mauve).  Blanc is pure white:
-// on keta's white sheet a Blanc pen is invisible, exactly as ST1's Noir pen is
-// on its black screen.
 Rgb color_rgb(Color c) {
   switch (c) {
     case Color::Noir: return {0, 0, 0};
@@ -302,10 +263,9 @@ Rgb color_rgb(Color c) {
   fail("draw: unknown colour");
 }
 
-// AutoCAD Colour Index nearest each palette entry (DXF group 62).
 int color_aci(Color c) {
   switch (c) {
-    case Color::Noir: return 250;      // near-black (ACI 7 flips with the DXF background)
+    case Color::Noir: return 250;
     case Color::Indigo: return 200;
     case Color::Vert: return 3;
     case Color::Cyan: return 4;
@@ -359,8 +319,6 @@ Color color_from_name(const std::string& name) {
        "MAUVE JAUNE BLANC)");
 }
 
-// ------------------------------------------------------------------ family --
-
 const char* family_name(Family f) {
   switch (f) {
     case Family::Geom: return "GEOM";
@@ -385,8 +343,6 @@ Family family_from_name(const std::string& name) {
        "' (GEOM NUM EFFORT DEPLA CONTR CONTRG PRESS)");
 }
 
-// --------------------------------------------------------------- selection --
-
 Selection Selection::of_bars(std::vector<Id> ids) {
   Selection s;
   s.all = false;
@@ -406,18 +362,14 @@ bool Selection::has_bar(const Bar& b) const {
   return false;
 }
 
-// -------------------------------------------------------------- projection --
-
 ViewBasis view_basis(const Vec3& view_dir) {
   require(finite(view_dir), "draw: VUE — non-finite view direction");
   Vec3 v = view_dir;
-  // ST1 p246: "si on donne ux=uy=uz=0, ST1 prendra automatiquement ux=uy=uz=1".
   if (v.norm() < 1e-12) v = Vec3(1, 1, 1);
   v.normalize();
   Vec3 z(0, 0, 1);
   Vec3 up = z - z.dot(v) * v;
   if (up.norm() < 1e-9) {
-    // Looking straight down (or up) the global Z axis: plan view, +Y up on screen.
     up = Vec3(0, 1, 0);
     up = up - up.dot(v) * v;
   }
@@ -448,19 +400,15 @@ Pt DrawState::device_of_screen(const Pt& s) const {
   double W = c.width, H = c.height;
   Pt d0(W * 0.5 + window.scale * (s.x() - window.center.x()),
         H * 0.5 - window.scale * (s.y() - window.center.y()));
-  // ZOOM is a homothety about a normalized screen point measured from the
-  // BOTTOM-left corner (ST1 screen frame); device y grows downward.
   Pt z(zoom_cx * W, (1.0 - zoom_cy) * H);
   return z + zoom * (d0 - z);
 }
 
 Pt DrawState::to_device(const Vec3& p) const { return device_of_screen(basis().project(p)); }
 
-// ---------------------------------------------------------------- commands --
-
 void ecran(DrawState& st, Screen s) {
   st.screen = s;
-  st.window.valid = false;  // the canvas changed: the fit has to be redone
+  st.window.valid = false;
 }
 
 void tra(DrawState& st, Plotter p, bool color) {
@@ -469,7 +417,7 @@ void tra(DrawState& st, Plotter p, bool color) {
 }
 
 void vue(DrawState& st, const Vec3& dir) {
-  (void)view_basis(dir);  // validate now, not at the first projection
+  (void)view_basis(dir);
   st.view = dir;
   st.window.valid = false;
 }
@@ -508,8 +456,6 @@ void centr_max(DrawState& st, Family f, double xmax_cm) {
   st.max_cm[static_cast<std::size_t>(family_index(f))] = xmax_cm;
 }
 
-// ----------------------------------------------------------------- drawing --
-
 void draw_geom(DrawState& st, const Model& m) {
   m.index();
   ensure_window(st, m);
@@ -520,10 +466,6 @@ void draw_geom(DrawState& st, const Model& m) {
     Pt pj = st.device_of_screen(vb.project(m.node(b->nj).x));
     push_polyline(st, Family::Geom, {pi, pj});
   }
-  // Support glyphs (ST1 draws them with the structure): a triangle whose apex
-  // sits on the node marks blocked TRANSLATION, hatch marks under its base mark
-  // blocked ROTATION.  A purely elastic support (springs, nothing rigidly
-  // blocked) gets the hatched base line without the triangle.
   Canvas c = canvas_of(st.screen);
   double g = st.glyph_size * std::min(c.width, c.height);
   std::unordered_set<Id> nodes = selected_nodes(st, m);
@@ -556,7 +498,6 @@ void draw_num(DrawState& st, const Model& m, const NumOptions& opt) {
   if (opt.nodes) {
     std::unordered_set<Id> nodes = selected_nodes(st, m);
     require(!nodes.empty(), "draw: NUM — the selection contains no node");
-    // Deterministic order: model order, not hash order.
     for (const Node& n : m.nodes) {
       if (!nodes.count(n.id)) continue;
       Pt p = st.device_of_screen(vb.project(n.x));
@@ -575,8 +516,6 @@ void draw_num(DrawState& st, const Model& m, const NumOptions& opt) {
   }
 }
 
-// ------------------------------------------------------------- diagrams -----
-
 void draw_bar_diagram(DrawState& st, const Model& m, const std::vector<const CaseResult*>& sources,
                       Family fam, const ScalarField& value) {
   require(!sources.empty(), "draw: a diagram needs at least one result source");
@@ -593,8 +532,6 @@ void draw_bar_diagram(DrawState& st, const Model& m, const std::vector<const Cas
     ix.push_back(index_bars(*r));
   }
 
-  // One pass to find the largest ordinate: every source shares one scale, so an
-  // envelope's two curves stay comparable.
   double vmax = 0;
   for (std::size_t s = 0; s < sources.size(); ++s)
     for (const Bar* b : bars) {
@@ -618,7 +555,7 @@ void draw_bar_diagram(DrawState& st, const Model& m, const std::vector<const Cas
       Pt pi = st.device_of_screen(vb.project(m.node(b->ni).x));
       Pt pj = st.device_of_screen(vb.project(m.node(b->nj).x));
       Pt n;
-      if (!bar_normal(pi, pj, n)) continue;  // bar seen end-on: no diagram side
+      if (!bar_normal(pi, pj, n)) continue;
       double L = m.bar_chord_length(*b);
       std::vector<Pt> curve;
       curve.reserve(br.stations.size());
@@ -628,21 +565,13 @@ void draw_bar_diagram(DrawState& st, const Model& m, const std::vector<const Cas
         curve.push_back(base + (f * value(m, br, k)) * n);
       }
       push_polyline(st, fam, curve);
-      // Closing baseline: the two end ordinates dropped back onto the bar.
       push_segment(st, fam, pi, curve.front());
       push_segment(st, fam, pj, curve.back());
     }
 }
 
-// ------------------------------------------------------------- deformed -----
-
 namespace {
 
-// Global displacement of a bar station: node-line interpolation of the
-// undeformed geometry + the local deflection field rotated back to global.
-// For an eccentric bar the station line is the element axis, offset from the
-// node line; the drawing keeps the node line as the reference (documented
-// approximation, the offset is a rigid arm and does not deform).
 Vec3 station_disp(const Model& m, const Bar& b, const Station& s) {
   Mat3 R = bar_rotation(m.node(b.ni).x, m.node(b.nj).x, b.roll);
   return R.transpose() * s.defl;
@@ -669,8 +598,6 @@ void draw_deformed(DrawState& st, const Model& m, const std::vector<const CaseRe
     return o;
   };
 
-  // Amplification: the largest PROJECTED displacement is drawn at the family
-  // amplitude (default 10 % of the structure extent, or the CENTR MAX value).
   double dmax = 0;
   for (std::size_t s = 0; s < sources.size(); ++s)
     for (const Bar* b : bars) {
@@ -703,9 +630,6 @@ void draw_deformed(DrawState& st, const Model& m, const std::vector<const CaseRe
     }
 }
 
-// Rotation "diagram": keta's Station has no rotation field, so the curve is
-// linear between the two nodal rotations (documented limitation, ST1 plots the
-// study sections).
 void draw_rotation(DrawState& st, const Model& m, const std::vector<const CaseResult*>& sources,
                    int comp) {
   std::vector<const Bar*> bars = selected_bars(st, m, "DEPLA");
@@ -747,7 +671,7 @@ void depla_impl(DrawState& st, const Model& m, const std::vector<const CaseResul
   }
 }
 
-}  // namespace
+}
 
 DispComp disp_comp_from_name(const std::string& name) {
   std::string k;
@@ -768,8 +692,6 @@ void draw_depla(DrawState& st, const Model& m, const CaseResult& r, DispComp com
 void draw_depla(DrawState& st, const Model& m, const Envelope& env, DispComp comp) {
   depla_impl(st, m, {&env.lo.value, &env.hi.value}, comp);
 }
-
-// --------------------------------------------------------------- EFFORT -----
 
 ForceComp force_comp_from_name(const std::string& name) {
   std::string k;
@@ -798,7 +720,7 @@ ScalarField force_field(ForceComp c) {
     return 0.0;
   };
 }
-}  // namespace
+}
 
 void draw_effort(DrawState& st, const Model& m, const CaseResult& r, ForceComp comp) {
   draw_bar_diagram(st, m, {&r}, Family::Effort, force_field(comp));
@@ -806,8 +728,6 @@ void draw_effort(DrawState& st, const Model& m, const CaseResult& r, ForceComp c
 void draw_effort(DrawState& st, const Model& m, const Envelope& env, ForceComp comp) {
   draw_bar_diagram(st, m, {&env.lo.value, &env.hi.value}, Family::Effort, force_field(comp));
 }
-
-// ---------------------------------------------------------------- CONTR -----
 
 StressFiber fiber_from_name(const std::string& name) {
   std::string k;
@@ -825,11 +745,6 @@ StressFiber fiber_from_name(const std::string& name) {
 
 namespace {
 
-// ST1's fibre names are the CARA extreme-fibre distances vy/wy (along local y)
-// and vz/wz (along local z).  keta stores no such distances, so they are read
-// off the section's generated stress points: vy = max y, wy = min y, vz = max z,
-// wz = min z.  A section with no stress point (generic properties given by
-// CARA) has no fibre geometry — that is a typed rejection, never a zero stress.
 void fiber_ordinates(const Section& sec, StressFiber f, double& y, double& z) {
   require(!sec.stress_points.empty(),
           "draw: CONTR — section '" + sec.name +
@@ -863,7 +778,6 @@ ScalarField fiber_field(StressFiber f) {
     fiber_ordinates(sec, f, y, z);
     const SectionProps& p = sec.props;
     const Station& s = br.stations[k];
-    // keta convention: sigma = N/A + My z/Iy - Mz y/Iz, TENSION positive.
     double sigma = s.N / p.A;
     if (p.Iy > 0) sigma += s.My * z / p.Iy;
     if (p.Iz > 0) sigma -= s.Mz * y / p.Iz;
@@ -871,7 +785,7 @@ ScalarField fiber_field(StressFiber f) {
   };
 }
 
-}  // namespace
+}
 
 void draw_contr(DrawState& st, const Model& m, const CaseResult& r, StressFiber fib) {
   draw_bar_diagram(st, m, {&r}, Family::Contr, fiber_field(fib));
@@ -879,8 +793,6 @@ void draw_contr(DrawState& st, const Model& m, const CaseResult& r, StressFiber 
 void draw_contr(DrawState& st, const Model& m, const Envelope& env, StressFiber fib) {
   draw_bar_diagram(st, m, {&env.lo.value, &env.hi.value}, Family::Contr, fiber_field(fib));
 }
-
-// ---------------------------------------------------------------- PRESS -----
 
 PressComp press_comp_from_name(const std::string& name) {
   std::string k;
@@ -895,7 +807,6 @@ PressComp press_comp_from_name(const std::string& name) {
 namespace {
 ScalarField press_field(PressComp c) {
   return [c](const Model&, const BarResult& br, std::size_t k) {
-    // Bars without a Winkler bed carry no pressure vector: flat zero curve.
     if (c == PressComp::MX) return k < br.soil_m.size() ? br.soil_m[k] : 0.0;
     if (k >= br.soil_p.size()) return 0.0;
     const Vec3& p = br.soil_p[k];
@@ -907,7 +818,7 @@ ScalarField press_field(PressComp c) {
     }
   };
 }
-}  // namespace
+}
 
 void draw_press(DrawState& st, const Model& m, const CaseResult& r, PressComp comp) {
   draw_bar_diagram(st, m, {&r}, Family::Press, press_field(comp));
@@ -916,16 +827,12 @@ void draw_press(DrawState& st, const Model& m, const Envelope& env, PressComp co
   draw_bar_diagram(st, m, {&env.lo.value, &env.hi.value}, Family::Press, press_field(comp));
 }
 
-// --------------------------------------------------------------- CONTRG -----
-
 void draw_contrg(DrawState& st, const Model& m, const CaseResult& r, const ScalarField& value) {
   draw_bar_diagram(st, m, {&r}, Family::Contrg, value);
 }
 void draw_contrg(DrawState& st, const Model& m, const Envelope& env, const ScalarField& value) {
   draw_bar_diagram(st, m, {&env.lo.value, &env.hi.value}, Family::Contrg, value);
 }
-
-// ------------------------------------------------------------------ SVG -----
 
 namespace {
 std::string hex(Rgb c) {
@@ -940,7 +847,7 @@ std::string hex(Rgb c) {
 std::string stroke_of(const DrawState& st, const Prim& p) {
   return st.monochrome ? std::string("#000000") : hex(color_rgb(p.color));
 }
-}  // namespace
+}
 
 std::string render_svg(const DrawState& st) {
   Canvas c = canvas_of(st.screen);
@@ -982,8 +889,6 @@ std::string render_svg(const DrawState& st) {
   return out;
 }
 
-// ------------------------------------------------------------------ DXF -----
-
 namespace {
 void dxf_pair(std::string& out, int code, const std::string& value) {
   out += std::to_string(code);
@@ -1003,14 +908,9 @@ void dxf_line(std::string& out, const DrawState& st, const Prim& p, const Pt& a,
   dxf_pair(out, 21, fmt_fixed(H - b.y(), 4));
   dxf_pair(out, 31, "0.0");
 }
-}  // namespace
+}
 
 std::string render_dxf(const DrawState& st) {
-  // Minimal DXF R12 (AC1009): HEADER with the version + drawing extents, then
-  // ENTITIES (LINE / TEXT, one layer per drawing family), then EOF.  No TABLES
-  // section: R12 readers accept entities on implicitly created layers, and a
-  // half-populated LAYER/LTYPE table would be worse than none.
-  // The device frame is y-DOWN (SVG); DXF is y-UP, so y_dxf = H - y_device.
   Canvas c = canvas_of(st.screen);
   double H = c.height;
   std::string out;
@@ -1074,4 +974,4 @@ std::string sauv(const DrawState& st, const std::string& dir) {
   return path;
 }
 
-}  // namespace keta
+}

@@ -35,16 +35,15 @@ WindSeries synthesize_wind(const TurbulenceModel& m, const std::vector<WindPoint
   const std::size_t N = pts.size();
   require(N >= 1 && n_max > 0 && n_freq >= 2, "wind synthesis: points, n_max > 0, n_freq >= 2");
   const double dn = n_max / n_freq;
-  // bins: n_ml = ((l - 1) N + m) dn / N, l = 1..n_freq, m = 1..N; nt > 2 x the top bin
   const std::size_t top = static_cast<std::size_t>(n_freq) * N;
   std::size_t nt = 1;
   while (nt < 4 * top) nt <<= 1;
   WindSeries out;
   out.nt = static_cast<int>(nt);
-  out.dt = 1.0 / (dn / static_cast<double>(N)) / static_cast<double>(nt);  // T / nt, T = N / dn
+  out.dt = 1.0 / (dn / static_cast<double>(N)) / static_cast<double>(nt);
   out.series.assign(N, {std::vector<double>(nt), std::vector<double>(nt)});
   std::uint64_t st = seed ? seed : 0x9e3779b97f4a7c15ULL;
-  auto uni = [&]() {  // splitmix64: platform-independent
+  auto uni = [&]() {
     st += 0x9e3779b97f4a7c15ULL;
     std::uint64_t z = st;
     z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ULL;
@@ -60,7 +59,6 @@ WindSeries synthesize_wind(const TurbulenceModel& m, const std::vector<WindPoint
       for (std::size_t mm = 1; mm <= N; ++mm) {
         const std::size_t bin = static_cast<std::size_t>(l - 1) * N + mm;
         const double n = static_cast<double>(bin) * dn / static_cast<double>(N);
-        // the component's cross-spectral matrix at n_ml and its Cholesky factor
         Eigen::MatrixXd S(static_cast<Eigen::Index>(N), static_cast<Eigen::Index>(N));
         for (std::size_t j = 0; j < N; ++j)
           for (std::size_t k = j; k < N; ++k) {
@@ -77,7 +75,7 @@ WindSeries synthesize_wind(const TurbulenceModel& m, const std::vector<WindPoint
         const double phi = 2 * kPi * uni();
         const Eigen::Index col = static_cast<Eigen::Index>(mm - 1);
         for (std::size_t j = mm - 1; j < N; ++j) {
-          const double h = H(static_cast<Eigen::Index>(j), col);  // real: theta = 0 (real coherence)
+          const double h = H(static_cast<Eigen::Index>(j), col);
           X[j][bin] += std::sqrt(2 * dn) * h * C(std::cos(phi), std::sin(phi));
         }
         for (std::size_t j = mm - 1; j < N; ++j)
@@ -86,7 +84,7 @@ WindSeries synthesize_wind(const TurbulenceModel& m, const std::vector<WindPoint
                 dn * H(static_cast<Eigen::Index>(j), col) * H(static_cast<Eigen::Index>(k), col);
       }
     for (std::size_t j = 0; j < N; ++j) {
-      fft(X[j], +1);  // sum_bin X e^{+i 2 pi bin k / nt}
+      fft(X[j], +1);
       for (std::size_t k = 0; k < nt; ++k) out.series[j][static_cast<std::size_t>(c)][k] = X[j][k].real();
     }
     out.cov[static_cast<std::size_t>(c)] = cov;
@@ -106,7 +104,6 @@ Eigen::MatrixXd modal_time_response(const ModalSystem& sys, const Eigen::MatrixX
   if (sys.K_ae.size()) K += sys.K_ae;
   if (sys.C_ae.size()) Cm += sys.C_ae;
   const Eigen::MatrixXd I = Eigen::MatrixXd::Identity(m, m);
-  // average acceleration: Keff = K + 2/dt C + 4/dt^2 M
   const Eigen::PartialPivLU<Eigen::MatrixXd> lu(K + 2 / dt * Cm + 4 / (dt * dt) * I);
   Eigen::MatrixXd q = Eigen::MatrixXd::Zero(m, Q.cols());
   Eigen::VectorXd u = Eigen::VectorXd::Zero(m), v = u, a = Q.col(0) - K * u - Cm * v;
@@ -134,7 +131,6 @@ TemporalBuffeting temporal_buffeting(const Model& model, const ModalResults& mod
   const WindSeries w = synthesize_wind(spec.turb, pts, n_max, n_freq, seed);
   const Eigen::Index m = static_cast<Eigen::Index>(modal.omegas.size());
   const std::size_t nt = static_cast<std::size_t>(w.nt);
-  // modal forces of one period: Q_i = sum_s L_s phi_i . A_s (u, w)
   Eigen::MatrixXd Q1 = Eigen::MatrixXd::Zero(m, static_cast<Eigen::Index>(nt));
   const AeroTable::Value c = spec.aero.at(spec.alpha0);
   for (std::size_t s = 0; s < strips.size(); ++s) {
@@ -184,4 +180,4 @@ TemporalBuffeting temporal_buffeting(const Model& model, const ModalResults& mod
   return out;
 }
 
-}  // namespace keta
+}

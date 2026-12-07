@@ -1,6 +1,3 @@
-// Minimal self-contained JSON DOM (parse + serialize). No external dependency.
-// Numbers are double; object member order is preserved (vector of pairs) so
-// serialized models diff cleanly and results are byte-deterministic.
 #pragma once
 #include <cstdint>
 #include <map>
@@ -50,13 +47,11 @@ class Value {
   Array& as_array();
   const Members& members() const;
 
-  // Object access. get() returns nullptr when absent.
   const Value* get(const std::string& key) const;
-  const Value& at(const std::string& key) const;  // throws keta::Error when absent
-  Value& set(const std::string& key, Value v);    // insert or replace
+  const Value& at(const std::string& key) const;
+  Value& set(const std::string& key, Value v);
   bool has(const std::string& key) const { return get(key) != nullptr; }
 
-  // Typed convenience getters with defaults (for optional model fields).
   double num_or(const std::string& key, double dflt) const;
   bool bool_or(const std::string& key, bool dflt) const;
   std::string str_or(const std::string& key, const std::string& dflt) const;
@@ -64,7 +59,7 @@ class Value {
   void push_back(Value v);
 
   std::string dump(int indent = 0) const;
-  static Value parse(const std::string& text);  // throws keta::Error on malformed input
+  static Value parse(const std::string& text);
 
  private:
   Type type_;
@@ -75,4 +70,4 @@ class Value {
   Members obj_;
 };
 
-}  // namespace keta::json
+}

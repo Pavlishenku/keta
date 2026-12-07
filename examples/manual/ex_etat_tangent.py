@@ -2,25 +2,27 @@
 # Euler load. Modes about the loaded state, then buckling of an additional load.
 import math
 import keta
+from keta.units import GPa, kN, kg_m3
 
-L, E, I, A, RHO = 10.0, 210e9, 8e-6, 4e-3, 7850.0
+L, E, I, A, RHO = 10.0, 210 * GPa, 8e-6, 4e-3, 7850 * kg_m3
 PE = math.pi ** 2 * E * I / L ** 2                      # Euler load
 m = keta.Model()
-mat = m.add_material(e=E, nu=0.3, rho=RHO)
-sec = m.add_section_props(sx=A, iy=I, iz=50 * I, ix=1e-5)
-nd = [m.add_node(L * i / 20, 0, 0) for i in range(21)]
-for i in range(20):
-    m.add_beam(nd[i], nd[i + 1], sec, mat)
-m.add_support(nd[0], dx=True, dy=True, dz=True, rx=True)
-m.add_support(nd[20], dy=True, dz=True)
-m.add_point_load(nd[20], fx=-0.3 * PE, case=1)          # state: compression 0.3 PE
+mat = m.materials.add(E=E, nu=0.3, rho=RHO)
+sec = m.sections.props(A=A, Iy=I, Iz=50 * I, J=1e-5)
+column = m.bars.line((0, 0, 0), (L, 0, 0), n=20, section=sec, material=mat)
+nd = column.nodes
+m.supports.add(nd[0], block="dx dy dz rx")
+m.supports.add(nd[20], block="dy dz")
+P0 = m.cases.add("P0")
+P0.point(nd[20], fx=-0.3 * PE)                          # state: compression 0.3 PE
 
-t = m.tangent(case=1)                                     # tangent K + Kg(N) of the state
-print(f"N in bar 1: {t.axial(1) / 1e3:.2f} kN (PE = {PE / 1e3:.2f} kN)")
-w0 = m.modal(n_modes=1).omegas[0]
+t = m.stability.tangent(P0)                             # tangent K + Kg(N) of the state
+print(f"N in bar 1: {t.axial(column.bars[0]) / kN:.2f} kN (PE = {PE / kN:.2f} kN)")
+w0 = m.dynamics.modal(n_modes=1).omegas[0]
 w = t.modal(n_modes=1).omegas[0]
 print(f"omega1 unloaded {w0:.4f} rad/s, under the state {w:.4f} rad/s, ratio of the squares {w * w / w0 ** 2:.4f} "
       f"(1 - P/PE = 0.7000)")
-m.add_point_load(nd[20], fx=-1e3, case=2)               # additional load of 1 kN
-b = t.buckling(m, case=2)
-print(f"multiplier of the additional load: {b.factors[0]:.2f} ((PE - P0)/P1 = {0.7 * PE / 1e3:.2f})")
+P1 = m.cases.add("P1", kind="variable")
+P1.point(nd[20], fx=-1 * kN)                            # additional load of 1 kN
+b = t.buckling(P1)
+print(f"multiplier of the additional load: {b.factors[0]:.2f} ((PE - P0)/P1 = {0.7 * PE / kN:.2f})")

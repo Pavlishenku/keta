@@ -1,15 +1,5 @@
-// keta Python bindings — influence lines, traffic load models, fatigue,
-// railway actions, transverse distribution, intensity laws, influence
-// surfaces on node clouds. Included by keta_py.cpp inside its
-// anonymous namespace.
-//
-//   il = m.influence_line(bars, dict(kind="bar_force", bar=b, x=2.5, comp=5))
-//   keta.convoy_extreme(il, keta.flm3_vehicle())          # (max, min, r_max, r_min)
-//   h = keta.convoy_history(il, keta.flm2_lorry(1))       # (r, effect)
-//   keta.rainflow(h[1])                                   # [(range, mean, count)]
-// A convoy is a dict(axles=[(offset, load)], segments=[(start, length, total)]).
-
 ResponseKind response_of(const py::dict& response, const char* who) {
+  check_keys(response, {"kind", "node", "comp", "bar", "x"}, std::string(who) + " response");
   const std::string kind = response.contains("kind") ? response["kind"].cast<std::string>() : "displacement";
   if (kind == "displacement") return ResponseKind::displacement(response["node"].cast<Id>(), response["comp"].cast<int>());
   if (kind == "reaction") return ResponseKind::reaction(response["node"].cast<Id>(), response["comp"].cast<int>());
@@ -23,14 +13,12 @@ ResponseKind response_of(const py::dict& response, const char* who) {
 }
 
 ConvoyPattern convoy_of(const py::dict& c) {
+  check_keys(c, {"axles", "segments"}, "convoy");
   ConvoyPattern p;
   if (c.contains("axles"))
     for (const py::handle h : c["axles"]) p.axles.push_back(h.cast<std::pair<double, double>>());
   if (c.contains("segments"))
     for (const py::handle h : c["segments"]) p.segments.push_back(h.cast<std::array<double, 3>>());
-  for (const auto& [k, v] : c)
-    if (std::string(py::str(k)) != "axles" && std::string(py::str(k)) != "segments")
-      throw py::value_error("convoy: keys 'axles' [(offset, load)] and 'segments' [(start, length, total)]");
   return p;
 }
 py::dict convoy_dict(const ConvoyPattern& p) {
@@ -121,7 +109,6 @@ void bind_traffic(py::module_& mod) {
            py::arg("wheels"), py::arg("steps_x") = 60, py::arg("steps_y") = 60,
            "(max, min, (x, y) of max, (x, y) of min) of the wheel set swept over the cloud.");
 
-  // ---- moving loads on a line ----
   mod.def("convoy_extreme",
           [](const InfluenceLine& il, const py::dict& c, int steps) {
             return extremes_tuple(engine([&] { return convoy_extreme(il, convoy_of(c), steps); }));
@@ -153,6 +140,7 @@ void bind_traffic(py::module_& mod) {
             std::vector<MobileVehicle> vs;
             for (const py::handle h : vehicles) {
               const py::dict v = h.cast<py::dict>();
+              check_keys(v, {"axles", "occ_back", "occ_front", "rem_back", "rem_front"}, "multi_vehicle_extreme vehicle");
               vs.push_back(MobileVehicle::from_margins(v["axles"].cast<std::vector<std::pair<double, double>>>(),
                                                        opt_get<double>(v, "occ_back", 0.0), opt_get<double>(v, "occ_front", 0.0),
                                                        opt_get<double>(v, "rem_back", 0.0), opt_get<double>(v, "rem_front", 0.0)));
@@ -181,7 +169,6 @@ void bind_traffic(py::module_& mod) {
   mod.def("separable_surface", &separable_surface, py::arg("line"), py::arg("ky"), py::arg("k"),
           "Influence surface IL(x) K(y) on the grid (line samples) x (ky).");
 
-  // ---- road load models ----
   auto fac = [](const std::string& c) {
     if (c == "class1") return Lm1Factors::class1();
     if (c == "class2") return Lm1Factors::class2();
@@ -213,7 +200,6 @@ void bind_traffic(py::module_& mod) {
   mod.def("fasc61_bt", [] { return convoy_dict(fasc61_bt()); });
   mod.def("fasc61_mc120", [] { return convoy_dict(fasc61_mc120()); });
   mod.def("fasc61_delta", &fasc61_delta, py::arg("element_length"), py::arg("permanent_load"), py::arg("max_axle_load"));
-  // fatigue (EN 1991-2 §4.6)
   mod.def("flm1_tandem", [](int lane) { return convoy_dict(flm1_tandem(lane)); }, py::arg("lane"));
   mod.def("flm1_udl", &flm1_udl, py::arg("lane"), py::arg("lane_width"));
   mod.def("flm2_lorry", [](int i) { return convoy_dict(engine([&] { return flm2_lorry(i); })); }, py::arg("i"));
@@ -230,7 +216,6 @@ void bind_traffic(py::module_& mod) {
           },
           py::arg("i"), py::arg("traffic"), "Share [%] of FLM4 lorry i in the traffic type.");
 
-  // ---- railway ----
   mod.def("rail_lm71", [](double a) { return convoy_dict(rail_lm71(a)); }, py::arg("alpha") = 1.0);
   mod.def("rail_sw0", [](double a) { return convoy_dict(rail_sw0(a)); }, py::arg("alpha") = 1.0);
   mod.def("rail_sw2", [] { return convoy_dict(rail_sw2()); });
@@ -269,7 +254,12 @@ void bind_traffic(py::module_& mod) {
           [](double Q, double depth, const std::string& sleeper, bool three, double spacing) {
             BallastOptions o;
             o.depth = depth;
-            o.sleeper = sleeper == "monobloc" ? Sleeper::Monobloc : Sleeper::TwinBlock;
+            if (sleeper == "monobloc")
+              o.sleeper = Sleeper::Monobloc;
+            else if (sleeper == "twin_block")
+              o.sleeper = Sleeper::TwinBlock;
+            else
+              throw py::value_error("ballast_patches: sleeper 'monobloc' or 'twin_block', got '" + sleeper + "'");
             o.three_sleepers = three;
             o.spacing = spacing;
             std::vector<std::tuple<double, double, double, double, double>> out;
@@ -277,7 +267,8 @@ void bind_traffic(py::module_& mod) {
             return out;
           },
           py::arg("axle_load"), py::arg("depth") = 0.3, py::arg("sleeper") = "monobloc", py::arg("three_sleepers") = true,
-          py::arg("spacing") = 0.6, "Footprints [(dx, dy, load, ax, ay)] of an axle through the ballast.");
+          py::arg("spacing") = 0.6, "Footprints [(dx, dy, load, ax, ay)] of an axle through the ballast (EN 1991-2 6.3.6): sleeper 'monobloc' "
+          "(one footprint across the track) or 'twin_block' (a block under each rail).");
   mod.def("annex_d_train",
           [](int n) {
             const ServiceTrain t = engine([&] { return annex_d_train(n); });

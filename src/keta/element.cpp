@@ -1,4 +1,5 @@
 #include "keta/element.h"
+#include "keta/errors.h"
 
 #include <cmath>
 
@@ -12,15 +13,13 @@ Mat3 skew(const Vec3& v) {
   return s;
 }
 
-// 5-point Gauss-Legendre on [0,1] — exact through degree 9, covers every
-// polynomial shape-function x load-shape product used here.
 constexpr int kGauss = 5;
 constexpr double kGx[kGauss] = {0.046910077030668, 0.230765344947158, 0.5,
                                 0.769234655052842, 0.953089922969332};
 constexpr double kGw[kGauss] = {0.118463442528095, 0.239314335249683, 0.284444444444444,
                                 0.239314335249683, 0.118463442528095};
 
-}  // namespace
+}
 
 ShearPhi shear_phi(const Material& m, const SectionProps& s, double L) {
   ShearPhi p;
@@ -36,13 +35,13 @@ Mat3 bar_rotation(const Vec3& xi, const Vec3& xj, double roll) {
   require(L > 1e-12, "element: zero-length bar");
   Vec3 ex = dx / L;
   Vec3 ey0, ez0;
-  if (std::fabs(ex.z()) > 0.99999) {  // vertical bar: local y = global Y
+  if (ex.x() * ex.x() + ex.y() * ex.y() <= 1e-6) {
     ey0 = Vec3(0, 1, 0);
     ez0 = ex.cross(ey0).normalized();
     ey0 = ez0.cross(ex);
   } else {
-    ey0 = Vec3(0, 0, 1).cross(ex).normalized();  // horizontal, perpendicular to bar
-    ez0 = ex.cross(ey0);                          // tilted towards +Z
+    ey0 = Vec3(0, 0, 1).cross(ex).normalized();
+    ez0 = ex.cross(ey0);
   }
   double c = std::cos(roll), s = std::sin(roll);
   Vec3 ey = c * ey0 + s * ez0;
@@ -61,8 +60,6 @@ BarElement::BarElement(const Model& model, const Bar& bar)
       sec_(&model.section(bar.section).props) {
   const Vec3& xi = model.node(bar.ni).x;
   const Vec3& xj = model.node(bar.nj).x;
-  // Element axis runs between the OFFSET ends when eccentricity is present;
-  // the rigid arms connect the node line to the element line.
   Vec3 pi = xi + bar.ecc[0];
   Vec3 pj = xj + bar.ecc[1];
   L_ = (pj - pi).norm();
@@ -72,6 +69,19 @@ BarElement::BarElement(const Model& model, const Bar& bar)
   build_condensation();
   build_transform();
   ke_nodal_ = T_.transpose() * (k_local_cond_ + k_soil_local_) * T_;
+}
+
+bool BarElement::has_shear_centre() const {
+  return bar_->kind == BarKind::Frame && (sec_->ysc != 0 || sec_->zsc != 0);
+}
+
+Mat12 BarElement::shear_centre_map() const {
+  Mat12 A = Mat12::Identity();
+  for (int e : {0, 6}) {
+    A(e + 1, e + 3) = -sec_->zsc;
+    A(e + 2, e + 3) = sec_->ysc;
+  }
+  return A;
 }
 
 void BarElement::build_local_stiffness() {
@@ -97,8 +107,6 @@ void BarElement::build_local_stiffness() {
   k(3, 9) = k(9, 3) = -gjl;
 
   auto bend = [&](double I, double ph, int iv, int ir, int jv, int jr, double sgn) {
-    // Plane bending block with shear parameter ph. sgn = +1 for the x-y plane
-    // (v, theta_z), -1 for the x-z plane (w, theta_y) where theta_y = -dw/dx.
     double d = 1.0 + ph;
     double a = 12 * E * I / (L * L * L * d);
     double b = 6 * E * I / (L * L * d) * sgn;
@@ -121,13 +129,10 @@ void BarElement::build_local_stiffness() {
     k(ir, jr) += e;
     k(jr, ir) += e;
   };
-  bend(Iz, phi.phi_y, 1, 5, 7, 11, +1.0);  // x-y plane: uy, rz
-  bend(Iy, phi.phi_z, 2, 4, 8, 10, -1.0);  // x-z plane: uz, ry
+  bend(Iz, phi.phi_y, 1, 5, 7, 11, +1.0);
+  bend(Iy, phi.phi_z, 2, 4, 8, 10, -1.0);
+  if (has_shear_centre()) k = shear_centre_map().transpose() * k * shear_centre_map();
 
-  // Winkler bed lives in a SEPARATE matrix: it is added to the nodal stiffness
-  // after release condensation (a hinge frees the member moment but the soil
-  // still reacts to the physical displacement field) and it never enters
-  // member-force recovery — soil pressure is recovered separately as p = k u.
   const SoilProps& soil = bar_->soil;
   k_soil_local_.setZero();
   if (soil.any()) {
@@ -186,7 +191,7 @@ void BarElement::build_condensation() {
   for (int a = 0; a < nk; ++a)
     for (int b = 0; b < nk; ++b) kkk(a, b) = k_local_raw_(keep_[a], keep_[b]);
   Eigen::FullPivLU<MatX> lu(krr);
-  require(lu.isInvertible(),
+  require_regular(lu.isInvertible(),
           "bar " + std::to_string(bar_->id) + ": release pattern makes the bar a mechanism");
   krr_inv_ = lu.inverse();
   krr_inv_krk_ = krr_inv_ * krk;
@@ -201,25 +206,21 @@ void BarElement::build_transform() {
   for (int blk = 0; blk < 4; ++blk) rot.block<3, 3>(3 * blk, 3 * blk) = R_;
   Mat12 ecc = Mat12::Identity();
   if (bar_->has_ecc()) {
-    // u_end = u_node + theta x e  ->  [I  -S(e); 0  I] per end (global frame).
     ecc.block<3, 3>(0, 3) = -skew(bar_->ecc[0]);
     ecc.block<3, 3>(6, 9) = -skew(bar_->ecc[1]);
   }
   T_ = rot * ecc;
 }
 
-Mat12 BarElement::me(bool lumped) const {
+Mat12 BarElement::me(bool lumped, bool rotary) const {
   Mat12 m = Mat12::Zero();
   double rho = mat_->rho, A = sec_->A, L = L_;
-  double Ip = sec_->Ip > 0 ? sec_->Ip : sec_->Iy + sec_->Iz;  // torsional inertia
+  double Ip = sec_->Ip > 0 ? sec_->Ip : sec_->Iy + sec_->Iz;
   double mass = rho * A * L;
   if (lumped) {
     for (int i : {0, 1, 2, 6, 7, 8}) m(i, i) = mass / 2;
     m(3, 3) = m(9, 9) = rho * Ip * L / 2;
   } else if (bar_->kind != BarKind::Frame) {
-    // truss / cable: the consistent mass of the LINEAR interpolation on the
-    // three translations, rho A L / 6 [2 1; 1 2] (the bar's own shape: no
-    // bending field), the torsional rotary inertia lumped as before
     for (int c = 0; c < 3; ++c) {
       m(c, c) = m(6 + c, 6 + c) = mass / 3;
       m(c, 6 + c) = m(6 + c, c) = mass / 6;
@@ -255,11 +256,11 @@ Mat12 BarElement::me(bool lumped) const {
     axial_like(rho * Ip * L, 3, 9);
     hermite(mass, 1, 5, 7, 11, +1.0);
     hermite(mass, 2, 4, 8, 10, -1.0);
-    // Linear-theta rotary inertia of the cross-section about y and z.
-    axial_like(rho * sec_->Iz * L, 5, 11);
-    axial_like(rho * sec_->Iy * L, 4, 10);
+    if (rotary) {
+      axial_like(rho * sec_->Iz * L, 5, 11);
+      axial_like(rho * sec_->Iy * L, 4, 10);
+    }
   }
-  // Nodal frame: T^t m T (rigid arms carry inertia transfer as well).
   return T_.transpose() * m * T_;
 }
 
@@ -267,7 +268,6 @@ Mat12 BarElement::kg(double N) const {
   Mat12 g = Mat12::Zero();
   double L = L_;
   if (bar_->kind != BarKind::Frame) {
-    // Truss/cable string geometric stiffness on the transverse translations.
     double c = N / L;
     for (int d : {1, 2}) {
       g(d, d) += c;
@@ -298,7 +298,6 @@ Mat12 BarElement::kg(double N) const {
     };
     plane(1, 5, 7, 11, +1.0);
     plane(2, 4, 8, 10, -1.0);
-    // Wagner/torsional term for spatial members: N * Ip/A coupling on twist.
     if (sec_->A > 0) {
       double c = N * (sec_->Iy + sec_->Iz) / (sec_->A * L);
       g(3, 3) += c;
@@ -308,8 +307,6 @@ Mat12 BarElement::kg(double N) const {
     }
   }
   if (has_rel_) {
-    // Condense the geometric stiffness with the same release pattern (using the
-    // ELASTIC condensation operator — standard practical treatment).
     int nk = static_cast<int>(keep_.size());
     int nr = static_cast<int>(rel_.size());
     MatX grr(nr, nr), grk(nr, nk), gkk(nk, nk);
@@ -328,18 +325,11 @@ Mat12 BarElement::kg(double N) const {
   return T_.transpose() * g * T_;
 }
 
-// ---------------- span loads ----------------
-
 namespace {
 
-// Timoshenko interpolation (IIE) for one bending plane on [0,1].
-// v(x) = H1 v_i + H2 t_i + H3 v_j + H4 t_j with t = rotation DOF (already
-// sign-adjusted by the caller for the x-z plane).
 struct BendShapes {
-  double h1, h2, h3, h4;    // deflection interpolation
-  double d1, d2, d3, d4;    // SECTION-ROTATION interpolation (IIE): the work
-                            // of a couple is done through the rotation, not
-                            // dv/dx (they differ by the shear strain)
+  double h1, h2, h3, h4;
+  double d1, d2, d3, d4;
 };
 
 BendShapes bend_shapes(double xi, double L, double phi) {
@@ -357,25 +347,28 @@ BendShapes bend_shapes(double xi, double L, double phi) {
   return s;
 }
 
-}  // namespace
+}
+
+double projected_load_factor(const Vec3& ex, const Vec3& q_mid) {
+  const double n = q_mid.norm();
+  if (!(n > 0)) return 1.0;
+  const double c = ex.dot(q_mid) / n;
+  return std::sqrt(std::max(0.0, 1 - c * c));
+}
 
 Vec12 BarElement::f0_local(const Load& load, const Material& mat) const {
   Vec12 f = Vec12::Zero();
   double L = L_;
+  const bool sc = has_shear_centre();
   ShearPhi phi = bar_->kind == BarKind::Frame ? shear_phi(*mat_, *sec_, L) : ShearPhi{};
 
   auto to_local_force = [&](const Vec3& Fg, LoadFrame frame) -> Vec3 {
     if (frame == LoadFrame::Local) return Fg;
     return R_ * Fg;
   };
-  auto projected_scale = [&](LoadFrame frame) -> Vec3 {
+  auto projected_scale = [&](LoadFrame frame, const Vec3& q_mid) -> Vec3 {
     if (frame != LoadFrame::GlobalProjected) return Vec3::Ones();
-    // Per-component: intensity given per unit length of the bar's projection
-    // perpendicular to that global axis (ST1 PRO semantics).
-    Vec3 ex = R_.row(0);
-    return Vec3(std::sqrt(std::max(0.0, 1 - ex.x() * ex.x())),
-                std::sqrt(std::max(0.0, 1 - ex.y() * ex.y())),
-                std::sqrt(std::max(0.0, 1 - ex.z() * ex.z())));
+    return Vec3::Constant(projected_load_factor(R_.row(0), q_mid));
   };
   auto range = [&](double& a, double& b) {
     a = load.a;
@@ -390,10 +383,6 @@ Vec12 BarElement::f0_local(const Load& load, const Material& mat) const {
     b = std::clamp(b, 0.0, L);
   };
 
-  // Accumulate a transverse distributed load q(x) (local) over [a,b] by Gauss
-  // quadrature of the shape-function work integrals: linear qa -> qb plus the
-  // parabolic excess qc at mid-range (5 points: exact to degree 9, the cubic
-  // shapes times a quadratic load are degree 5).
   auto add_distributed = [&](double a, double b, const Vec3& qa, const Vec3& qb,
                              const Vec3& qc = Vec3::Zero()) {
     if (b - a < 1e-14) return;
@@ -404,9 +393,13 @@ Vec12 BarElement::f0_local(const Load& load, const Material& mat) const {
       double t = (x - a) / len;
       Vec3 q = qa + (qb - qa) * t + 4.0 * t * (1.0 - t) * qc;
       double xi = x / L;
-      // Axial (linear shapes)
       f(0) += w * q.x() * (1 - xi);
       f(6) += w * q.x() * xi;
+      if (sc) {
+        const double m = sec_->zsc * q.y() - sec_->ysc * q.z();
+        f(3) += w * m * (1 - xi);
+        f(9) += w * m * xi;
+      }
       if (bar_->kind == BarKind::Frame) {
         BendShapes sy = bend_shapes(xi, L, phi.phi_y);
         f(1) += w * q.y() * sy.h1;
@@ -415,7 +408,7 @@ Vec12 BarElement::f0_local(const Load& load, const Material& mat) const {
         f(11) += w * q.y() * sy.h4;
         BendShapes sz = bend_shapes(xi, L, phi.phi_z);
         f(2) += w * q.z() * sz.h1;
-        f(4) -= w * q.z() * sz.h2;  // theta_y = -dw/dx
+        f(4) -= w * q.z() * sz.h2;
         f(8) += w * q.z() * sz.h3;
         f(10) -= w * q.z() * sz.h4;
       } else {
@@ -427,9 +420,6 @@ Vec12 BarElement::f0_local(const Load& load, const Material& mat) const {
     }
   };
 
-  // A distributed moment field m(x) (local, linear ma -> mb over [a,b]): the
-  // work of a point moment integrated by Gauss quadrature — torsion through
-  // the linear twist shapes, bending through the slopes (theta_y = -dw/dx).
   auto add_distributed_moment = [&](double a, double b, const Vec3& ma, const Vec3& mb) {
     if (b - a < 1e-14) return;
     const double len = b - a;
@@ -459,22 +449,23 @@ Vec12 BarElement::f0_local(const Load& load, const Material& mat) const {
     case Load::Kind::BarLinear: {
       double a, b;
       range(a, b);
-      Vec3 s = projected_scale(load.frame);
+      const Vec3& Fb = load.kind == Load::Kind::BarUdl ? load.F : load.F2;
+      Vec3 s = projected_scale(load.frame, 0.5 * (load.F + Fb));
       Vec3 qa_g = load.F.cwiseProduct(s);
-      Vec3 qb_g = (load.kind == Load::Kind::BarUdl ? load.F : load.F2).cwiseProduct(s);
+      Vec3 qb_g = Fb.cwiseProduct(s);
       Vec3 qa = to_local_force(qa_g, load.frame);
       Vec3 qb = to_local_force(qb_g, load.frame);
       add_distributed(a, b, qa, qb);
       const Vec3 mb_g = load.kind == Load::Kind::BarUdl ? load.M : load.M2;
       if (load.M.squaredNorm() > 0 || mb_g.squaredNorm() > 0)
-        add_distributed_moment(a, b, to_local_force(load.M, load.frame),
-                               to_local_force(mb_g, load.frame));
+        add_distributed_moment(a, b, to_local_force(load.M.cwiseProduct(s), load.frame),
+                               to_local_force(mb_g.cwiseProduct(s), load.frame));
       break;
     }
     case Load::Kind::BarParabolic: {
       double a, b;
       range(a, b);
-      const Vec3 s = projected_scale(load.frame);
+      const Vec3 s = projected_scale(load.frame, load.Fmid);
       const Vec3 qa = to_local_force(load.F.cwiseProduct(s), load.frame);
       const Vec3 qb = to_local_force(load.F2.cwiseProduct(s), load.frame);
       const Vec3 qmid = to_local_force(load.Fmid.cwiseProduct(s), load.frame);
@@ -492,6 +483,11 @@ Vec12 BarElement::f0_local(const Load& load, const Material& mat) const {
       f(6) += F.x() * xi;
       f(3) += M.x() * (1 - xi);
       f(9) += M.x() * xi;
+      if (sc) {
+        const double m = sec_->zsc * F.y() - sec_->ysc * F.z();
+        f(3) += m * (1 - xi);
+        f(9) += m * xi;
+      }
       if (bar_->kind == BarKind::Frame) {
         BendShapes sy = bend_shapes(xi, L, phi.phi_y);
         f(1) += F.y() * sy.h1;
@@ -503,8 +499,6 @@ Vec12 BarElement::f0_local(const Load& load, const Material& mat) const {
         f(4) -= F.z() * sz.h2;
         f(8) += F.z() * sz.h3;
         f(10) -= F.z() * sz.h4;
-        // Point moment about local z does work through the section rotation
-        // theta_z; about local y through theta_y (sign as -dw/dx).
         f(1) += M.z() * sy.d1;
         f(5) += M.z() * sy.d2;
         f(7) += M.z() * sy.d3;
@@ -526,12 +520,6 @@ Vec12 BarElement::f0_local(const Load& load, const Material& mat) const {
       f(0) -= ea;
       f(6) += ea;
       if (bar_->kind == BarKind::Frame) {
-        // Gradient gy (dT/dy) bends in the x-y plane about z; gz about y.
-        // f_eq = int B^t E eps_th dV = -E I alpha g int N'' dx = +M at end i, -M at end j.
-        // The hotter face lengthens and the bar bows TOWARD it: kappa_z =
-        // +alpha gy, but kappa_y = -alpha gz, because keta's rotation about y
-        // is theta_y = -dw/dx (a top-hot simply supported beam must rise;
-        // the + sign made it sag — caught against ST1's GZ references).
         double mz = mat.E * sec_->Iz * mat.alpha * load.gy;
         double my = -mat.E * sec_->Iy * mat.alpha * load.gz;
         f(5) += mz;
@@ -546,7 +534,6 @@ Vec12 BarElement::f0_local(const Load& load, const Material& mat) const {
       f(0) -= ea;
       f(6) += ea;
       if (bar_->kind == BarKind::Frame) {
-        // imposed twist rate: the clamped shaft holds T = -GJ kappa_x
         const double gj = mat.G() * sec_->J * load.kappa_x;
         f(3) -= gj;
         f(9) += gj;
@@ -560,41 +547,25 @@ Vec12 BarElement::f0_local(const Load& load, const Material& mat) const {
       break;
     }
     case Load::Kind::PrestrainPoint: {
-      // Concentrated dislocation at x0 (ST1 DEFOR CON): axial gap `strain`,
-      // transverse jumps dvy / dvz [m], twist jump dthx and the kinks
-      // kappa_y / kappa_z [rad] (keta's curvature sign: the rotation jumps by
-      // -kappa). Free cantilever from end i: the stress-free tip displacement
-      // it produces at j, and f0 = k_member [0; tip] — the forces holding the
-      // element's ends where the dislocation leaves them free (exact for the
-      // exact member stiffness, Timoshenko included). A truss bar keeps only
-      // the axial gap (its member stiffness has no bending).
       const Load d = load.frame == LoadFrame::Global ? dislocation_local(load, R_) : load;
       double a = d.relative ? d.a * L : d.a;
       require(a >= -1e-9 && a <= L * (1 + 1e-9), "prestrain dislocation outside bar");
       a = std::clamp(a, 0.0, L);
       const double thz = -d.kappa_z, thy = -d.kappa_y;
       Vec6 tip;
-      tip << d.strain,                    // u
-          d.dvy + thz * (L - a),          // v: v' = theta_z
-          d.dvz - thy * (L - a),          // w: w' = -theta_y
+      tip << d.strain,
+          d.dvy + thz * (L - a),
+          d.dvz - thy * (L - a),
           d.dthx, thy, thz;
       f += k_local_raw_.block<12, 6>(0, 6) * tip;
       break;
     }
     case Load::Kind::PrestrainLinear: {
-      // Linearly varying imposed strain/curvatures over the full bar
-      // (ST1 DEFOR LIN): exact work integrals of the linear fields against the
-      // exact interpolation, in closed form. With k(xi) = ka + dk*xi:
-      //   int B_b k dx over the four rotation shapes gives
-      //   [dk/(L(1+phi)), -ka - dk*phi/(2(1+phi)), -dk/(L(1+phi)),
-      //    ka + dk*(1 + phi/2)/(1+phi)]  (reduces to the UNI couples at dk=0).
       double e_mean = 0.5 * (load.strain + load.strain2);
       double ea = mat.E * sec_->A * e_mean;
       f(0) -= ea;
       f(6) += ea;
       if (bar_->kind == BarKind::Frame) {
-        // a linear twist rate: the clamped shaft holds the constant torque
-        // -GJ times its mean (int theta' = 0 over the bar)
         const double gj = mat.G() * sec_->J * 0.5 * (load.kappa_x + load.kappa_x2);
         f(3) -= gj;
         f(9) += gj;
@@ -602,9 +573,9 @@ Vec12 BarElement::f0_local(const Load& load, const Material& mat) const {
                                int jv, int jt, double sv) {
           double dk = kb - ka;
           double d = 1.0 + phi_p;
-          double i1 = dk / (L * d);                 // int g1 k dx
-          double i2 = -ka - dk * phi_p / (2 * d);   // int g2 k dx
-          double i4 = ka + dk * (1 + phi_p / 2) / d;  // int g4 k dx
+          double i1 = dk / (L * d);
+          double i2 = -ka - dk * phi_p / (2 * d);
+          double i4 = ka + dk * (1 + phi_p / 2) / d;
           f(iv) -= sv * EI * i1;
           f(it) -= EI * i2;
           f(jv) -= sv * EI * (-i1);
@@ -616,22 +587,13 @@ Vec12 BarElement::f0_local(const Load& load, const Material& mat) const {
       break;
     }
     case Load::Kind::PrestrainParabolic: {
-      // Parabolic imposed fields over the full bar: k(xi) = ka + dk xi + c2 xi^2
-      // with dk = kb - ka + 4c, c2 = -4c, c = k_mid - (ka + kb)/2. The
-      // curvature shapes g of the exact (Timoshenko) element are linear in
-      // xi, so int g xi^2 dx = int g xi dx - (1/6) int g dx: the moments of
-      // PrestrainLinear give the quadratic term in closed form,
-      //   g1: (0, 1/(L d), 1/(L d)), g2: (-1, -phi/(2d), 1/6 - phi/(2d)),
-      //   g4: (1, (1 + phi/2)/d, (1 + phi/2)/d - 1/6)   (d = 1 + phi),
-      // the (int g, int g xi, int g xi^2) of each shape; g3 = -g1.
-      auto mean = [](double a, double m, double b) {  // (1/L) int f dx = (a + 4m + b)/6
+      auto mean = [](double a, double m, double b) {
         return (a + 4.0 * m + b) / 6.0;
       };
       const double ea = mat.E * sec_->A * mean(load.strain, load.strain_m, load.strain2);
       f(0) -= ea;
       f(6) += ea;
       if (bar_->kind == BarKind::Frame) {
-        // the clamped shaft holds the constant torque -GJ times the mean rate
         const double gj = mat.G() * sec_->J * mean(load.kappa_x, load.kappa_x_m, load.kappa_x2);
         f(3) -= gj;
         f(9) += gj;
@@ -654,13 +616,14 @@ Vec12 BarElement::f0_local(const Load& load, const Material& mat) const {
       break;
     }
     case Load::Kind::SelfWeight: {
-      Vec3 qg = mat.rho * sec_->A * load.g;  // N/m, global
+      Vec3 qg = mat.rho * sec_->A * load.g;
       Vec3 ql = R_ * qg;
       add_distributed(0, L, ql, ql);
       break;
     }
     default: fail("f0_local: unsupported load kind for a bar element");
   }
+  if (sc) f = shear_centre_map().transpose() * f;
   return f;
 }
 
@@ -669,7 +632,7 @@ Vec12 BarElement::condense_f0(const Vec12& f0) const {
   int nr = static_cast<int>(rel_.size()), nk = static_cast<int>(keep_.size());
   VecX fr(nr);
   for (int a = 0; a < nr; ++a) fr(a) = f0(rel_[a]);
-  VecX corr = krr_inv_krk_.transpose() * fr;  // k_kr k_rr^-1 f_r
+  VecX corr = krr_inv_krk_.transpose() * fr;
   Vec12 out = Vec12::Zero();
   for (int a = 0; a < nk; ++a) out(keep_[a]) = f0(keep_[a]) - corr(a);
   return out;
@@ -684,7 +647,6 @@ Vec12 BarElement::equivalent_nodal(const Load& load, const Material& mat) const 
 Vec12 BarElement::local_displacements(const Vec12& u_nodal, const Vec12& f0_local_total) const {
   Vec12 u = T_ * u_nodal;
   if (has_rel_) {
-    // Released DOFs carry no member force: u_r = k_rr^-1 (f0_r - k_rk u_k).
     int nr = static_cast<int>(rel_.size()), nk = static_cast<int>(keep_.size());
     VecX rhs(nr);
     for (int a = 0; a < nr; ++a) {
@@ -702,25 +664,17 @@ Vec12 BarElement::end_forces_local(const Vec12& u_local, const Vec12& f0_local_t
   return k_local_raw_ * u_local - f0_local_total;
 }
 
-}  // namespace keta
+}
 
 namespace keta {
 
 StabilityFunctions stability_functions(double N, double EI, double L) {
   StabilityFunctions f;
   require(EI > 0 && L > 0, "stability functions: bad EI or L");
-  double u2 = -N * L * L / EI;  // >0 compression
+  double u2 = -N * L * L / EI;
   f.u2 = u2;
   double u = std::sqrt(std::fabs(u2));
   if (u < 1.0) {
-    // The closed forms cancel catastrophically for small u: D = 2 - 2 cos u
-    // - u sin u ~ u^4/12 (s = 4.000985 instead of 3.9999998 at u = 1.2e-3,
-    // so the P-Delta fixed point of short bars never settled). Their Taylor
-    // series in the SIGNED q = u2 (the hyperbolic forms are the same
-    // functions continued to q < 0), coefficients from the exact rational
-    // series division, sixteen terms: the truncation is below 1e-20 for
-    // |q| < 1 (the coefficients fall by ~1/20 a term: radius (4.4934)^2,
-    // set by sin u = u cos u).
     static constexpr double ks[] = {4, -0.13333333333333333, -0.001746031746031746,
         -3.7037037037037037e-05, -8.7439016010444587e-07, -2.1461489715457969e-08,
         -5.3563706247001782e-10, -1.3471819416419479e-11, -3.4007314847583161e-13,
@@ -743,7 +697,6 @@ StabilityFunctions stability_functions(double N, double EI, double L) {
     return f;
   }
   if (u2 > 0) {
-    // compression (trigonometric); reject at/inside the first singularity
     double D = 2.0 - 2.0 * std::cos(u) - u * std::sin(u);
     require(std::fabs(D) > 1e-14 && u < 2.0 * kPi,
             "stability functions: axial force at or beyond the member's own buckling range");
@@ -751,7 +704,6 @@ StabilityFunctions stability_functions(double N, double EI, double L) {
     f.s = u * denom / D;
     f.c = (u - std::sin(u)) / denom;
   } else {
-    // tension (hyperbolic) — always regular
     double D = 2.0 - 2.0 * std::cosh(u) + u * std::sinh(u);
     double denom = u * std::cosh(u) - std::sinh(u);
     f.s = u * denom / D;
@@ -771,7 +723,7 @@ Mat12 BarElement::condense_matrix(const Mat12& k) const {
   for (int a = 0; a < nk; ++a)
     for (int b = 0; b < nk; ++b) kkk(a, b) = k(keep_[a], keep_[b]);
   Eigen::FullPivLU<MatX> lu(krr);
-  require(lu.isInvertible(), "condense: release pattern makes the bar a mechanism");
+  require_regular(lu.isInvertible(), "condense: release pattern makes the bar a mechanism");
   MatX kc = kkk - krk.transpose() * lu.solve(krk);
   Mat12 out = Mat12::Zero();
   for (int a = 0; a < nk; ++a)
@@ -785,10 +737,6 @@ Mat12 BarElement::k_exact_local(double N) const {
   double A = sec_->A, Iy = sec_->Iy, Iz = sec_->Iz, J = sec_->J;
 
   Mat12 k = Mat12::Zero();
-  // Uniform torsion with Wagner's term N r0^2 (r0^2 = (Iy + Iz) / A, the
-  // same term as the consistent Kg): linear in N, so exact for a member
-  // without warping; without it the torsional buckling N_T = GJ A / (Iy + Iz)
-  // is missed.
   const double wagner = A > 0 ? N * (Iy + Iz) / A : 0.0;
   double eal = E * A / L, gjl = (G * J + wagner) / L;
   k(0, 0) = k(6, 6) = eal;
@@ -822,18 +770,16 @@ Mat12 BarElement::k_exact_local(double N) const {
   };
   bend_exact(Iz, 1, 5, 7, 11, +1.0);
   bend_exact(Iy, 2, 4, 8, 10, -1.0);
+  if (has_shear_centre()) k = shear_centre_map().transpose() * k * shear_centre_map();
   return k;
 }
 
 Mat12 BarElement::ke_exact(double N) const {
   if (bar_->kind != BarKind::Frame) {
-    // truss/cable: linear axial + string geometric (already exact for a straight member)
     Mat12 k = k_local_cond_;
     return T_.transpose() * (condense_matrix(k) + k_soil_local_) * T_ +
            (N != 0 ? kg(N) : Mat12::Zero());
   }
-  // The stability functions are exact down to N = 0 (Taylor series below
-  // u = 1): no consistent-Kg patch near zero axial force.
   return T_.transpose() * (condense_matrix(k_exact_local(N)) + k_soil_local_) * T_;
 }
 
@@ -848,7 +794,7 @@ Vec12 BarElement::condense_f0_with(const Mat12& k, const Vec12& f0) const {
     for (int b = 0; b < nk; ++b) krk(a, b) = k(rel_[a], keep_[b]);
   }
   Eigen::FullPivLU<MatX> lu(krr);
-  require(lu.isInvertible(), "condense: release pattern makes the bar a mechanism");
+  require_regular(lu.isInvertible(), "condense: release pattern makes the bar a mechanism");
   VecX corr = krk.transpose() * lu.solve(fr);
   Vec12 out = Vec12::Zero();
   for (int a = 0; a < nk; ++a) out(keep_[a]) = f0(keep_[a]) - corr(a);
@@ -869,7 +815,7 @@ Vec12 BarElement::local_displacements_with(const Mat12& k, const Vec12& u_nodal,
     for (int b = 0; b < nr; ++b) krr(a, b) = k(rel_[a], rel_[b]);
   }
   Eigen::FullPivLU<MatX> lu(krr);
-  require(lu.isInvertible(), "condense: release pattern makes the bar a mechanism");
+  require_regular(lu.isInvertible(), "condense: release pattern makes the bar a mechanism");
   VecX ur = lu.solve(rhs);
   for (int a = 0; a < nr; ++a) u(rel_[a]) = ur(a);
   return u;
@@ -878,7 +824,7 @@ Vec12 BarElement::local_displacements_with(const Mat12& k, const Vec12& u_nodal,
 Load dislocation_local(const Load& l, const Mat3& R) {
   Load d = l;
   const Vec3 du = R * Vec3(l.strain, l.dvy, l.dvz);
-  const Vec3 dth = R * Vec3(l.dthx, -l.kappa_y, -l.kappa_z);  // rotation jumps
+  const Vec3 dth = R * Vec3(l.dthx, -l.kappa_y, -l.kappa_z);
   d.strain = du.x();
   d.dvy = du.y();
   d.dvz = du.z();
@@ -889,4 +835,4 @@ Load dislocation_local(const Load& l, const Mat3& R) {
   return d;
 }
 
-}  // namespace keta
+}

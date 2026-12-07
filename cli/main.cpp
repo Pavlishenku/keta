@@ -1,5 +1,3 @@
-// keta CLI: solve a JSON model, import an ST1 deck, run modal/buckling or
-// diagnostics. Results go to stdout (summary) and optionally to a JSON file.
 #include <cctype>
 #include <chrono>
 #include <cstdio>
@@ -13,8 +11,8 @@
 #include "keta/io.h"
 #include "keta/param/document.h"
 #include "keta/script.h"
-#include "keta/st1.h"
-#include "keta/st1_run.h"
+#include "keta/legacy.h"
+#include "keta/legacy_run.h"
 
 using namespace keta;
 
@@ -22,30 +20,42 @@ namespace {
 
 int usage() {
   std::printf(
-      "keta 1.0.0 — bar-structure analysis kernel\n"
+      "keta 2.0.0 — bar-structure analysis kernel\n"
       "usage:\n"
       "  keta run <model.json> [--out results.json] [--stations N]\n"
-      "  keta st1 <deck.st1> [--gravity G] [--out model.json] [--run]\n"
-      "  keta session <deck.st1> [--gravity G] [--edition st1|keta] [--pas-conv]\n"
-      "                           [--fluage-st1] [--pertes-st1] [--threads N]\n"
+      "  keta legacy <deck> [--gravity G] [--out model.json] [--run]\n"
+      "  keta session <deck> [--gravity G] [--edition legacy|keta] [--pas-conv]\n"
+      "                           [--fluage-legacy] [--pertes-legacy] [--spectre-legacy] [--cables-legacy]\n"
+      "                           [--feu-legacy] [--threads N]\n"
       "                           [--erreur FILE] [--progress]\n"
-      "                           (full ST1 session: the deck drives\n"
+      "                           (full legacy session: the deck drives\n"
       "                            EXEC/RESU/SORTIE/GET/graphics)\n"
-      "      --gravity G: POIDS PROPRE weighs G x RO x A (ST1: RO is a weight\n"
+      "      --gravity G: POIDS PROPRE weighs G x RO x A (legacy decks: RO is a weight\n"
       "                   density, G = 1, the default)\n"
-      "      --edition: RESU tables as ST1 prints them (st1, the default) or\n"
+      "      --edition: RESU tables in the legacy layout (legacy, the default) or\n"
       "                 keta's own tables (keta)\n"
-      "      --pas-conv: SURCH convoys moved on the PAS_CONV grid only, as ST1\n"
+      "      --pas-conv: SURCH convoys moved on the PAS_CONV grid only, as the original\n"
       "                  (default: grid + exact influence-line breakpoints)\n"
-      "      --fluage-st1: PHASAGE creep by ST1's equivalent-time method\n"
+      "      --fluage-legacy: PHASAGE creep by the original's equivalent-time method\n"
       "                  (default: the exact linear superposition)\n"
-      "      --pertes-st1: PHASAGE deferred tendon losses by EN 1992-1-1\n"
-      "                  eq. 5.46 on each interval, as ST1 (default: solved\n"
-      "                  by the structure)\n"
+      "      --pertes-legacy: PHASAGE tendon losses in one pass: the K = 1 loss\n"
+      "                  of an increment not fed back, the deferred ones by\n"
+      "                  the EN 1992-1-1 eq. 5.46 section formula on each\n"
+      "                  interval (default: solved by the structure, iterated)\n"
+      "      --spectre-legacy: SPECTRE REPONSE as the original computes it, its anomalies\n"
+      "                  included (default: EN 1998-1 exactly)\n"
+      "      --cables-legacy: the original's own cable rules where they differ from keta's\n"
+      "                  physical reading: NON SIMUL share (n - 1) / (2 n),\n"
+      "                  the cable as the original's polygon (vertex loads, editions),\n"
+      "                  PSE soil in its final state, PERTE RELAX gains\n"
+      "      --feu-legacy: EXEC INCENDIE as the original computes it: every fire bar on\n"
+      "                  rigid arms at the hot centroid of bar 1, its results\n"
+      "                  edited on that axis (default: each bar on the node\n"
+      "                  line with its own hot centroid)\n"
       "      --threads N: workers of the PHASAGE station recovery (default 0 =\n"
       "                  all cores; results identical for any N)\n"
       "      --erreur FILE: the run's log and messages, located by file and\n"
-      "                  line, as ST1's erreur.txt (default erreur.txt in the\n"
+      "                  line, as the original's erreur.txt (default erreur.txt in the\n"
       "                  working directory; \"\" writes none)\n"
       "      --progress: report each EXEC/RESU/SORTIE on stderr as it starts\n"
       "                  (and each EXEC as it ends): `progress: ligne N : ...`\n"
@@ -80,7 +90,7 @@ void print_static_summary(const Model& m, const StaticResults& r) {
   (void)m;
 }
 
-}  // namespace
+}
 
 int main(int argc, char** argv) {
   if (argc < 3) return usage();
@@ -97,11 +107,11 @@ int main(int argc, char** argv) {
         save_json_file(o, results_to_json(r, {"", "keta run " + path}));
         std::printf("results written to %s\n", o);
       }
-    } else if (cmd == "st1") {
-      St1Options so;
+    } else if (cmd == "legacy") {
+      LegacyOptions so;
       if (const char* g = opt_value(argc, argv, "--gravity")) so.gravity = std::atof(g);
-      St1Import imp = import_st1_file(path, so);
-      std::printf("ST1 '%s': %zu nodes, %zu bars, %zu cases\n", imp.title.c_str(),
+      LegacyImport imp = import_legacy_file(path, so);
+      std::printf("deck '%s': %zu nodes, %zu bars, %zu cases\n", imp.title.c_str(),
                   imp.model.nodes.size(), imp.model.bars.size(), imp.model.cases.size());
       for (const std::string& w : imp.warnings) std::printf("  warning: %s\n", w.c_str());
       if (const char* o = opt_value(argc, argv, "--out")) {
@@ -113,46 +123,47 @@ int main(int argc, char** argv) {
         print_static_summary(imp.model, r);
       }
     } else if (cmd == "session") {
-      St1Options so;
+      LegacyOptions so;
       if (const char* g = opt_value(argc, argv, "--gravity")) so.gravity = std::atof(g);
-      so.st1_edition = true;
+      so.legacy_edition = true;
       if (const char* e = opt_value(argc, argv, "--edition")) {
-        require(std::strcmp(e, "st1") == 0 || std::strcmp(e, "keta") == 0,
-                "--edition: st1 or keta");
-        so.st1_edition = std::strcmp(e, "st1") == 0;
+        require(std::strcmp(e, "legacy") == 0 || std::strcmp(e, "keta") == 0,
+                "--edition: legacy or keta");
+        so.legacy_edition = std::strcmp(e, "legacy") == 0;
       }
       so.pas_conv_grid_only = has_flag(argc, argv, "--pas-conv");
-      so.creep_superposition = !has_flag(argc, argv, "--fluage-st1");
-      so.exact_losses = !has_flag(argc, argv, "--pertes-st1");
+      so.creep_superposition = !has_flag(argc, argv, "--fluage-legacy");
+      so.exact_losses = !has_flag(argc, argv, "--pertes-legacy");
+      so.spectre_legacy = has_flag(argc, argv, "--spectre-legacy");
+      so.cables_legacy = has_flag(argc, argv, "--cables-legacy");
+      so.feu_legacy = has_flag(argc, argv, "--feu-legacy");
       if (const char* t = opt_value(argc, argv, "--threads")) so.threads = std::atoi(t);
       std::ifstream f(path);
       require(f.good(), "cannot open '" + path + "'");
       std::stringstream ss;
       ss << f.rdbuf();
-      st1::St1Session session(so);
-      {  // LIRE resolves relative to the deck's directory too
+      legacy::LegacySession session(so);
+      session.runtime->deck_path = path;
+      {
         std::string base;
         auto slash = path.find_last_of("/\\");
         if (slash != std::string::npos) base = path.substr(0, slash);
         if (!base.empty())
           session.interp->set_file_loader([base](const std::string& p) {
-            std::ifstream direct(p);
+            std::ifstream direct(legacy::legacy_path(p));
             std::stringstream buf;
             if (direct.good()) { buf << direct.rdbuf(); return buf.str(); }
-            std::ifstream rel(base + "/" + p);
-            require(rel.good(), "cannot open '" + p + "'");
+            std::ifstream rel(legacy::legacy_path(p, base));
+            require(rel.good(), "LIRE — fichier introuvable '" + p + "'");
             buf << rel.rdbuf();
             return buf.str();
           });
       }
-      // Console SORTIE lines are printed as they are written (a long run
-      // shows its progress); file SORTIE goes to its files.
       session.runtime->output().on_console = [](const std::string& l) {
         std::fputs(l.c_str(), stdout);
         std::fputc('\n', stdout);
         std::fflush(stdout);
       };
-      // erreur.txt, as ST1 writes it (default: the working directory).
       const char* erreur_opt = opt_value(argc, argv, "--erreur");
       const std::string erreur_path = erreur_opt ? erreur_opt : "erreur.txt";
       std::ofstream erreur;
@@ -160,7 +171,7 @@ int main(int argc, char** argv) {
         erreur.open(erreur_path, std::ios::binary | std::ios::trunc);
         if (!erreur) std::fprintf(stderr, "  warning: cannot write '%s'\n", erreur_path.c_str());
       }
-      st1::ErreurLog log([&erreur](const std::string& text) {
+      legacy::ErreurLog log([&erreur](const std::string& text) {
         if (erreur.is_open()) erreur << text << std::flush;
       });
       log.header(path);
@@ -171,13 +182,13 @@ int main(int argc, char** argv) {
         for (; warnings_logged < w.size(); ++warnings_logged)
           log.message(warnings_logged < session.warning_where.size()
                           ? session.warning_where[warnings_logged]
-                          : st1::Interp::Where{path, 0},
-                      false, w[warnings_logged]);
+                          : legacy::Interp::Where{path, 0},
+                      session.runtime->is_error(warnings_logged), w[warnings_logged]);
       };
       using clock = std::chrono::steady_clock;
       const auto t0 = clock::now();
       auto t_step = t0;
-      session.on_statement = [&](const st1::Statement& st, const st1::Interp::Where& at,
+      session.on_statement = [&](const legacy::Statement& st, const legacy::Interp::Where& at,
                                  bool done) {
         std::string head = st.empty() || st[0].str ? "" : st[0].s;
         for (char& c : head) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
@@ -186,9 +197,8 @@ int main(int argc, char** argv) {
           if (done) log_warnings();
           return;
         }
-        // The command as the deck reads it, keywords upper-cased, `1,2,3`.
         std::string what;
-        for (const st1::Tok& t : st) {
+        for (const legacy::Tok& t : st) {
           if (t.s == ",") {
             what += ',';
             continue;
@@ -197,7 +207,8 @@ int main(int argc, char** argv) {
           if (t.str) {
             what += "'" + t.s + "'";
           } else {
-            for (char c : t.s) what += static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+            for (char c : t.raw.empty() ? t.s : t.raw)
+              what += static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
           }
         }
         if (what.size() > 80) what = what.substr(0, 77) + "...";
@@ -227,13 +238,13 @@ int main(int argc, char** argv) {
         session.run(ss.str(), path);
       } catch (const std::exception& e) {
         log_warnings();
-        const auto& w = session.interp->error_where();
-        const st1::Interp::Where at = w.empty() ? st1::Interp::Where{path, 0} : w[0];
+        legacy::Interp::Where at = session.failure_where();
+        if (at.file.empty()) at.file = path;
         log.message(at, true, e.what());
-        for (const std::string& m : session.runtime->warnings())
-          std::printf("  warning: %s\n", m.c_str());
+        for (std::size_t k = 0; k < session.runtime->warnings().size(); ++k)
+          std::printf("  %s: %s\n", session.runtime->is_error(k) ? "erreur" : "warning",
+                      session.runtime->warnings()[k].c_str());
         std::fflush(stdout);
-        // The error names its line: `error: ligne 12 : ST1: ...`.
         if (at.line > 0)
           throw std::runtime_error("ligne " + std::to_string(at.line) +
                                    (at.file != path ? " de " + at.file : std::string()) +
@@ -242,8 +253,9 @@ int main(int argc, char** argv) {
       }
       log_warnings();
       log.elapsed(std::chrono::duration<double>(clock::now() - t0).count());
-      for (const std::string& w : session.runtime->warnings())
-        std::printf("  warning: %s\n", w.c_str());
+      for (std::size_t k = 0; k < session.runtime->warnings().size(); ++k)
+        std::printf("  %s: %s\n", session.runtime->is_error(k) ? "erreur" : "warning",
+                    session.runtime->warnings()[k].c_str());
       if (progress) std::fprintf(stderr, "progress: fin\n");
     } else if (cmd == "modal") {
       Model m = load_model_file(path);
@@ -263,10 +275,6 @@ int main(int argc, char** argv) {
       for (std::size_t i = 0; i < r.load_factors.size(); ++i)
         std::printf("mode %zu: lambda = %.6g\n", i + 1, r.load_factors[i]);
     } else if (cmd == "script") {
-      // A keta model JSON is solved here; a parametric document is evaluated and
-      // its first Analyze node's model + results are exported (the coherent
-      // pair the document solved to), else its first Assemble node's model
-      // with linear statics solved here.
       std::ifstream in(path, std::ios::binary);
       if (!in) throw std::runtime_error("cannot open " + path);
       std::stringstream ss;
@@ -293,8 +301,6 @@ int main(int argc, char** argv) {
             }
           text = export_script(*am->model, &am->results, so);
         } else {
-          // No Analyze node (a second-order / nonlinear / dynamic document):
-          // export the first assembled model, linear statics solved here.
           const Model* model = nullptr;
           for (param::NodeId id : d.graph.node_ids()) {
             if (d.graph.node_ref(id).component->info().type_id != "keta.assemble") continue;
@@ -304,7 +310,7 @@ int main(int argc, char** argv) {
           }
           if (!model) throw std::runtime_error("the document has no solved Analyze or Assemble node");
           if (const char* st = opt_value(argc, argv, "--stations")) so.stations_per_bar = std::atoi(st);
-          (void)export_script(*model, nullptr, so);  // an unsupported feature refuses before the solve
+          (void)export_script(*model, nullptr, so);
           StaticOptions o;
           o.stations_per_bar = so.stations_per_bar;
           const StaticResults r = solve_static(*model, o);
@@ -313,7 +319,7 @@ int main(int argc, char** argv) {
       } else {
         Model m = model_from_json(root);
         if (const char* st = opt_value(argc, argv, "--stations")) so.stations_per_bar = std::atoi(st);
-        (void)export_script(m, nullptr, so);  // an unsupported feature refuses before the solve
+        (void)export_script(m, nullptr, so);
         StaticOptions o;
         o.stations_per_bar = so.stations_per_bar;
         const StaticResults r = solve_static(m, o);

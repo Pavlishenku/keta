@@ -1,4 +1,4 @@
-# keta 1.0.0 — installation
+# keta 2.0.0 — installation
 
 ## Paquet Python
 
@@ -7,12 +7,13 @@ pip install keta
 python -c "import keta; print(keta.__version__)"
 ```
 
-Des paquets précompilés sont fournis pour Python 3.10 à 3.13, sous :
+Des paquets précompilés sont fournis pour Python 3.11 à 3.14, sous :
 
 - Linux x86-64, glibc 2.28 ou plus (Debian 10, Ubuntu 20.04, RHEL 8 et suivants) ;
 - Windows 64 bits.
 
-Le paquet n'a aucune dépendance Python. Il installe aussi le programme `keta` en ligne de commande.
+Le paquet dépend de numpy (pandas, facultatif, ouvre les tableaux de résultats). Il installe aussi le
+programme `keta` en ligne de commande.
 
 ## Compilation depuis les sources
 
@@ -20,7 +21,7 @@ Le paquet n'a aucune dépendance Python. Il installe aussi le programme `keta` e
 pip install .
 ```
 
-À lancer à la racine des sources. Il faut Python 3.10 ou plus et un compilateur C++20 : GCC 11 ou
+À lancer à la racine des sources. Il faut Python 3.11 ou plus et un compilateur C++20 : GCC 11 ou
 plus sous Linux, Visual Studio 2022 (charge de travail « Développement Desktop en C++ ») sous
 Windows. CMake et Ninja sont installés par `pip`. La compilation dure de 10 à 20 minutes.
 
@@ -45,7 +46,7 @@ d'environnement `QT_OPENGL=software`.
 
 ```sh
 keta                                        # liste des commandes
-keta run modele.json --out resultats.json   # statique d'un modèle enregistré par Model.to_json()
+keta run modele.json --out resultats.json   # statique d'un modèle enregistré par keta.files.to_json(m)
 ```
 
 ## Serveur de documentation

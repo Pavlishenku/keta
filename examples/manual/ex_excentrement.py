@@ -1,18 +1,20 @@
 # Offsets: schematic composite deck, beam offset by 0.6 m below the node line.
 import keta
 
-def z(x):                     # removes the displayed negative zero
+def z(x: float) -> float:     # removes the displayed negative zero
     return 0.0 if abs(x) < 1e-6 else x
 
 L = 10.0
 for e in (0.0, -0.6):
     m = keta.Model()
-    a, b = m.add_node(0, 0, 0), m.add_node(L, 0, 0)
-    beam = m.add_beam(a, b, m.add_section("HEB500"), m.steel(), ecc=(0.0, 0.0, e))
-    m.add_support(a, dx=True, dy=True, dz=True, rx=True)
-    m.add_support(b, dy=True, dz=True)
-    m.add_point_load(b, fx=-200e3)                  # horizontal thrust on the movable support
-    case_ = m.analyze().case(1)
-    st = case_.bar_forces(beam)
-    print(f"e = {e:5.2f} m: N = {st[5][1] / 1e3:8.2f} kN, My(mid) = {z(st[5][5]) / 1e3:8.2f} kN.m, "
-          f"ux(B) = {case_.displacement(b)[0] * 1e3:7.4f} mm, ry(B) = {z(case_.displacement(b)[4]) * 1e3:7.4f} mrad")
+    a, b = m.nodes.add(0, 0, 0), m.nodes.add(L, 0, 0)
+    beam = m.bars.add(a, b, section=m.sections.catalog("HEB500"), material=m.materials.steel())
+    m.bars.eccentricity(beam, origin=(0.0, 0.0, e), end=(0.0, 0.0, e))   # the same offset at both ends
+    m.supports.add(a, block="dx dy dz rx")
+    m.supports.add(b, block="dy dz")
+    H = m.cases.add("H", kind="variable")
+    H.point(b, fx=-200e3)                     # horizontal thrust on the movable support
+    state = m.analyze()[H]
+    mid = state.forces(beam).at(xi=0.5)
+    print(f"e = {e:5.2f} m: N = {mid.N / 1e3:8.2f} kN, My(mid) = {z(mid.My) / 1e3:8.2f} kN.m, "
+          f"ux(B) = {state.displacement(b).ux * 1e3:7.4f} mm, ry(B) = {z(state.displacement(b).ry) * 1e3:7.4f} mrad")

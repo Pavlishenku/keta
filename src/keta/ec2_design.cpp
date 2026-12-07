@@ -1,4 +1,3 @@
-// EN 1992-1-1 ULS design formulas — see ec2_design.h.
 #include "keta/ec2_design.h"
 
 #include <algorithm>
@@ -22,7 +21,7 @@ double vrd_c(const VrdcInput& in, double CRdc, double k1, double vmin) {
   const double v = CRdc * k * std::cbrt(100 * rho * in.fck / MPa) * MPa + k1 * scp;
   return std::max(v, vmin + k1 * scp) * in.bw * in.d;
 }
-}  // namespace
+}
 
 double vrd_c_en(const VrdcInput& in) {
   const double k = shear_k(in.d);
@@ -50,7 +49,7 @@ double vrd_cc_din(double fck, double sigma_cd, double fcd, double bw, double z) 
 
 double cot_theta_din(double sigma_cd, double fcd, double VRdcc, double VEd, double cot_max) {
   const double c = (1.2 + 1.4 * sigma_cd / fcd) / (1 - VRdcc / VEd);
-  if (!(VEd > VRdcc)) return cot_max;  // the denominator vanishes or turns negative: the upper bound
+  if (!(VEd > VRdcc)) return cot_max;
   return std::min(cot_max, std::max(1.0, c));
 }
 
@@ -85,7 +84,6 @@ double trd_max(double nu, double fcd, const TorsionBox& t, double cot_theta, dou
   return 2 * nu * alpha_cw * fcd * t.Ak * t.tef * std::sin(th) * std::cos(th);
 }
 
-
 double steel_stress(const SteelDesign& s, double eps) {
   const double a = std::fabs(eps), eyd = s.fyd / s.Es;
   require(a <= s.limit() * (1 + 1e-12), "ec2: steel strain beyond the design limit");
@@ -106,7 +104,6 @@ PR pr_params(double fck) {
   return {1.4 + 23.4 * std::pow(r, 4), (2.0 + 0.085 * std::pow(f - 50, 0.53)) * 1e-3,
           (2.6 + 35 * std::pow(r, 4)) * 1e-3};
 }
-// I0 = int_0^e s(t) dt, I1 = int_0^e t s(t) dt, s = sigma / fcd
 void pr_integrals(const PR& p, double e, double& I0, double& I1) {
   const double ep = std::min(e, p.ec2), u1 = 1 - ep / p.ec2, n = p.n;
   I0 = ep - p.ec2 / (n + 1) * (1 - std::pow(u1, n + 1));
@@ -116,7 +113,7 @@ void pr_integrals(const PR& p, double e, double& I0, double& I1) {
     I1 += (e * e - p.ec2 * p.ec2) / 2;
   }
 }
-}  // namespace
+}
 
 Block parabola_rectangle_block(double fck, double eps_c) {
   const PR p = pr_params(fck);
@@ -138,7 +135,6 @@ RectDesign design_rect_bending(double b, double d, double d2, double fck, double
   const double xi23 = p.ecu2 / (p.ecu2 + esu);
   double xi, ec;
   if (r.mu <= mu3(xi23)) {
-    // domain 2: eps_s1 = the steel limit, bisection on eps_c (mu increases with it)
     double lo = 0, hi = p.ecu2;
     for (int it = 0; it < 200 && hi - lo > 1e-18; ++it) {
       const double m = 0.5 * (lo + hi), x = m / (m + esu);
@@ -173,7 +169,6 @@ RectDesign design_rect_bending(double b, double d, double d2, double fck, double
   return r;
 }
 
-
 double rho_interface(double vEdi, double c, double fctd, double mu, double sigma_n, double fyd,
                      double alpha, bool din) {
   const double k = din ? 1.2 : 1.0;
@@ -181,7 +176,6 @@ double rho_interface(double vEdi, double c, double fctd, double mu, double sigma
 }
 
 double vrdi_max(double nu, double fcd) { return 0.5 * nu * fcd; }
-
 
 double kc_rect(double sigma_c, double h, double fct_eff) {
   const double hs = std::min(h, 1.0);
@@ -195,7 +189,7 @@ double lerp_h(double h, double a, double b) {
   if (h >= 0.8) return b;
   return a + (b - a) * (h - 0.3) / 0.5;
 }
-}  // namespace
+}
 double k_selfeq_din(double h) { return lerp_h(h, 0.8, 0.5); }
 
 double sigma_s_tab72de(double wk, double phi_star) {
@@ -218,7 +212,6 @@ double as_min(double kc, double k, double fct_eff, double Act, double sigma_s) {
   return kc * k * fct_eff * Act / sigma_s;
 }
 
-
 double fcd_fat(double k1, double beta_cc_t0, double fcd, double fck) {
   return k1 * beta_cc_t0 * fcd * (1 - fck / (250 * MPa));
 }
@@ -226,7 +219,6 @@ double dsigma_rsk_bars(bool din) { return (din ? 175.0 : 162.5) * MPa; }
 double dsigma_s_equ(double lambda_s, double sigma_max, double sigma_min) {
   return lambda_s * (sigma_max - sigma_min);
 }
-
 
 double imperfection_theta(double l, double m, double theta0) {
   const double ah = std::min(1.0, std::max(2.0 / 3.0, 2.0 / std::sqrt(l)));
@@ -238,7 +230,6 @@ double nominal_curvature(double Kr, double Kphi, double eps_yd, double d) {
 }
 double second_order_e2(double K1, double inv_r, double l0, double c) { return K1 * inv_r * l0 * l0 / c; }
 
-
 double punching_u1_rect(double a, double b, double d) { return 2 * (a + b) + 4 * kPi * d; }
 
 namespace {
@@ -248,7 +239,7 @@ double vrdc_punch(const PunchingInput& in, double CRdc, double vmin, double rho_
   const double v = CRdc * k * std::cbrt(100 * rho * in.fck / MPa) * MPa + 0.1 * in.sigma_cp;
   return std::max(v, vmin + 0.1 * in.sigma_cp);
 }
-}  // namespace
+}
 
 double vrd_c_punching_en(const PunchingInput& in) {
   const double k = shear_k(in.d);
@@ -302,7 +293,7 @@ MembraneSteel membrane_reinforcement(double Nx, double Ny, double Nxy) {
   r.Zy = std::max(0.0, r.Zy);
   return r;
 }
-}  // namespace keta::ec2
+}
 
 namespace keta::sia262 {
 double tau_cd(double fck, double gamma_c, double eta_t) { return 0.3 * eta_t * std::sqrt(fck / 1e6) / gamma_c * 1e6; }
@@ -317,4 +308,4 @@ double kr(double psi, double d, double Dmax) {
   return 1.0 / (0.45 + 0.18 * psi * d * 1e3 * kg);
 }
 double vrd_c(double kr, double tau_cd, double d, double u_red) { return kr * tau_cd * d * u_red; }
-}  // namespace keta::sia262
+}

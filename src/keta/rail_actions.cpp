@@ -8,7 +8,7 @@ namespace keta {
 namespace {
 void check_len(double L) { require(std::isfinite(L) && L >= 0, "rail action: loaded length >= 0"); }
 void check_alpha(double a) { require(std::isfinite(a) && a > 0, "rail action: alpha > 0"); }
-}  // namespace
+}
 
 double rail_phi2(double L) {
   require(std::isfinite(L) && L > 0.04, "Phi2: L_phi > 0.04 m");
@@ -28,7 +28,7 @@ double rail_traction(double L, double alpha) {
 double rail_braking(double L, RailModel model, double alpha) {
   check_len(L);
   check_alpha(alpha);
-  if (model == RailModel::SW2) return 35e3 * L;  // no cap, no alpha (SW/2 is not classified)
+  if (model == RailModel::SW2) return 35e3 * L;
   return std::min(20e3 * L, 6000e3) * alpha;
 }
 
@@ -42,7 +42,7 @@ double rail_centrifugal_factor(double v, double Lf) {
   require(std::isfinite(Lf) && Lf > 0, "centrifugal: L_f > 0");
   if (v <= 120 || Lf <= 2.88) return 1.0;
   v = std::min(v, 300.0);
-  Lf = std::min(Lf, 150.0);  // EN 1991-2 6.5.1(8): L_f > 150 m is taken as 150 m
+  Lf = std::min(Lf, 150.0);
   return 1 - (v - 120) / 1000 * (814 / v + 1.75) * (1 - std::sqrt(2.88 / Lf));
 }
 
@@ -69,8 +69,8 @@ std::vector<LoadPatch> ballast_patches(double Q, const BallastOptions& o) {
   require(o.depth >= 0 && o.sleeper_width > 0 && o.sleeper_length > 0 && o.block_width > 0 && o.gauge > 0 &&
               o.spacing > 0,
           "ballast: positive dimensions, depth >= 0");
-  const double ax = o.sleeper_width + o.depth / 2;  // 4:1 on each side: + 2 h / 4
-  std::vector<std::pair<double, double>> along;     // (dx, share)
+  const double ax = o.sleeper_width + o.depth / 2;
+  std::vector<std::pair<double, double>> along;
   if (o.three_sleepers)
     along = {{-o.spacing, 0.25}, {0.0, 0.5}, {o.spacing, 0.25}};
   else
@@ -98,4 +98,4 @@ double patches_value(const InfluenceSurface& s, const std::vector<LoadPatch>& ps
   return v;
 }
 
-}  // namespace keta
+}

@@ -4,34 +4,37 @@
 import csv
 import io
 import keta
+from keta.kinds import Bar
 
 L, pas_maillage, q = 90.0, 2.5, -150e3
 appuis_fixes = [-90.0, -60.0, -30.0, 0.0, 30.0, 60.0, 90.0]
 
-def tablier(avance):
+def tablier(avance: float) -> tuple[keta.Model, list[Bar], list[float]]:
     """Modèle du tablier dont l'about avant est en x = avance."""
     m = keta.Model()
-    beton = m.add_material(e=36e9, nu=0.2, rho=0.0)
-    sec = m.add_section_props(sx=6.0, iy=5.0, iz=40.0, ix=8.0)
+    beton = m.materials.add(E=36e9, nu=0.2, rho=0.0)
+    sec = m.sections.props(A=6.0, Iy=5.0, Iz=40.0, J=8.0)
     xs = [avance - L + pas_maillage * i for i in range(int(L / pas_maillage) + 1)]
-    nd = {round(x, 6): m.add_node(x, 0, 0) for x in xs}
+    nd = {round(x, 6): m.nodes.add(x, 0, 0) for x in xs}
     cles = sorted(nd)
-    barres = [m.add_beam(nd[cles[i]], nd[cles[i + 1]], sec, beton) for i in range(len(cles) - 1)]
+    barres = [m.bars.add(nd[cles[i]], nd[cles[i + 1]], section=sec, material=beton)
+              for i in range(len(cles) - 1)]
     sous = [x for x in appuis_fixes if cles[0] <= x <= cles[-1]]
     for k, x in enumerate(sous):
-        m.add_support(nd[x], dx=(k == 0), dy=True, dz=True, rx=True)
-    for b in barres:
-        m.add_udl(b, wz=q)
+        m.supports.add(nd[x], block="dx dy dz rx" if k == 0 else "dy dz rx")
+    poids = m.cases.add("poids", kind="permanent")
+    poids.udl(barres, wz=q)
     return m, barres, sous
 
 table = io.StringIO()                       # tableau CSV (ici en mémoire ; open("poussage.csv", "w") sinon)
 ecrit = csv.writer(table, delimiter=";")
 ecrit.writerow(["avance [m]", "appuis", "M min [kN.m]", "M max [kN.m]"])
-env_min, env_max = (0.0, None), (0.0, None)
+env_min: tuple[float, float | None] = (0.0, None)
+env_max: tuple[float, float | None] = (0.0, None)
 for avance in [5.0 * i for i in range(19)]:
     m, barres, sous = tablier(avance)
-    cas = m.analyze(stations=3).case(1)
-    M = [s[5] for b in barres for s in cas.bar_forces(b)]
+    cas = m.analyze(stations=3)["poids"]
+    M = [My for b in barres for My in cas.forces(b).My]
     ecrit.writerow([avance, len(sous), round(min(M) / 1e3, 1) + 0.0, round(max(M) / 1e3, 1) + 0.0])
     if min(M) < env_min[0]:
         env_min = (min(M), avance)

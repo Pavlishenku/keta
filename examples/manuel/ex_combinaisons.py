@@ -1,50 +1,47 @@
 # Combinaisons et enveloppes : poutre continue 2 x 10 m, charges permanentes et
 # charges d'exploitation travée par travée ; combinaisons, enveloppe et extrême EN 1990.
+import numpy as np
 import keta
+from keta.params import Action
 
 m = keta.Model()
-nd = [m.add_node(1.0 * i, 0, 0) for i in range(21)]
-sec = m.add_section_props(sx=0.4, iy=0.02, iz=0.01, ix=0.01)
-b = [m.add_beam(nd[i], nd[i + 1], sec, m.concrete() if i == 0 else 1) for i in range(20)]
-m.add_support(nd[0], dx=True, dy=True, dz=True, rx=True)
-m.add_support(nd[10], dy=True, dz=True)
-m.add_support(nd[20], dy=True, dz=True)
-for bi in b:
-    m.add_udl(bi, wz=-20e3, case=1)                       # G : 20 kN/m
-for bi in b[:10]:
-    m.add_udl(bi, wz=-15e3, case=2)                       # Q1 : travée 1
-for bi in b[10:]:
-    m.add_udl(bi, wz=-15e3, case=3)                       # Q2 : travée 2
-for c, nom in [(1, "G"), (2, "Q travée 1"), (3, "Q travée 2")]:
-    m.name_case(c, nom)
-c1 = m.add_combination([(1.35, 1), (1.5, 2), (1.5, 3)], name="ELU deux travées")
-c2 = m.add_combination([(1.35, 1), (1.5, 2)], name="ELU travée 1")
+sec = m.sections.props(A=0.4, Iy=0.02, Iz=0.01, J=0.01)
+ligne = m.bars.line((0, 0, 0), (20, 0, 0), n=20, section=sec, material=m.materials.concrete())
+nd, b = ligne.nodes, ligne.bars                           # 21 nœuds, 20 barres de 1 m
+m.supports.add(nd[0], block="dx dy dz rx")
+m.supports.add(nd[10], block="dy dz")
+m.supports.add(nd[20], block="dy dz")
+G = m.cases.add("G", kind="permanent")
+G.udl(b, wz=-20e3)                                        # 20 kN/m
+Q1 = m.cases.add("Q1", kind="variable")
+Q1.udl(b[:10], wz=-15e3)                                  # travée 1
+Q2 = m.cases.add("Q2", kind="variable")
+Q2.udl(b[10:], wz=-15e3)                                  # travée 2
+m.combinations.add("ELU deux travées", {G: 1.35, Q1: 1.5, Q2: 1.5})
+m.combinations.add("ELU travée 1", {G: 1.35, Q1: 1.5})
 r = m.analyze(stations=11)
 print(r)
-for c in r.combo_ids:
-    res = r.combo(c)
-    print(f"{res} : M sur appui = {res.bar_forces(b[9])[-1][5] / 1e3:8.2f} kN.m, "
-          f"M en x = 4 m = {res.bar_forces(b[3])[-1][5] / 1e3:8.2f} kN.m")
+for res in r.combinations:
+    print(f"{res.name} : M sur appui = {res.forces(b[9]).My[-1] / 1e3:8.2f} kN.m, "
+          f"M en x = 4 m = {res.forces(b[3]).My[-1] / 1e3:8.2f} kN.m")
 
 # Enveloppe programmée : G toujours présent (1,35 ou 1,0), chaque Q présent (1,5) ou absent
-def efforts(cas, barre):
-    return [s[5] for s in r.case(cas).bar_forces(barre)]
 env = {}
 for bi in b:
-    G, Q1, Q2 = efforts(1, bi), efforts(2, bi), efforts(3, bi)
-    vals = [[gG * g + a * q1 + c * q2 for g, q1, q2 in zip(G, Q1, Q2)]
-            for gG in (1.0, 1.35) for a in (0.0, 1.5) for c in (0.0, 1.5)]
-    env[bi] = [(min(v), max(v)) for v in zip(*vals)]
-mmin = min(lo for bi in b for lo, _ in env[bi])
-mmax = max(hi for bi in b for _, hi in env[bi])
+    g, q1, q2 = (r[c].forces(bi).My for c in (G, Q1, Q2))   # colonnes numpy
+    vals = [gG * g + a * q1 + c * q2 for gG in (1.0, 1.35) for a in (0.0, 1.5) for c in (0.0, 1.5)]
+    env[bi] = (np.min(vals, axis=0), np.max(vals, axis=0))
+mmin = min(lo.min() for lo, _ in env.values())
+mmax = max(hi.max() for _, hi in env.values())
 print(f"enveloppe de My : min {mmin / 1e3:.2f} kN.m (travées), max {mmax / 1e3:.2f} kN.m (appui)")
 
 # Extrême exact d'une réponse selon l'EN 1990 (effets des actions unitaires fournis)
-e = [r.case(c).bar_forces(b[9])[-1][5] for c in (1, 2, 3)]
-x = keta.combine_extreme(e, [dict(case=1, kind="permanent"),
-                             dict(case=2, name="Q1", psi0=0.7),
-                             dict(case=3, name="Q2", psi0=0.7)], state="uls", maximise=True)
-print(f"EN 1990, ELU, max du moment sur appui : {x['value'] / 1e3:.2f} kN.m ; {x['label']} ; termes {[(c, round(f, 4)) for c, f in x['terms']]}")
-x = keta.combine_extreme(e, [dict(case=1, kind="permanent"), dict(case=2, name="Q1"), dict(case=3, name="Q2")],
-                         state="characteristic", maximise=True)
-print(f"EN 1990, ELS caractéristique : {x['value'] / 1e3:.2f} kN.m ; termes {[(c, round(f, 4)) for c, f in x['terms']]}")
+e = {c: r[c].forces(b[9]).My[-1] for c in (G, Q1, Q2)}
+x = m.combinations.extreme(e, actions=[Action(Q1, psi0=0.7), Action(Q2, psi0=0.7)],
+                           state="uls", maximise=True)
+print(f"EN 1990, ELU, max du moment sur appui : {x.value / 1e3:.2f} kN.m ; {x.label} ; "
+      f"termes {[(c.name, round(f, 4)) for c, f in x.terms.items()]}")
+x = m.combinations.extreme(e, actions=[Action(Q1, psi0=0.7), Action(Q2, psi0=0.7)],
+                           state="characteristic", maximise=True)
+print(f"EN 1990, ELS caractéristique : {x.value / 1e3:.2f} kN.m ; "
+      f"termes {[(c.name, round(f, 4)) for c, f in x.terms.items()]}")

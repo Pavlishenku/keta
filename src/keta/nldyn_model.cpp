@@ -1,4 +1,5 @@
 #include "keta/nldyn_model.h"
+#include "keta/errors.h"
 
 #include <cmath>
 #include <limits>
@@ -14,7 +15,6 @@ std::shared_ptr<Hysteresis> lrb_law(double k1, double Qd, double k2) {
 }
 
 namespace {
-// a path-independent elastic law of the deformation (keta/model.h LinkLaw)
 class ElasticLawHyst : public Hysteresis {
  public:
   explicit ElasticLawHyst(LinkLaw l) : l_(std::move(l)) {}
@@ -28,7 +28,7 @@ class ElasticLawHyst : public Hysteresis {
  private:
   LinkLaw l_;
 };
-}  // namespace
+}
 
 std::shared_ptr<Hysteresis> elastic_law(const LinkLaw& l) {
   require(l.pts.size() >= 2, "elastic_law: a law needs two points");
@@ -46,10 +46,6 @@ ModelNlDynResult newmark_model(const Model& model, const std::vector<LinkDevice>
   model.validate();
   require(opt.dt > 0 && opt.steps > 0 && opt.beta > 0, "newmark_model: dt, steps, beta > 0");
   require(model.rigid_links.empty(), "newmark_model: rigid links are not supported (use stiff elastic links)");
-  // the linear part: the devices' components out of their links (a unit
-  // marker keeps their DOFs while the DOF map is built)
-  // the model's own link laws (gaps, contact, compression / tension only,
-  // multilinear elastic) join as conservative devices, after the caller's
   std::vector<LinkDevice> devices = devices_in;
   for (const ElasticLink& l : model.links)
     for (int c = 0; c < 6; ++c)
@@ -89,7 +85,6 @@ ModelNlDynResult newmark_model(const Model& model, const std::vector<LinkDevice>
   const SpMat C = (opt.rayleigh_a * M + opt.rayleigh_b * K).pruned();
   const int n = asm_.dofs.n_free;
   require(n > 0, "newmark_model: no free DOF");
-  // device operators
   std::vector<std::vector<std::pair<int, double>>> B(devices.size());
   for (std::size_t j = 0; j < devices.size(); ++j) {
     const LinkElem e = link_element(model, model.links[li[j]]);
@@ -120,7 +115,6 @@ ModelNlDynResult newmark_model(const Model& model, const std::vector<LinkDevice>
       ct = d.alpha * d.C * std::pow(std::fabs(v), d.alpha - 1);
     }
   };
-  // device forces and their stiffness / damping tangents at (u, v)
   auto devices_at = [&](const VecX& u, const VecX& v, std::vector<double>& F, std::vector<double>& kt,
                         std::vector<double>& ct) {
     F.assign(devices.size(), 0);
@@ -136,7 +130,6 @@ ModelNlDynResult newmark_model(const Model& model, const std::vector<LinkDevice>
       ct[j] = cd;
     }
   };
-  // loads
   std::vector<std::pair<VecX, std::function<double(double)>>> cases;
   for (const auto& [cid, f] : load.cases) {
     const CaseLoads cl = lower_case(w, asm_, w.load_case(cid));
@@ -159,7 +152,6 @@ ModelNlDynResult newmark_model(const Model& model, const std::vector<LinkDevice>
     if (Mr.size()) p -= load.ground_accel(t) * Mr;
     return p;
   };
-  // observed DOFs
   std::vector<int> obs;
   for (const auto& [node, c] : opt.observe) {
     require(c >= 0 && c < 6, "newmark_model: observed dof 0..5");
@@ -209,7 +201,6 @@ ModelNlDynResult newmark_model(const Model& model, const std::vector<LinkDevice>
     };
     std::vector<double> Fn;
     bool done = false;
-    // the residual of a trial displacement (devices' trial state, no commit)
     auto residual = [&](const VecX& x, double& scale) {
       kin(x);
       devices_at(x, vn, Fn, kt, ct);
@@ -224,8 +215,6 @@ ModelNlDynResult newmark_model(const Model& model, const std::vector<LinkDevice>
       double scale;
       const VecX r = residual(un, scale);
       ++out.newton_iterations;
-      // the round-off floor of the residual: a = (x - ...) / (beta dt^2)
-      // carries eps |x| / (beta dt^2) of noise, times the mass
       double kd = 0;
       for (double k : kt) kd = std::max(kd, std::fabs(k));
       const double floor = 64 * std::numeric_limits<double>::epsilon() * (mmax / (b * dt * dt) + kmax + kd) *
@@ -234,7 +223,6 @@ ModelNlDynResult newmark_model(const Model& model, const std::vector<LinkDevice>
         done = true;
         break;
       }
-      // J = M / (b dt^2) + (g / (b dt)) C + K + sum b (kt + g / (b dt) ct) b'
       std::vector<Triplet> trips;
       auto add = [&](const SpMat& A, double s) {
         for (int k = 0; k < A.outerSize(); ++k)
@@ -256,9 +244,7 @@ ModelNlDynResult newmark_model(const Model& model, const std::vector<LinkDevice>
         analysed = true;
       }
       solver.factorize(J);
-      require(solver.info() == Eigen::Success, "newmark_model: singular tangent");
-      // the full Newton step, halved while the residual grows (a bilinear
-      // device flipping between its branches makes plain Newton cycle)
+      require_regular(solver.info() == Eigen::Success, "newmark_model: singular tangent");
       const VecX du = solver.solve(r);
       const double r0 = r.norm();
       double s = 1;
@@ -268,10 +254,14 @@ ModelNlDynResult newmark_model(const Model& model, const std::vector<LinkDevice>
       }
       un += s * du;
     }
-    require(done, "newmark_model: Newton did not converge at t = " + std::to_string(t));
+    if (!done) {
+      double sc;
+      const double rn = residual(un, sc).lpNorm<Eigen::Infinity>();
+      require_converged(false, "newmark_model: Newton did not converge at t = " + std::to_string(t),
+                        opt.max_iterations, rn);
+    }
     kin(un);
     devices_at(un, vn, Fn, kt, ct);
-    // energy terms of the step (average acceleration: exact discrete balance)
     const VecX du = un - u;
     out.input_work += 0.5 * (p + pn).dot(du);
     out.rayleigh_work += 0.5 * (v + vn).dot(C * du) ;
@@ -291,4 +281,4 @@ ModelNlDynResult newmark_model(const Model& model, const std::vector<LinkDevice>
   return out;
 }
 
-}  // namespace keta
+}

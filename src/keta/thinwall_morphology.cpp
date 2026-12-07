@@ -1,4 +1,3 @@
-// Wall graph from the contour of a section — see "Morphology" in thinwall.h.
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -9,11 +8,8 @@ namespace keta {
 
 namespace {
 
-// Two faces of a wall whose lengths differ by more than this share of the
-// longer do not face each other: the wall has no midline to speak of. (The
-// thicknesses of its two ends may differ freely: a tapered wall carries them.)
 constexpr double kLargestFaceMismatch = 0.5;
-constexpr double kDefaultSnapShare = 1e-6;  // of the extent of the contour
+constexpr double kDefaultSnapShare = 1e-6;
 
 double contour_extent(const std::vector<Vec2>& contour) {
   require(!contour.empty(), "thinwall morphology: empty contour");
@@ -48,7 +44,7 @@ WallSegment wall_between(int a, int b, double t_a, double t_b) {
   return w;
 }
 
-}  // namespace
+}
 
 ThinWall thinwall_from_quads(const std::vector<Vec2>& contour, const std::vector<std::array<int, 4>>& walls,
                              double snap) {
@@ -88,7 +84,6 @@ ThinWall thinwall_from_nodes(const std::vector<Vec2>& contour, const std::vector
   require(!branches.empty(), "thinwall morphology: no branch");
   const double tol = kDefaultSnapShare * contour_extent(contour);
 
-  // step 1: the centroid of the contour points of each node
   std::vector<Vec2> centroid;
   for (std::size_t n = 0; n < nodes.size(); ++n) {
     const std::string owner = "node " + std::to_string(n);
@@ -98,7 +93,6 @@ ThinWall thinwall_from_nodes(const std::vector<Vec2>& contour, const std::vector
     centroid.push_back(sum / static_cast<double>(nodes[n].size()));
   }
 
-  // step 2: thickness and midline point of each branch end, across its axis
   struct Midline {
     Vec2 point, normal;
   };
@@ -138,8 +132,6 @@ ThinWall thinwall_from_nodes(const std::vector<Vec2>& contour, const std::vector
     out.segs.push_back(wall_between(a, b, at_a.thickness, at_b.thickness));
   }
 
-  // step 3: each node at the least-squares intersection of its midlines,
-  // (sum n n^T) x = sum n (n . p)
   constexpr double kParallel = 1e-12;
   for (std::size_t n = 0; n < nodes.size(); ++n) {
     require(!meeting[n].empty(), "thinwall morphology: node " + std::to_string(n) + " carries no branch");
@@ -157,4 +149,4 @@ ThinWall thinwall_from_nodes(const std::vector<Vec2>& contour, const std::vector
   return out;
 }
 
-}  // namespace keta
+}

@@ -2,44 +2,43 @@
 # a simple support or a point mass.
 import math
 import keta
+from keta.kinds import BarMassKind, DofName, EigenMethod
 
 E, rho, L, a = 2e11, 7800.0, 1.0, 0.05     # steel, span, square section a x a
 A, I, n = a * a, a**4 / 12, 80
 k_spring, mass = 1e6, 0.2                  # N/m, kg
 
-def keta_f(attachment, material_mass=False):
+def keta_f(attachment: str, material_mass: bool = False) -> list[float]:
     m = keta.Model()
-    steel = m.add_material(e=E, nu=0.3, rho=rho if material_mass else None)
-    sec = m.add_section_props(sx=A, iy=I, iz=I, ix=I)
-    nd = [m.add_node(L * i / n, 0, 0) for i in range(n + 1)]
-    for i in range(n):
-        b = m.add_beam(nd[i], nd[i + 1], sec, steel)
-        if not material_mass:
-            m.add_bar_mass(b, kind="uniform", m1=rho * A)      # translation only: Euler-Bernoulli
-    for x in nd:
-        m.add_support(x, dx=True, dy=True, rx=True, rz=True)   # bending in the XZ plane
-    m.add_support(nd[0], dz=True)
-    m.add_support(nd[-1], dz=True)
+    steel = m.materials.add(E=E, nu=0.3, rho=rho if material_mass else None)
+    sec = m.sections.props(A=A, Iy=I, Iz=I, J=I)
+    beam = m.bars.line((0, 0, 0), (L, 0, 0), n, section=sec, material=steel)
+    nd = beam.nodes
+    if not material_mass:
+        for b in beam.bars:
+            m.masses.bar(b, kind=BarMassKind.UNIFORM, m1=rho * A)   # translation only: Euler-Bernoulli
     middle = nd[n // 2]
-    if attachment == "spring":
-        m.add_support(middle, kz=k_spring)
-    elif attachment == "support":
-        m.add_support(middle, dz=True)
-    elif attachment == "mass":
-        m.add_point_mass(middle, mass)
-    return m.modal(n_modes=3, method="dense").frequencies
+    for x in nd:                                       # bending in the XZ plane
+        support = x in (nd[0], nd[-1]) or (x == middle and attachment == "support")
+        spring: dict[DofName, float] | None = None
+        if x == middle and attachment == "spring":
+            spring = {"dz": k_spring}
+        m.supports.add(x, block="dx dy rx rz" + (" dz" if support else ""), springs=spring)
+    if attachment == "mass":
+        m.masses.add(middle, mass)
+    return list(m.dynamics.modal(n_modes=3, method=EigenMethod.DENSE).frequencies)
 
-def f_of(bl):                                # frequency associated with beta l, l = L / 2
+def f_of(bl: float) -> float:                # frequency associated with beta l, l = L / 2
     return (2 * bl / L) ** 2 / (2 * math.pi) * math.sqrt(E * I / (rho * A))
 
-def g(bl, attachment):                       # symmetric modes (half-beam 0 <= x <= l)
+def g(bl: float, attachment: str) -> float:  # symmetric modes (half-beam 0 <= x <= l)
     s, c, sh, ch = math.sin(bl), math.cos(bl), math.sinh(bl), math.cosh(bl)
     if attachment == "support":
         return s * ch - c * sh               # tan(beta l) = tanh(beta l)
     kr = {"spring": k_spring, "mass": -mass * (2 * math.pi * f_of(bl)) ** 2}.get(attachment, 0.0)
     return 4 * E * I * (2 * bl / L) ** 3 * c * ch + kr * (s * ch - c * sh)
 
-def exact(attachment):
+def exact(attachment: str) -> list[float]:
     f, x, step = [], 0.1, 1e-3
     while x < 3 * math.pi:                   # scan in beta l, then bisection on each root
         if g(x, attachment) * g(x + step, attachment) < 0:
@@ -54,7 +53,7 @@ def exact(attachment):
     f += [f_of(j * math.pi / 2) for j in (2, 4)]      # antisymmetric: beta L = 2 pi, 4 pi
     return sorted(f)[:3]
 
-def row(name, fk, fe, ref):
+def row(name: str, fk: list[float], fe: list[float], ref: str) -> float:
     diff = max(abs(u / v - 1) for u, v in zip(fk, fe))
     print(f"{name:8s} keta     " + "".join(f"{v:11.4f}" for v in fk))
     print(f"{'':8s} {ref:9s}" + "".join(f"{v:11.4f}" for v in fe) + f"  diff. {100 * diff:.4f} %")

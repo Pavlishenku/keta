@@ -1,12 +1,3 @@
-// keta Python bindings — wind: profile, turbulence spectra,
-// admittance, spectral and temporal buffeting, flutter, equivalent static
-// loads, concomitance polyhedron, the second-order wind loop, vortex
-// shedding. Included by keta_py.cpp inside its anonymous namespace.
-//
-//   spec = dict(vb=26, z0=0.05, B=12, aero=dict(alpha=[-0.2, 0.2], cd=[0.6, 0.6],
-//               cl=[-0.8, 0.8], cm=[-0.1, 0.1]), zeta=0.01, n_modes=6)
-//   r = m.buffeting(spec, [(node, 2)])     # [dict(sigma, sigma_b, sigma_r, nu, g)]
-
 using Matrix = std::vector<std::vector<double>>;
 Eigen::MatrixXd to_eigen(const Matrix& a) {
   const Eigen::Index n = static_cast<Eigen::Index>(a.size());
@@ -40,11 +31,10 @@ Admittance admittance_of(const py::handle& h) {
 }
 
 BuffetingSpec spec_of(const py::dict& d) {
-  static const std::set<std::string> known = {"vb", "z0", "zmin", "rho", "co", "kI", "spectrum", "rv", "rw", "lv",
-                                              "lw", "coherence", "wind_dir", "B", "aero", "alpha0", "admittance",
-                                              "aeroelastic", "zeta", "n_log", "per_mode", "duration", "n_modes"};
-  for (const auto& [k, v] : d)
-    if (!known.count(py::str(k))) throw py::value_error("wind spec: unknown key '" + std::string(py::str(k)) + "'");
+  check_keys(d,
+             {"vb", "z0", "zmin", "rho", "co", "kI", "spectrum", "rv", "rw", "lv", "lw", "coherence", "wind_dir", "B",
+              "aero", "alpha0", "admittance", "aeroelastic", "zeta", "n_log", "per_mode", "duration", "n_modes"},
+             "wind spec");
   BuffetingSpec s;
   WindProfile& p = s.turb.profile;
   p.vb = opt_get<double>(d, "vb", p.vb);
@@ -70,6 +60,7 @@ BuffetingSpec spec_of(const py::dict& d) {
   s.B = opt_get<double>(d, "B", 1.0);
   if (d.contains("aero")) {
     const py::dict a = d["aero"].cast<py::dict>();
+    check_keys(a, {"alpha", "cd", "cl", "cm", "dcl", "dcm"}, "wind spec aero");
     if (a.contains("alpha")) {
       s.aero.alpha = a["alpha"].cast<std::vector<double>>();
       s.aero.cd = a["cd"].cast<std::vector<double>>();

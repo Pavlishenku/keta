@@ -1,4 +1,3 @@
-// Snapshot change describer (see diff.h).
 #include "keta/param/diff.h"
 
 #include <algorithm>
@@ -25,7 +24,6 @@ struct NodeInfo {
   json::Value params, pos;
 };
 
-// Structural equality; object members compare as maps.
 bool same(const json::Value& a, const json::Value& b) {
   if (a.type() != b.type()) return false;
   switch (a.type()) {
@@ -182,7 +180,6 @@ bool is_primitive(const json::Value& v) {
   return v.is_null() || v.is_bool() || v.is_number() || v.is_string();
 }
 
-// Shortest round-trip decimal form, never an exponent.
 std::string render_number(double f) {
   if (std::isfinite(f) && std::trunc(f) == f && std::fabs(f) < 9.2e18) return std::to_string(static_cast<long long>(f));
   char buf[512];
@@ -215,7 +212,7 @@ std::string param_entry(const std::string& name, const json::Value& o, const jso
   return name + ": params changed";
 }
 
-}  // namespace
+}
 
 std::vector<std::string> describe_change(const std::string& old_json, const std::string& new_json) {
   if (old_json == new_json) return {};
@@ -254,7 +251,7 @@ std::vector<std::string> describe_change(const std::string& old_json, const std:
 
   if (types_identical) {
     std::map<std::uint64_t, const NodeInfo*> old_by_key;
-    for (const NodeInfo& n : *on) old_by_key[n.key] = &n;  // last wins, like collect() into a HashMap
+    for (const NodeInfo& n : *on) old_by_key[n.key] = &n;
     std::size_t moved = 0;
     for (const NodeInfo& n : *nn) {
       auto it = old_by_key.find(n.key);
@@ -266,7 +263,7 @@ std::vector<std::string> describe_change(const std::string& old_json, const std:
     }
     auto key_map = [](const std::vector<NodeInfo>& v) {
       std::map<std::uint64_t, std::string> m;
-      for (const NodeInfo& n : v) m[n.key] = n.type_id;  // last wins, like collect() into a map
+      for (const NodeInfo& n : v) m[n.key] = n.type_id;
       return m;
     };
     if (key_map(*on) == key_map(*nn)) {
@@ -288,4 +285,4 @@ std::vector<std::string> describe_change(const std::string& old_json, const std:
   return entries;
 }
 
-}  // namespace keta::param
+}

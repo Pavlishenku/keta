@@ -4,21 +4,20 @@
 #include <iterator>
 #include <limits>
 
+#include "keta/element.h"
+
 namespace keta {
 
 namespace {
 const PolySegment* find_seg(const Tendon& t, double s) {
   if (t.profile.empty()) return nullptr;
-  // the segments run along s: the first one whose end reaches s (binary
-  // search), the same segment the former linear scan returned
   auto it = std::lower_bound(t.profile.begin(), t.profile.end(), s,
                              [](const PolySegment& seg, double x) { return seg.s1 + 1e-12 < x; });
   if (it != t.profile.end() && s >= it->s0 - 1e-12) {
-    // a joint shared with the previous segment belongs to the previous one
     if (it != t.profile.begin() && s <= std::prev(it)->s1 + 1e-12) return &*std::prev(it);
     return &*it;
   }
-  for (const PolySegment& seg : t.profile)  // unsorted or gapped profile
+  for (const PolySegment& seg : t.profile)
     if (s >= seg.s0 - 1e-12 && s <= seg.s1 + 1e-12) return &seg;
   return s < t.profile.front().s0 ? &t.profile.front() : &t.profile.back();
 }
@@ -30,10 +29,6 @@ double dpoly(const std::array<double, 4>& c, double x) {
 }
 double d2poly(const std::array<double, 4>& c, double x) { return 2 * c[2] + 6 * c[3] * x; }
 
-// Value, first and second derivative (d/ds) of e_y (c = 1) or e_z (c = 2) on
-// a segment at s. An exact curve (PolySegment::exact) is read at the
-// parameter where its abscissa is s (Newton on the monotone s(u), safeguarded
-// by bisection): e' = Y'/X', e'' = (Y'' X' - Y' X'') / X'^3.
 struct SegEval {
   double v[3], d1[3], d2[3];
 };
@@ -49,7 +44,6 @@ SegEval seg_eval(const PolySegment& g, double s) {
     r.d2[2] = d2poly(g.cz, x);
     return r;
   }
-  // the curve X(u), X'(u), X''(u) on [lo, hi]
   double lo = 0, hi = g.exact == 1 ? 1.0 : g.th;
   auto curve = [&](double u, Vec3& x, Vec3& dx, Vec3& ddx) {
     if (g.exact == 1) {
@@ -89,10 +83,6 @@ SegEval seg_eval(const PolySegment& g, double s) {
   return r;
 }
 
-// Slope breaks of the trace strictly inside (a, b): the joints between
-// profile segments where e_y' or e_z' jumps (ALIGNE / PENTE polygons). The
-// cable is straight on each side, so the deviation there is CONCENTRATED: a
-// point force P (t+ - t-) and the friction drop exp(-mu dtheta) at the joint.
 std::vector<double> trace_kinks(const Tendon& t, double a, double b) {
   std::vector<double> out;
   const double tol = 1e-9 * std::max(1.0, b - a);
@@ -106,8 +96,7 @@ std::vector<double> trace_kinks(const Tendon& t, double a, double b) {
   std::sort(out.begin(), out.end());
   return out;
 }
-}  // namespace
-
+}
 
 double tendon_ey(const Tendon& t, double s) {
   const PolySegment* g = find_seg(t, s);
@@ -134,7 +123,6 @@ double ForceProfile::at(double x) const {
   if (s.empty()) return 0;
   if (x <= s.front()) return P.front();
   if (x >= s.back()) return P.back();
-  // the first breakpoint at or beyond x (binary search)
   const std::size_t i = static_cast<std::size_t>(std::lower_bound(s.begin() + 1, s.end(), x) - s.begin());
   if (i < s.size()) {
     double t = (x - s[i - 1]) / (s[i] - s[i - 1]);
@@ -152,8 +140,6 @@ double ForceProfile::slope(double x) const {
 ForceProfile tendon_force_profile(const Model& model, const Tendon& t, int samples_per_meter) {
   ForceProfile fp;
   if (!t.force_profile.empty()) {
-    // Authored profile, used as given (friction / draw-in are part of what
-    // was authored). ForceProfile::at holds the end values beyond the ends.
     for (const auto& [ps, pp] : t.force_profile) {
       fp.s.push_back(ps);
       fp.P.push_back(pp);
@@ -161,16 +147,10 @@ ForceProfile tendon_force_profile(const Model& model, const Tendon& t, int sampl
     return fp;
   }
   const double Lchain = tendon_chain_length(model, t);
-  // The friction / draw-in law runs between the anchors [sb, se]; `L` below
-  // is that anchored length and grid abscissae are offset by sb.
   const double sb = std::clamp(t.s_begin, 0.0, Lchain);
   const double se = t.s_end < 0 ? Lchain : std::clamp(t.s_end, sb, Lchain);
   const double L = se - sb;
   require(L > 0, "tendon: anchored length must be > 0");
-  // The grid: samples_per_meter nodes per metre, plus every slope break of
-  // the trace as a DOUBLE node (left and right limits at the same abscissa):
-  // the friction drop of a concentrated deviation is a jump of the force,
-  // not a ramp over the neighbouring step.
   std::vector<double> sg;
   {
     const int nu = std::max(4, static_cast<int>(L * samples_per_meter));
@@ -185,7 +165,7 @@ ForceProfile tendon_force_profile(const Model& model, const Tendon& t, int sampl
         sg.push_back(kinks[q]);
         ++q;
       }
-      if (!sg.empty() && std::abs(su - sg.back()) <= snap) continue;  // a kink took this node
+      if (!sg.empty() && std::abs(su - sg.back()) <= snap) continue;
       sg.push_back(su);
     }
   }
@@ -195,16 +175,8 @@ ForceProfile tendon_force_profile(const Model& model, const Tendon& t, int sampl
   const TendonLosses& lo = t.losses;
   auto node = [&](int i) { return sg[static_cast<std::size_t>(i)]; };
 
-  // Cumulated angular deviation theta(s): the angle swept by the unit tangent
-  // (1, e_y', e_z') / |.| of the 3-D trace, summed between closely spaced
-  // tangents (16 per grid step). Exact for steep traces, where |e''| ds
-  // overstates the angle by (1 + e'^2); a slope break is the zero-length
-  // step between its two nodes (the left limit — a joint belongs to the
-  // segment before it — then the right limit).
   std::vector<double> theta(static_cast<std::size_t>(n) + 1, 0.0);
   {
-    // sampled strictly inside the anchors: the profile segment just outside
-    // an anchor (a flat extension to the chain end) carries no force
     const double pad = 1e-9 * std::max(1.0, L);
     auto tangent = [&](double s) {
       s = std::clamp(s, sb + pad, se - pad);
@@ -216,7 +188,7 @@ ForceProfile tendon_force_profile(const Model& model, const Tendon& t, int sampl
     for (int i = 1; i <= n; ++i) {
       const double a = node(i - 1), b = node(i);
       double acc = 0;
-      if (b - a <= 0) {  // a slope break: its right limit
+      if (b - a <= 0) {
         const Vec3 cur = tangent(b + pad);
         acc = std::atan2(prev.cross(cur).norm(), prev.dot(cur));
         prev = cur;
@@ -230,9 +202,6 @@ ForceProfile tendon_force_profile(const Model& model, const Tendon& t, int sampl
       theta[static_cast<std::size_t>(i)] = theta[static_cast<std::size_t>(i - 1)] + acc;
     }
   }
-  // Curvilinear length of the cable from the origin anchor, arc[i] = int
-  // |(1, e_y', e_z')| dx — the cable is longer than its bars wherever it
-  // slopes (no small-slope assumption: the wobble and the draw-in run on it).
   std::vector<double> arc(static_cast<std::size_t>(n) + 1, 0.0);
   {
     const double pad = 1e-9 * std::max(1.0, L);
@@ -241,8 +210,6 @@ ForceProfile tendon_force_profile(const Model& model, const Tendon& t, int sampl
       const double dy = tendon_dey(t, s), dz = tendon_dez(t, s);
       return std::sqrt(1.0 + dy * dy + dz * dz);
     };
-    // 3-point Gauss on 8 sub-steps: interior points only, so a step never
-    // reads the far side of a slope break at its ends
     constexpr int kSub = 8;
     const double g = std::sqrt(0.6);
     for (int i = 1; i <= n; ++i) {
@@ -255,15 +222,13 @@ ForceProfile tendon_force_profile(const Model& model, const Tendon& t, int sampl
       arc[static_cast<std::size_t>(i)] = arc[static_cast<std::size_t>(i - 1)] + acc;
     }
   }
-  auto arc_at = [&](double sx) {  // the curvilinear length up to bar abscissa sx
+  auto arc_at = [&](double sx) {
     if (sx <= sg.front()) return arc.front();
     if (sx >= sg.back()) return arc.back();
     const std::size_t j = static_cast<std::size_t>(std::upper_bound(sg.begin(), sg.end(), sx) - sg.begin()) - 1;
     const double h = sg[j + 1] - sg[j];
     return h > 0 ? arc[j] + (sx - sg[j]) / h * (arc[j + 1] - arc[j]) : arc[j];
   };
-  // Length rubbing against the concrete from the origin anchor: the anchored
-  // length minus the free runs (external tendons), the wobble's lever.
   std::vector<double> wob(static_cast<std::size_t>(n) + 1, 0.0);
   for (int i = 0; i <= n; ++i) {
     const double si = node(i);
@@ -285,26 +250,16 @@ ForceProfile tendon_force_profile(const Model& model, const Tendon& t, int sampl
     }
     return P;
   };
-  const std::vector<double> P1 = friction_from(t.jack_force, false);  // from the origin
-  const std::vector<double> P2 = friction_from(t.jack_force, true);   // from the end
+  const std::vector<double> P1 = friction_from(t.jack_force, false);
+  const std::vector<double> P2 = friction_from(t.jack_force, true);
   std::vector<double> P = t.jack_both_ends ? P1 : (t.jack_from_end ? P2 : P1);
   if (t.jack_both_ends)
     for (int i = 0; i <= n; ++i)
       P[static_cast<std::size_t>(i)] = std::max(P1[static_cast<std::size_t>(i)], P2[static_cast<std::size_t>(i)]);
 
-  // Anchorage draw-in (ST1 annex B1.1.2): over the zone [anchor, s1] the force
-  // becomes sigma(s1) e^{-f alpha(s1 - s) - phi (s1 - s)}, the friction curve
-  // reflected about s1 — with P_side the friction curve from the released
-  // anchor, P'(s) = min(P(s), C / P_side(s)), C set so that exactly
-  // slip * Ep * Ap is lost (a draw-in reaching the far end lowers the whole
-  // reflected curve). Double-end jacking: the two anchors are released ONE
-  // AFTER THE OTHER (TENSION OR EX: origin first; EX OR: end first), so the
-  // overlapping draw-ins of a short tendon depend on the release order.
   if (lo.slip > 0 && lo.Ap > 0) {
     const double target = lo.slip * lo.Ep * lo.Ap;
     auto release = [&](const std::vector<double>& Ps) {
-      // lost area for a level C: the positive part of P - C / Ps, its sign
-      // change located linearly within an interval
       auto lost = [&](double C) {
         double sum = 0;
         auto d = [&](int i) {
@@ -312,7 +267,6 @@ ForceProfile tendon_force_profile(const Model& model, const Tendon& t, int sampl
           return P[u] - C / Ps[u];
         };
         for (int i = 1; i <= n; ++i) {
-          // the curvilinear step of the interval
           const double h = arc[static_cast<std::size_t>(i)] - arc[static_cast<std::size_t>(i - 1)];
           const double a = d(i - 1), b = d(i);
           if (a >= 0 && b >= 0) sum += 0.5 * (a + b) * h;
@@ -321,7 +275,7 @@ ForceProfile tendon_force_profile(const Model& model, const Tendon& t, int sampl
         }
         return sum;
       };
-      if (lost(0.0) <= target) {  // the whole tendon slips out: no force left
+      if (lost(0.0) <= target) {
         std::fill(P.begin(), P.end(), 0.0);
         return;
       }
@@ -353,7 +307,6 @@ ForceProfile tendon_force_profile(const Model& model, const Tendon& t, int sampl
     fp.s[static_cast<std::size_t>(i)] = node(i);
     fp.P[static_cast<std::size_t>(i)] = P[static_cast<std::size_t>(i)];
   }
-  // No force outside the anchors (ForceProfile::at holds the end values).
   const double eps = 1e-9 * std::max(1.0, Lchain);
   if (sb > eps) {
     fp.s.insert(fp.s.begin(), {0.0, sb - eps});
@@ -381,19 +334,16 @@ std::vector<Load> tendon_loads(const Model& model, const Tendon& t, double fract
   const double sb = std::clamp(t.s_begin, 0.0, Lchain);
   const double se = t.s_end < 0 ? Lchain : std::clamp(t.s_end, sb, Lchain);
   const std::vector<double> kinks = trace_kinks(t, sb, se);
+  struct Closure {
+    bool on = false;
+    Vec3 F = Vec3::Zero(), M = Vec3::Zero();
+  };
+  std::vector<Closure> at_start(t.bars.size()), at_end(t.bars.size());
+  std::vector<double> x_end(t.bars.size(), 0.0);
   for (std::size_t bi = 0; bi < t.bars.size(); ++bi) {
     const Bar& b = model.bar(t.bars[bi]);
     double Lb = model.bar_chord_length(b);
-    // A flipped bar is run from nj to ni: the chain abscissa at the bar-local
-    // x is s0 + Lb - x. A cable's equivalent loads do not depend on the travel
-    // direction, so every term below is written in the bar-local x with the
-    // profile re-expressed in it (the eccentricity stays in the bar's frame).
     const bool flip = !t.flips.empty() && t.flips[bi];
-    // The tendon force is P along the cable's tangent (1, e_y', e_z') / |…|:
-    // with exact_angle the bar takes its AXIAL component P cos(alpha) (as
-    // ST1: N = P cos alpha, 2.5 % below P at a 0.23 slope) and P cos(alpha)
-    // e' across.
-    // nil force all along this bar: zero loads, nothing evaluated
     const bool idle = s0 + Lb <= s_lo || s0 >= s_hi;
     auto Pax = [&](double s) {
       if (idle) return 0.0;
@@ -401,20 +351,13 @@ std::vector<Load> tendon_loads(const Model& model, const Tendon& t, double fract
       const double dy = tendon_dey(t, s), dz = tendon_dez(t, s);
       return fraction * fp.at(s) / std::sqrt(1.0 + dy * dy + dz * dz);
     };
-    auto Pe = [&](double x, int comp) {  // (P_axial * e_comp) at bar-local abscissa x
+    auto Pe = [&](double x, int comp) {
       if (idle) return 0.0;
       double s = flip ? s0 + Lb - x : s0 + x;
       double P = Pax(s);
       return comp == 0 ? P : P * (comp == 1 ? tendon_ey(t, s) : tendon_ez(t, s));
     };
-    // The occupied part [xa0, xb0] of the bar (set below); every quantity is
-    // read inside it, so an interior anchor (where the force drops to zero)
-    // never enters a derivative.
     double xa0 = 0, xb0 = Lb;
-    // P e_comp' (d/dx): the transverse component of the tendon force — the
-    // deviation the concrete takes as a force. The rest of d(P e)/dx, P' e,
-    // is the bond force acting at the eccentricity: a distributed COUPLE, no
-    // shear (ST1: Ty = 0 along a pretension transmission zone, Exemple5).
     auto PdE = [&](double x, int comp) {
       if (idle) return 0.0;
       const double sgn = flip ? -1.0 : 1.0;
@@ -422,41 +365,43 @@ std::vector<Load> tendon_loads(const Model& model, const Tendon& t, double fract
       double P = Pax(s);
       return sgn * P * (comp == 1 ? tendon_dey(t, s) : tendon_dez(t, s));
     };
-    // Anchor closures ONLY at the true chain ends: at internal boundaries the
-    // adjacent bars' terms cancel exactly in the load vector, and emitting
-    // them would pollute the per-bar span records station recovery integrates
-    // against (internal forces flow through the nodes there).
-    // The chain ends sit at local x = 0 or x = Lb depending on the flip.
-    // The anchors sit at chain abscissae sb / se (the chain ends by default):
-    // in bar-local x, the part of this bar the tendon occupies is [xa0, xb0],
-    // and an anchor closure is emitted where that part ends at an anchor.
     const double tol = 1e-9 * std::max(1.0, Lchain);
     auto local_x = [&](double sc) { return flip ? s0 + Lb - sc : sc - s0; };
     const bool has_sb = sb >= s0 - tol && sb <= s0 + Lb + tol;
     const bool has_se = se >= s0 - tol && se <= s0 + Lb + tol;
-    if (se < s0 - tol || sb > s0 + Lb + tol) {  // the tendon does not reach this bar
+    if (se < s0 - tol || sb > s0 + Lb + tol) {
       s0 += Lb;
       continue;
     }
     if (has_sb) (flip ? xb0 : xa0) = std::clamp(local_x(sb), 0.0, Lb);
     if (has_se) (flip ? xa0 : xb0) = std::clamp(local_x(se), 0.0, Lb);
-    if (xb0 - xa0 <= tol) {  // an anchor on this bar's end node: the neighbour carries it
+    if (xb0 - xa0 <= tol) {
       s0 += Lb;
       continue;
     }
-    // Anchor at the low local end of the occupied part (start anchor of an
-    // unflipped bar, end anchor of a flipped one) and at the high end.
     const bool anchor_lo = flip ? has_se : has_sb;
     const bool anchor_hi = flip ? has_sb : has_se;
-    // G = e_y F_z - e_z F_y: the torque about the bar axis of the tendon's
-    // transverse force acting at the eccentricity (a cable offset sideways
-    // twists the bar where it deviates vertically, as in ST1). Its density is
-    // dG/dx exactly (e_y' F_z - e_z' F_y = P (e_y' e_z' - e_z' e_y') = 0).
     auto G = [&](double x) {
       if (idle) return 0.0;
       const double s = flip ? s0 + Lb - x : s0 + x;
       return tendon_ey(t, s) * PdE(x, 2) - tendon_ez(t, s) * PdE(x, 1);
     };
+    {
+      const Mat3 R = bar_rotation(model.node(b.ni).x, model.node(b.nj).x, b.roll);
+      auto closure = [&](double x, double sign) {
+        Closure c;
+        c.on = true;
+        c.F = R.transpose() * (sign * Vec3(Pe(x, 0), PdE(x, 1), PdE(x, 2)));
+        c.M = R.transpose() * (sign * Vec3(G(x), +Pe(x, 2), -Pe(x, 1)));
+        return c;
+      };
+      const double dn = 1e-9 * std::max(1.0, Lb);
+      x_end[bi] = flip ? 0.0 : Lb;
+      if (se > s0 + Lb + tol && sb < s0 + Lb - tol)
+        at_end[bi] = closure(flip ? -dn : Lb + dn, flip ? 1.0 : -1.0);
+      if (sb < s0 - tol && se > s0 + tol)
+        at_start[bi] = closure(flip ? Lb - dn : dn, flip ? -1.0 : 1.0);
+    }
     if (anchor_lo) {
       const double x = xa0, xi = std::min(x + 1e-9 * Lb, xb0);
       Vec3 Fi(Pe(xi, 0), PdE(xi, 1), PdE(xi, 2));
@@ -469,23 +414,11 @@ std::vector<Load> tendon_loads(const Model& model, const Tendon& t, double fract
       Vec3 Mj = -Vec3(G(xj), +Pe(xj, 2), -Pe(xj, 1));
       out.push_back(Load::point(b.id, x, Fj, Mj, LoadFrame::Local));
     }
-    // Distributed deviation + drag on n_sub spans of the occupied part. The
-    // load density is the derivative of F_c = P (axial drag P') and
-    // F_c = (P e_c)' (deviation (P e_c)''); on each span a LINEAR load is
-    // fitted to the EXACT resultant F_c(xb) - F_c(xa) and first moment
-    // h F_c(xb) - int F_c — so the tendon's loads are self-equilibrated to
-    // round-off whatever the trace's kinks (sampling (P e)'' at the span ends
-    // left MN-level vertical residuals on tight ALIGNE kinks, Fontenoy).
-    // F_c is read at the same clamped points as the anchor closures above.
     const double Lo = xb0 - xa0;
     const double dclamp = 1e-9 * Lb;
-    // Pulled inside only at an anchor (where the force jumps to zero); at an
-    // internal bar end both bars read the SAME node value, so the per-bar
-    // resultants telescope exactly along the chain.
     const double lo_pull = anchor_lo ? dclamp : 0.0, hi_pull = anchor_hi ? dclamp : 0.0;
     auto cl = [&](double x) { return std::clamp(x, xa0 + lo_pull, xb0 - hi_pull); };
     auto F = [&](double x, int c) { return c == 0 ? Pe(cl(x), 0) : PdE(cl(x), c); };
-    // composite Simpson of g over [a, b] (piecewise-smooth integrands)
     auto simpson = [&](double a, double bb, auto g) {
       const int m = 8;
       double acc = 0;
@@ -495,26 +428,18 @@ std::vector<Load> tendon_loads(const Model& model, const Tendon& t, double fract
       }
       return acc;
     };
-    // linear density over [xa, xb] with resultant R and first moment M1 about xa
     auto fit = [](double h, double R, double M1, double& wa_, double& wb_) {
       wb_ = 6 * M1 / (h * h) - 2 * R / h;
       wa_ = 2 * R / h - wb_;
     };
-    // Slope breaks of the trace on this bar (bar-local x). At a break the
-    // deviation is concentrated: the point force F(x+) - F(x-) (P times the
-    // turn of the tangent, the friction drop, the change of P cos alpha) and
-    // the couple of the force jump at the eccentricity; the spans on either
-    // side read the one-sided limits. A break on the bar's end node belongs
-    // to the bar ending there (chain-wise); the next bar's first span reads
-    // its right limit.
     const double dk = 1e-9 * std::max(1.0, Lb);
-    std::vector<std::pair<double, bool>> cuts;  // span boundaries, is a break
+    std::vector<std::pair<double, bool>> cuts;
     for (int k = 0; k <= n_sub; ++k) cuts.push_back({xa0 + Lo * k / n_sub, false});
     for (double sk : kinks) {
       if (sk < s0 - tol || sk > s0 + Lb + tol) continue;
       const double xk = std::clamp(local_x(sk), 0.0, Lb);
       if (xk < xa0 - tol || xk > xb0 + tol) continue;
-      if (sk > s0 + tol) {  // emitted by this bar
+      if (sk > s0 + tol) {
         Vec3 Fk, Mk;
         for (int c = 0; c < 3; ++c)
           Fk(c) = c == 0 ? Pe(xk + dk, 0) - Pe(xk - dk, 0) : PdE(xk + dk, c) - PdE(xk - dk, c);
@@ -535,7 +460,6 @@ std::vector<Load> tendon_loads(const Model& model, const Tendon& t, double fract
       const double xa = cuts[k].first, xb = cuts[k + 1].first;
       const double h = xb - xa;
       if (h <= tol) continue;
-      // one-sided at a break: the span's own side of it
       const double ea = cuts[k].second ? dk : 0.0, eb = cuts[k + 1].second ? dk : 0.0;
       auto Fs = [&](double x, int c) {
         if (x <= xa) x = xa + ea;
@@ -554,23 +478,16 @@ std::vector<Load> tendon_loads(const Model& model, const Tendon& t, double fract
       };
       Vec3 wa, wb, ma = Vec3::Zero(), mb = Vec3::Zero();
       for (int c = 0; c < 3; ++c) {
-        // force density dF_c/dx: resultant F(xb) - F(xa), first moment
-        // h F(xb) - int F
         double R = Fs(xb, c) - Fs(xa, c);
         double I = simpson(xa, xb, [&](double x) { return Fs(x, c); });
         fit(h, R, h * Fs(xb, c) - I, wa(c), wb(c));
         if (c == 0) continue;
-        // couple density D = P' e (= d(P e)/dx - P e'), exact by parts:
-        // int D = [P e] - int P e', int (x - xa) D = h (P e)(xb) - int P e
-        // - int (x - xa) P e'
         const double ipe = simpson(xa, xb, [&](double x) { return Pes(x, c); });
         const double R_d = Pes(xb, c) - Pes(xa, c) - I;
         const double M_d = h * Pes(xb, c) - ipe -
                            simpson(xa, xb, [&](double x) { return (x - xa) * Fs(x, c); });
         double da, db;
         fit(h, R_d, M_d, da, db);
-        // about local z the couple is -D_y, about local y +D_z (anchors: M =
-        // (0, +P e_z, -P e_y))
         if (c == 1) {
           ma.z() = -da;
           mb.z() = -db;
@@ -579,7 +496,7 @@ std::vector<Load> tendon_loads(const Model& model, const Tendon& t, double fract
           mb.y() = db;
         }
       }
-      {  // torque density dG/dx, same exact resultant / first-moment fit
+      {
         auto Gc = Gs;
         const double R = Gc(xb) - Gc(xa);
         const double I = simpson(xa, xb, Gc);
@@ -592,7 +509,18 @@ std::vector<Load> tendon_loads(const Model& model, const Tendon& t, double fract
     }
     s0 += Lb;
   }
+  for (std::size_t bi = 0; bi + 1 < t.bars.size(); ++bi) {
+    const Closure &a = at_end[bi], &c = at_start[bi + 1];
+    if (!a.on || !c.on) continue;
+    const Bar& b = model.bar(t.bars[bi]);
+    const Bar& bn = model.bar(t.bars[bi + 1]);
+    const Mat3 R = bar_rotation(model.node(b.ni).x, model.node(b.nj).x, b.roll);
+    const Mat3 Rn = bar_rotation(model.node(bn.ni).x, model.node(bn.nj).x, bn.roll);
+    if (R.row(0).cross(Rn.row(0)).norm() <= 1e-12 && std::abs(R.row(1).dot(Rn.row(1))) >= 1.0 - 1e-12) continue;
+    const Vec3 F = a.F + c.F, M = a.M + c.M;
+    out.push_back(Load::point(b.id, x_end[bi], R * F, R * M, LoadFrame::Local));
+  }
   return out;
 }
 
-}  // namespace keta
+}

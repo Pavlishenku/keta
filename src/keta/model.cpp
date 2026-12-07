@@ -8,8 +8,6 @@
 
 namespace keta {
 
-// ---------------- Load constructors ----------------
-
 Load Load::nodal(Id node, const Vec3& F, const Vec3& M) {
   Load l;
   l.kind = Kind::NodalForce;
@@ -107,7 +105,7 @@ Load Load::prestrain(Id bar, double strain, double kappa_y, double kappa_z) {
 Load Load::prestrain_point(Id bar, double a, double dux, double theta_y, double theta_z) {
   Load l;
   l.kind = Kind::PrestrainPoint;
-  l.frame = LoadFrame::Local;  // Global: the jumps are given in global axes
+  l.frame = LoadFrame::Local;
   l.bar = bar;
   l.a = a;
   l.strain = dux;
@@ -136,8 +134,6 @@ Load Load::prestrain_parabolic(Id bar, const Vec3& at_i, const Vec3& at_mid, con
   l.kappa_z_m = at_mid(2);
   return l;
 }
-
-// ---------------- builders ----------------
 
 Id Model::add_node(double x, double y, double z) {
   Id id = nodes.empty() ? 1 : nodes.back().id + 1;
@@ -186,8 +182,6 @@ void Model::resolve_shear(Bar& b) {
   if (default_shear_areas() == ShearAreas::ShapeFactor) return;
   const double nu = mt->nu;
   if (std::isnan(s->shear_nu)) {
-    // the closed-form placeholders still in place: the energy areas for this
-    // material (a hand-set value is the user's)
     if (s->props.Avy != s->avy_shape || s->props.Avz != s->avz_shape) return;
     double ay = 0, az = 0;
     if (!energy_shear_areas(s->shape, nu, ay, az)) return;
@@ -197,7 +191,6 @@ void Model::resolve_shear(Bar& b) {
     return;
   }
   if (s->shear_nu == nu) return;
-  // another Poisson ratio on the same section: its own copy
   const Id base = s->shear_base ? s->shear_base : s->id;
   for (const Section& x : sections)
     if ((x.shear_base == base || x.id == base) && x.shear_nu == nu) {
@@ -254,15 +247,13 @@ Id Model::add_shell(const std::array<Id, 3>& n, double t, Id mat, Id slab) {
   return sh.id;
 }
 
-// ---------------- link laws ----------------
 namespace {
 std::size_t law_segment(const std::vector<std::pair<double, double>>& p, double d) {
-  // the segment [i, i+1] holding d (the end ones extended)
   std::size_t i = 0;
   while (i + 2 < p.size() && d >= p[i + 1].first) ++i;
   return i;
 }
-}  // namespace
+}
 double LinkLaw::tangent(double d) const {
   const std::size_t i = law_segment(pts, d);
   return (pts[i + 1].second - pts[i].second) / (pts[i + 1].first - pts[i].first);
@@ -272,8 +263,7 @@ double LinkLaw::force(double d) const {
   return pts[i].second + tangent(d) * (d - pts[i].first);
 }
 double LinkLaw::energy(double d) const {
-  // int_0^d F: exact over the linear pieces between 0 and d
-  auto prim = [&](double a, double b) {  // int_a^b F, a <= b
+  auto prim = [&](double a, double b) {
     double s = 0;
     std::vector<double> cuts{a};
     for (const auto& q : pts)
@@ -392,17 +382,7 @@ Id Model::add_elastic_link(Id ni, Id nj, const Mat6& k, double s) {
   return l.id;
 }
 
-// ---------------- lookups ----------------
-
 void Model::index() const {
-  // The memo is trusted only while every map still spans its whole vector.
-  // Drivers fork a model and edit the PUBLIC entity vectors in place — phasing
-  // rebuilds `bars` per phase, firechain appends the hot sections/materials,
-  // the ST1 EXECs replace `cases` / `tendons` — and a plain copy inherits the
-  // parent's `indexed_` flag together with the parent's maps. Without this
-  // size check those lookups answer from the STALE layout ("unknown load case
-  // id" on an id that is right there in the vector). Seven integer compares per
-  // lookup; the O(n) rebuild still happens only when something actually moved.
   if (indexed_ && node_ix_.size() == nodes.size() && mat_ix_.size() == materials.size() &&
       sec_ix_.size() == sections.size() && bar_ix_.size() == bars.size() &&
       case_ix_.size() == cases.size() && combo_ix_.size() == combos.size() &&
@@ -436,7 +416,7 @@ const auto& lookup(const Map& map, const Vec& vec, Id id, const char* what) {
   if (it == map.end()) fail(std::string("model: unknown ") + what + " id " + std::to_string(id));
   return vec[static_cast<std::size_t>(it->second)];
 }
-}  // namespace
+}
 
 const Node& Model::node(Id id) const { index(); return lookup(node_ix_, nodes, id, "node"); }
 const Material& Model::material(Id id) const { index(); return lookup(mat_ix_, materials, id, "material"); }
@@ -472,8 +452,6 @@ double Model::bar_chord_length(const Bar& b) const {
   return (node(b.nj).x - node(b.ni).x).norm();
 }
 
-// ---------------- validation ----------------
-
 void Model::validate() const {
   index();
   require(!nodes.empty(), "model: no nodes");
@@ -487,8 +465,6 @@ void Model::validate() const {
     require(finite(m.alpha) && finite(m.fy), "material '" + m.name + "': non-finite parameter");
     require(finite(m.G_given) && m.G_given >= 0, "material '" + m.name + "': G must be >= 0 (0 = isotropic)");
   }
-  // An independent shear modulus is a bar property: the shell and continuum
-  // laws are isotropic in (E, nu) and would silently ignore it.
   auto isotropic_only = [&](Id material, const std::string& what) {
     const Material& m = this->material(material);
     require(m.G_given == 0, what + " uses material '" + m.name +
@@ -627,9 +603,8 @@ void Model::validate() const {
     }
   }
 
-  // ST1 CARA VAR: exact tapered member kernels (see `TaperedBar` in model.h).
   for (const auto& [bid, tb] : tapered) {
-    const Bar& b = bar(bid);  // typed error on a dangling reference
+    const Bar& b = bar(bid);
     const std::string at = "tapered bar " + std::to_string(bid);
     require(b.kind == BarKind::Frame, at + ": a variable section needs a frame bar");
     for (bool r : b.releases)
@@ -643,7 +618,6 @@ void Model::validate() const {
     const std::string at = "support at node " + std::to_string(s.node);
     require(s.any(), at + ": no DOF fixed and no spring");
     for (double k : s.spring) require(finite(k) && k >= 0, at + ": bad spring");
-    // ST1 APPUI EL full 6x6 + ROT alpha (see springmass.h).
     bool has_oneside = false;
     for (int c : s.oneside) has_oneside |= (c != 0);
     if (s.spring6) {
@@ -660,7 +634,6 @@ void Model::validate() const {
       require(finite(cp) && cp >= 0, at + ": support force cap must be finite and >= 0");
       require(cp == 0 || s.fixed[static_cast<std::size_t>(c)], at + ": a force cap needs a blocked component");
     }
-    // ST1 DECOL: one global axis, all-or-nothing.
     require(s.decol_axis >= -1 && s.decol_axis <= 2, at + ": DECOL axis out of range (-1..2)");
     if (s.decol_axis >= 0) {
       require(s.decol_sign == 1 || s.decol_sign == -1, at + ": DECOL sign must be +1 (POS) or -1 (NEG)");
@@ -682,7 +655,6 @@ void Model::validate() const {
     require(finite(bm.ecc_or) && finite(bm.ecc_ex), at + ": non-finite mass eccentricity");
   }
 
-  // ---- flat shells: slab records ----
   for (const Slab& s : slabs) {
     const std::string at = "slab " + std::to_string(s.id);
     (void)material(s.material);
@@ -694,8 +666,6 @@ void Model::validate() const {
       require(h.size() >= 3, at + ": a hole ring needs at least 3 points");
       for (const Vec3& p : h) require(finite(p), at + ": non-finite hole point");
     }
-    // Planarity: Newell normal of the outline, then the largest out-of-plane
-    // deviation of any outline/hole point, relative to the bounding-box size.
     Vec3 nrm = Vec3::Zero();
     Vec3 lo = s.outline.front(), hi = s.outline.front();
     for (std::size_t i = 0; i < s.outline.size(); ++i) {
@@ -727,7 +697,6 @@ void Model::validate() const {
     }
   }
 
-  // ---- flat shells: lowered facets ----
   for (const ShellTri& sh : shells) {
     const std::string at = "shell " + std::to_string(sh.id);
     for (Id nid : sh.n) (void)node(nid);
@@ -735,12 +704,9 @@ void Model::validate() const {
             at + ": repeated corner node");
     (void)material(sh.material);
     require(finite(sh.t) && sh.t > 0, at + ": thickness must be finite and positive");
-    // The slab reference is enforced only in a slab-carrying model (a
-    // standalone hand-built mesh uses `slab` as a free grouping id).
     if (!slabs.empty()) (void)slab(sh.slab);
   }
 
-  // shell-tendon ids, for the ShellPrestress loads (built on first use)
   std::unordered_set<Id> shell_tendon_ids;
   bool shell_tendon_ids_built = false;
   for (const LoadCase& lc : cases) {
@@ -818,8 +784,6 @@ void Model::validate() const {
                                  std::to_string(l.slab);
           require(has_surface(l.slab), at + " which matches no slab record and no shell group");
           require(finite(l.F), at + ": non-finite pressure");
-          // A LocalNormal pressure carries its scalar in `w.z`; a non-zero
-          // in-plane component would be silently dropped — reject it instead.
           if (l.sframe == SurfaceFrame::LocalNormal)
             require(l.F.x() == 0 && l.F.y() == 0,
                     at + ": a LocalNormal pressure carries its scalar in w.z; the in-plane "
@@ -837,7 +801,7 @@ void Model::validate() const {
           break;
         }
         case Load::Kind::ShellImposed: {
-          const bool found = shell_ix_.count(l.node) > 0;  // indexed above (index())
+          const bool found = shell_ix_.count(l.node) > 0;
           require(found, "case '" + lc.name + "': no shell " + std::to_string(l.node));
           require(l.poly.size() == 6, "case '" + lc.name + "': an imposed shell field holds 18 values");
           for (const Vec3& v : l.poly) require(finite(v), "case '" + lc.name + "': non-finite imposed shell field");
@@ -868,9 +832,6 @@ void Model::validate() const {
                                  std::to_string(l.slab);
           require(has_surface(l.slab), at + " which matches no slab record and no shell group");
           require(finite(l.dt) && finite(l.grad), at + ": non-finite temperature / gradient");
-          // Resolve alpha through the Slab record when there is one, else through
-          // the shells carrying the id. alpha == 0 is a typed error, never a
-          // silent zero (the same strictness as the bar thermal load).
           bool checked = false;
           for (const Slab& s : slabs)
             if (s.id == l.slab) {
@@ -915,4 +876,4 @@ void Model::validate() const {
   }
 }
 
-}  // namespace keta
+}

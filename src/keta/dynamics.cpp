@@ -4,8 +4,6 @@
 
 namespace keta {
 
-// ---------------- damping ----------------
-
 double DampingSpec::zeta_for(double omega, std::size_t mode_index) const {
   switch (kind) {
     case Kind::Modal: return zeta;
@@ -19,12 +17,11 @@ double DampingSpec::zeta_for(double omega, std::size_t mode_index) const {
 
 void oscillator_step(double w, double zeta, double dt, double p0, double p1, double& u, double& v) {
   require(dt > 0 && zeta >= 0 && zeta < 1, "oscillator: dt > 0, 0 <= zeta < 1");
-  if (w <= 0) {  // a free mass: u'' = p, p linear
+  if (w <= 0) {
     u += v * dt + dt * dt * (2 * p0 + p1) / 6;
     v += dt * (p0 + p1) / 2;
     return;
   }
-  // particular solution of p0 + s t, then the homogeneous part (exact)
   const double s = (p1 - p0) / dt, w2 = w * w, wd = w * std::sqrt(1 - zeta * zeta);
   const double C1 = u - (p0 / w2 - 2 * zeta * s / (w2 * w));
   const double C2 = (v - s / w2 + zeta * w * C1) / wd;
@@ -52,40 +49,92 @@ IntegrationScheme IntegrationScheme::hht(double alpha) {
   return s;
 }
 
-// ---------------- direct integration ----------------
+VecX initial_acceleration(const SpMat& M, const SpMat& K, const VecX& R, bool massless_a0_zero) {
+  const int n = static_cast<int>(M.rows());
+  std::vector<char> massive(static_cast<std::size_t>(n), 0);
+  for (int k = 0; k < M.outerSize(); ++k)
+    for (SpMat::InnerIterator it(M, k); it; ++it)
+      if (it.value() != 0) massive[static_cast<std::size_t>(it.row())] = 1;
+  std::vector<int> im, is, pos(static_cast<std::size_t>(n), -1);
+  for (int i = 0; i < n; ++i) {
+    pos[static_cast<std::size_t>(i)] = massive[static_cast<std::size_t>(i)] ? static_cast<int>(im.size())
+                                                                              : static_cast<int>(is.size());
+    (massive[static_cast<std::size_t>(i)] ? im : is).push_back(i);
+  }
+  VecX a = VecX::Zero(n);
+  if (im.empty()) return a;
+  auto sub = [&](const SpMat& A, const std::vector<int>& rows, bool rows_m, const std::vector<int>& cols,
+                 bool cols_m) {
+    std::vector<Eigen::Triplet<double>> t;
+    for (int k = 0; k < A.outerSize(); ++k)
+      for (SpMat::InnerIterator it(A, k); it; ++it) {
+        const int r = static_cast<int>(it.row()), c = static_cast<int>(it.col());
+        if (static_cast<bool>(massive[static_cast<std::size_t>(r)]) != rows_m ||
+            static_cast<bool>(massive[static_cast<std::size_t>(c)]) != cols_m)
+          continue;
+        t.emplace_back(pos[static_cast<std::size_t>(r)], pos[static_cast<std::size_t>(c)], it.value());
+      }
+    SpMat S(static_cast<Eigen::Index>(rows.size()), static_cast<Eigen::Index>(cols.size()));
+    S.setFromTriplets(t.begin(), t.end());
+    return S;
+  };
+  VecX Rm(static_cast<Eigen::Index>(im.size()));
+  for (std::size_t k = 0; k < im.size(); ++k) Rm(static_cast<Eigen::Index>(k)) = R(im[k]);
+  FactorCache mf;
+  mf.factorize(sub(M, im, true, im, true));
+  const VecX am = mf.solve(Rm);
+  for (std::size_t k = 0; k < im.size(); ++k) a(im[k]) = am(static_cast<Eigen::Index>(k));
+  if (is.empty() || massless_a0_zero) return a;
+  try {
+    FactorCache sf;
+    sf.factorize(sub(K, is, false, is, false));
+    const VecX as = sf.solve(VecX(-(sub(K, is, false, im, true) * am)));
+    for (std::size_t k = 0; k < is.size(); ++k) a(is[k]) = as(static_cast<Eigen::Index>(k));
+  } catch (const Error&) {
+  }
+  return a;
+}
 
 namespace {
 TimeHistoryResults integrate_newmark(const Model& model, int n_steps, double dt,
                                      const std::function<VecX(int)>& force, const VecX* u0, const VecX* v0,
-                                     const DampingSpec& damping, const IntegrationScheme& scheme, bool lumped_mass);
-}  // namespace
+                                     const DampingSpec& damping, const IntegrationScheme& scheme, bool lumped_mass,
+                                     const SolveHooks* hooks);
+void step_hooks(const SolveHooks* hooks, int s, int n_steps) {
+  if (!hooks) return;
+  hooks->check();
+  if (s == n_steps || (100LL * s) / n_steps != (100LL * (s - 1)) / n_steps)
+    hooks->report(double(s) / n_steps, "step " + std::to_string(s) + "/" + std::to_string(n_steps));
+}
+}
 
 TimeHistoryResults time_integrate(const Model& model, int n_steps, double dt,
                                   const std::function<VecX(int)>& force,
                                   const DampingSpec& damping, const IntegrationScheme& scheme,
-                                  bool lumped_mass) {
-  return integrate_newmark(model, n_steps, dt, force, nullptr, nullptr, damping, scheme, lumped_mass);
+                                  bool lumped_mass, const SolveHooks* hooks) {
+  return integrate_newmark(model, n_steps, dt, force, nullptr, nullptr, damping, scheme, lumped_mass, hooks);
 }
 
 TimeHistoryResults time_integrate_from(const Model& model, int n_steps, double dt,
                                        const std::function<VecX(int)>& force, const VecX& u0, const VecX& v0,
                                        const DampingSpec& damping, const IntegrationScheme& scheme,
-                                       bool lumped_mass) {
-  return integrate_newmark(model, n_steps, dt, force, &u0, &v0, damping, scheme, lumped_mass);
+                                       bool lumped_mass, const SolveHooks* hooks) {
+  return integrate_newmark(model, n_steps, dt, force, &u0, &v0, damping, scheme, lumped_mass, hooks);
 }
 
 namespace {
 TimeHistoryResults integrate_newmark(const Model& model, int n_steps, double dt,
                                      const std::function<VecX(int)>& force, const VecX* u0, const VecX* v0,
-                                     const DampingSpec& damping, const IntegrationScheme& scheme, bool lumped_mass) {
+                                     const DampingSpec& damping, const IntegrationScheme& scheme, bool lumped_mass,
+                                     const SolveHooks* hooks) {
+  hooks_check(hooks);
+  hooks_report(hooks, 0.0, "assembly");
   require(dt > 0 && n_steps > 0, "time_integrate: bad dt or step count");
   model.validate();
   Assembled asm_ = assemble_elements(model, true);
   require(asm_.dofs.n_free > 0, "time_integrate: no free DOFs");
   SpMat K = assemble_stiffness(model, asm_);
   SpMat M = assemble_mass(model, asm_, lumped_mass);
-  // rigid links: the integration runs on the reduced coordinates u = T u_r
-  // (exact elimination), the forces reduced by T^t, the states expanded
   const bool red = asm_.red.active;
   const int n_ext = asm_.dofs.n_free;
   if (red) {
@@ -108,7 +157,7 @@ TimeHistoryResults integrate_newmark(const Model& model, int n_steps, double dt,
   SpMat C = (ca * M + cb * K).eval();
 
   double g = scheme.gamma, b = scheme.beta, ah = scheme.hht_alpha;
-  double op = 1 + ah;  // (1 + alpha)
+  double op = 1 + ah;
 
   SpMat Aeff = (M + (op * g * dt) * C + (op * b * dt * dt) * K).eval();
   FactorCache fac;
@@ -125,15 +174,9 @@ TimeHistoryResults integrate_newmark(const Model& model, int n_steps, double dt,
     if (v0) v = *v0;
   }
   VecX F0 = force_r(0);
-  // initial acceleration M a0 = F0 - C v0 - K u0; M is singular when some
-  // DOFs carry no mass (rotations of a diagonal translational mass, ST1's
-  // default): those take the effective matrix's (quasi-static) answer —
-  // exact a0 = 0 from rest under a zero initial force
   VecX a;
   try {
-    FactorCache mfac;
-    mfac.factorize(M);
-    a = mfac.solve(VecX(F0 - C * v - K * u));
+    a = initial_acceleration(M, K, VecX(F0 - C * v - K * u), scheme.massless_a0_zero);
   } catch (const Error&) {
     a = fac.solve(VecX(F0 - C * v - K * u));
   }
@@ -148,10 +191,10 @@ TimeHistoryResults integrate_newmark(const Model& model, int n_steps, double dt,
 
   VecX Fn = F0;
   for (int s = 1; s <= n_steps; ++s) {
+    step_hooks(hooks, s, n_steps);
     VecX Fn1 = force_r(s);
     VecX ut = u + dt * v + dt * dt * (0.5 - b) * a;
     VecX vt = v + dt * (1 - g) * a;
-    // HHT: M a1 + (1+ah)(C v1 + K u1) - ah (C v0 + K u0) = (1+ah)F1 - ah F0
     VecX rhs = op * Fn1 - ah * Fn - op * (C * vt + K * ut) + ah * (C * v + K * u);
     VecX a1 = fac.solve(rhs);
     u = ut + b * dt * dt * a1;
@@ -160,15 +203,17 @@ TimeHistoryResults integrate_newmark(const Model& model, int n_steps, double dt,
     Fn = Fn1;
     push(u, v, a);
   }
+  hooks_report(hooks, 1.0, "done");
   return out;
 }
-}  // namespace
+}
 
 TimeHistoryResults time_history_modal(const Model& model, const ModalResults& modal, int n_steps,
                                       double dt, const std::function<VecX(int)>& force,
                                       const DampingSpec& damping,
-                                      const IntegrationScheme& scheme) {
+                                      const IntegrationScheme& scheme, const SolveHooks* hooks) {
   (void)model;
+  hooks_check(hooks);
   require(dt > 0 && n_steps > 0, "time_history_modal: bad dt or step count");
   std::size_t nm = modal.omegas.size();
   require(nm > 0, "time_history_modal: no modes");
@@ -182,7 +227,7 @@ TimeHistoryResults time_history_modal(const Model& model, const ModalResults& mo
   std::vector<double> pn(nm);
   for (std::size_t i = 0; i < nm; ++i) {
     pn[i] = modal.modes_free[i].dot(F);
-    qdd[i] = pn[i];  // from rest: q'' = p(t0), unit modal mass
+    qdd[i] = pn[i];
   }
 
   TimeHistoryResults out;
@@ -202,6 +247,7 @@ TimeHistoryResults time_history_modal(const Model& model, const ModalResults& mo
   recombine();
 
   for (int s = 1; s <= n_steps; ++s) {
+    step_hooks(hooks, s, n_steps);
     VecX F1 = force(s);
     for (std::size_t i = 0; i < nm; ++i) {
       double om = modal.omegas[i];
@@ -220,6 +266,7 @@ TimeHistoryResults time_history_modal(const Model& model, const ModalResults& mo
     }
     recombine();
   }
+  hooks_report(hooks, 1.0, "done");
   return out;
 }
 
@@ -246,7 +293,6 @@ std::function<VecX(int)> seismic_force(const Model& model, int dir,
     }
   }
   VecX Mr = M * r;
-  // the consistent mass coupling to the moving supports (eigsolve.h)
   if (support_coupling) {
     const VecX cpl = ground_coupling(model, asm_, lumped_mass, dir);
     if (cpl.squaredNorm() > 0) Mr += cpl;
@@ -271,15 +317,13 @@ std::function<VecX(int)> harmonic_force(const Model& model, Id node, int comp, d
   };
 }
 
-// ---------------- harmonic ----------------
-
 HarmonicResults solve_harmonic(const Model& model, Id case_id, const std::vector<double>& freqs_hz,
                                const DampingSpec& damping, int n_modes, int stations,
                                const SolveHooks* hooks) {
   hooks_check(hooks);
   hooks_report(hooks, 0.0, "modal analysis");
   model.validate();
-  Assembled asm_ = assemble_elements(model, true);  // links: the modes are solve_modal's (reduced pencil)
+  Assembled asm_ = assemble_elements(model, true);
   ModalOptions mo;
   mo.n_modes = n_modes > 0 ? n_modes : (asm_.red.active ? asm_.red.n_red : asm_.dofs.n_free);
   ModalResults modal = solve_modal(model, mo);
@@ -291,9 +335,6 @@ HarmonicResults solve_harmonic(const Model& model, Id case_id, const std::vector
   CaseLoads cl = lower_case(model, asm_, model.load_case(case_id));
   require(cl.prescribed.empty(), "harmonic: settlements are not supported in the FRF driver");
   const VecX& P = cl.rhs;
-  // Load-free lowering for the imaginary (quadrature) part: the recovery
-  // operator is affine and the applied span loads are IN PHASE with the drive,
-  // so they belong to the real part only.
   CaseLoads cl0;
   StaticOptions sopt;
   if (stations > 0) {
@@ -339,9 +380,6 @@ HarmonicResults solve_harmonic(const Model& model, Id case_id, const std::vector
     out.disp_amp.push_back(std::move(da));
 
     if (stations > 0) {
-      // Complex station diagrams: the STATIC recovery applied to each part
-      // (span loads on the real part only; see the header for the distributed
-      // inertia caveat).
       CaseResult cre = recover_case(model, asm_, cl, ur, sopt, case_id, "re");
       CaseResult cim = recover_case(model, asm_, cl0, ui, sopt, case_id, "im");
       std::vector<BarResult> amp = cre.bars;
@@ -367,8 +405,6 @@ HarmonicResults solve_harmonic(const Model& model, Id case_id, const std::vector
   hooks_report(hooks, 1.0, "done");
   return out;
 }
-
-// ---------------- PSD ----------------
 
 PsdResults solve_psd(const Model& model, Id case_id, const std::vector<double>& freqs_hz,
                      const std::vector<double>& s_alpha, const DampingSpec& damping, int n_modes,
@@ -397,9 +433,7 @@ PsdResults solve_psd(const Model& model, Id case_id, const std::vector<double>& 
     }
 
   if (stations > 0 && !h.bars_amp.empty()) {
-    // Station-force RMS by the same linearity: S_q(f) = |H_q(f)|^2 S_alpha,
-    // trapezoid over the SAME frequency grid as the nodal RMS.
-    out.rms_bars = h.bars_amp.front();  // shape template (abscissas, ids)
+    out.rms_bars = h.bars_amp.front();
     std::size_t nb = out.rms_bars.size();
     for (std::size_t e = 0; e < nb; ++e)
       for (std::size_t s = 0; s < out.rms_bars[e].stations.size(); ++s) {
@@ -429,14 +463,10 @@ PsdResults solve_psd(const Model& model, Id case_id, const std::vector<double>& 
   return out;
 }
 
-// ---------------- response spectrum ----------------
-
 double ResponseSpectrum::sa(double T, double zeta) const {
   switch (kind) {
     case Kind::Table: {
       require(!table.empty(), "spectrum: empty table");
-      // damping correction of a table given at table_zeta: the EN 1998-1
-      // eta(zeta) / eta(table_zeta), eta = max(0.55, sqrt(10 / (5 + 100 zeta)))
       double f = 1;
       if (table_zeta > 0) {
         auto eta = [](double z) { return std::max(0.55, std::sqrt(10.0 / (5.0 + 100 * z))); };
@@ -453,6 +483,17 @@ double ResponseSpectrum::sa(double T, double zeta) const {
       return f * table.back().second;
     }
     case Kind::Ec8Elastic: {
+      if (legacy_eta_branch > 0) {
+        const double eb = legacy_eta_branch;
+        const double e = 5.0 + 100 * zeta <= 1e-5 ? 1.0 : std::max(0.55, std::sqrt(10.0 / (5.0 + 100 * zeta)));
+        if (T <= TB) {
+          const double t = T / TB;
+          return ag * S * (1 + t * (eb * plateau - 1)) * (1 + (2 * e - 1) * t) / (1 + (2 * eb - 1) * t);
+        }
+        if (T <= TC) return ag * S * eb * plateau * e;
+        if (T <= TD) return ag * S * eb * plateau * TC / T * e;
+        return ag * S * eb * plateau * TC * TD / (T * T) * e;
+      }
       double eta = eta_fixed > 0 ? eta_fixed : std::max(0.55, std::sqrt(10.0 / (5.0 + 100 * zeta)));
       if (T <= TB) return ag * S * (1 + T / TB * (eta * plateau - 1));
       if (T <= TC) return ag * S * eta * plateau;
@@ -495,11 +536,11 @@ ResponseSpectrum ResponseSpectrum::ec8_design(double ag, double S, double TB, do
 }
 
 double cqc_rho(double om_i, double om_j, double zi, double zj) {
-  // Rosenblueth-Elishakoff two-damping form (reduces to Der Kiureghian at zi == zj).
   double r = om_j / om_i;
   double num = 8 * std::sqrt(zi * zj) * (zi + r * zj) * std::pow(r, 1.5);
   double den = std::pow(1 - r * r, 2) + 4 * zi * zj * r * (1 + r * r) +
                4 * (zi * zi + zj * zj) * r * r;
+  if (den == 0) return 1.0;
   return num / den;
 }
 
@@ -522,15 +563,11 @@ SpectrumResults solve_spectrum(const Model& model, const ResponseSpectrum& spect
   std::size_t nm = modal.omegas.size();
   require(nm > 0, "spectrum: no modes");
 
-  // node-to-node links: the modes come from solve_modal (reduced pencil);
-  // the per-mode recovery below only reads displacement fields
   Assembled asm_ = assemble_elements(model, true);
   SpectrumResults out;
   out.frequencies_hz = modal.frequencies_hz;
   std::size_t nn = modal.modes.front().size();
 
-  // Per-mode station recovery setup (load-free static recovery of the signed
-  // modal peak field Gamma_i Sd_i phi_i).
   CaseLoads cl0;
   StaticOptions sopt;
   if (opt.stations > 0) {
@@ -539,8 +576,6 @@ SpectrumResults solve_spectrum(const Model& model, const ResponseSpectrum& spect
     sopt.stations_abs = opt.stations_abs;
   }
 
-  // excitation along a vector of translations: Gamma_v = v . Gamma (the
-  // participation is linear in the influence vector)
   const bool use_vec = opt.dir_vector.squaredNorm() > 0;
   Vec3 v = Vec3::Zero();
   if (use_vec) {
@@ -549,14 +584,6 @@ SpectrumResults solve_spectrum(const Model& model, const ResponseSpectrum& spect
   } else {
     require(opt.dir >= 0 && opt.dir < 6, "spectrum: direction 0..5");
   }
-  // DEGENERATE modes (equal frequencies to 1e-9: the paired modes of a
-  // symmetric structure) have an arbitrary basis — set by round-off — and
-  // an SRSS of per-mode quantities is not invariant under its rotation:
-  // the cluster is rotated (orthogonally: the M-orthonormality and the
-  // eigenspace are kept) so that its first mode carries ALL the
-  // participation in the excitation direction and the others none — the
-  // result is then independent of round-off, and equal to CQC's for the
-  // cluster (rho = 1 at equal frequencies)
   {
     auto gamma_of = [&](std::size_t i) {
       if (!use_vec) return modal.participation[i][static_cast<std::size_t>(opt.dir)];
@@ -573,11 +600,10 @@ SpectrumResults solve_spectrum(const Model& model, const ResponseSpectrum& spect
         for (std::size_t k = 0; k < c; ++k) g(static_cast<Eigen::Index>(k)) = gamma_of(a + k);
         const double gn = g.norm();
         if (gn > 0) {
-          // an orthonormal Q with first column g / |g| (Householder)
           VecX w = g / gn;
           w(0) += w(0) >= 0 ? 1.0 : -1.0;
           MatX Q = MatX::Identity(static_cast<Eigen::Index>(c), static_cast<Eigen::Index>(c)) - 2 * w * w.transpose() / w.squaredNorm();
-          if (Q.col(0).dot(g) < 0) Q.col(0) *= -1;  // first column = +g / |g|
+          if (Q.col(0).dot(g) < 0) Q.col(0) *= -1;
           std::vector<VecX> phi(c);
           std::vector<std::array<double, 6>> part(c);
           for (std::size_t k = 0; k < c; ++k) {
@@ -601,7 +627,16 @@ SpectrumResults solve_spectrum(const Model& model, const ResponseSpectrum& spect
       a = b;
     }
   }
-  std::vector<double> vals(nm);  // Gamma * Sd per mode
+  std::vector<double> vals(nm);
+  SpMat Kst, Mst;
+  FactorCache kfac;
+  if (opt.legacy_inertia) {
+    require(!use_vec && opt.dir >= 0 && opt.dir < 3 && !asm_.red.active,
+            "spectrum: legacy_inertia needs a translation direction and no link");
+    Kst = assemble_stiffness(model, asm_);
+    Mst = assemble_mass(model, asm_, opt.lumped_mass);
+    kfac.factorize(Kst);
+  }
   for (std::size_t i = 0; i < nm; ++i) {
     double om = modal.omegas[i];
     double z = damping.zeta_for(om, i);
@@ -613,22 +648,32 @@ SpectrumResults solve_spectrum(const Model& model, const ResponseSpectrum& spect
       gamma = modal.participation[i][static_cast<std::size_t>(opt.dir)];
     out.participation.push_back(gamma);
     double sd = 0, sa = 0;
-    if (om > 1e-9) {  // rigid-mode gating on displacement AND base shear
+    if (om > 1e-9) {
       double T = 2 * kPi / om;
       sa = spectrum.sa(T, z);
       sd = sa / (om * om);
     }
     vals[i] = gamma * sd;
     out.modal_base_shear.push_back(gamma * gamma * sa);
+    VecX ufree = vals[i] * modal.modes_free[i];
+    if (opt.legacy_inertia) {
+      const VecX mphi = Mst * modal.modes_free[i];
+      VecX F = VecX::Zero(mphi.size());
+      for (int ni = 0; ni < asm_.dofs.n_nodes; ++ni) {
+        const int fi = asm_.dofs.free_ix[static_cast<std::size_t>(asm_.dofs.full(ni, opt.dir))];
+        if (fi >= 0) F(fi) = mphi(fi) * gamma * sa;
+      }
+      ufree = kfac.solve(F);
+    }
     std::vector<Vec6> field(nn, Vec6::Zero());
     for (int ni = 0; ni < asm_.dofs.n_nodes; ++ni)
       for (int c = 0; c < 6; ++c) {
         int fi = asm_.dofs.free_ix[static_cast<std::size_t>(asm_.dofs.full(ni, c))];
-        if (fi >= 0) field[static_cast<std::size_t>(ni)](c) = vals[i] * modal.modes_free[i](fi);
+        if (fi >= 0) field[static_cast<std::size_t>(ni)](c) = ufree(fi);
       }
     out.modal_disp.push_back(std::move(field));
     if (opt.stations > 0) {
-      CaseResult cm = recover_case(model, asm_, cl0, VecX(vals[i] * modal.modes_free[i]), sopt,
+      CaseResult cm = recover_case(model, asm_, cl0, ufree, sopt,
                                    static_cast<Id>(i + 1), "mode");
       out.modal_bars.push_back(std::move(cm.bars));
       out.modal_reactions.push_back(std::move(cm.reactions));
@@ -683,7 +728,7 @@ SpectrumResults solve_spectrum(const Model& model, const ResponseSpectrum& spect
   out.base_shear = combine([&](std::size_t i) { return out.modal_base_shear[i]; });
 
   if (opt.stations > 0 && !out.modal_reactions.empty()) {
-    out.combined_reactions = out.modal_reactions.front();  // node template
+    out.combined_reactions = out.modal_reactions.front();
     for (std::size_t r = 0; r < out.combined_reactions.size(); ++r)
       for (int c = 0; c < 6; ++c)
         out.combined_reactions[r].R(c) = combine([&](std::size_t i) {
@@ -691,9 +736,7 @@ SpectrumResults solve_spectrum(const Model& model, const ResponseSpectrum& spect
         });
   }
   if (opt.stations > 0 && !out.modal_bars.empty()) {
-    // Station-level combination: same rule, per station and per component,
-    // componentwise >= 0 (the nodal convention; signs live in modal_bars).
-    out.combined_bars = out.modal_bars.front();  // shape template
+    out.combined_bars = out.modal_bars.front();
     for (std::size_t e = 0; e < out.combined_bars.size(); ++e)
       for (std::size_t s = 0; s < out.combined_bars[e].stations.size(); ++s) {
         auto comb = [&](auto get) {
@@ -726,8 +769,6 @@ SpectrumResults solve_spectrum(const Model& model, const ResponseSpectrum& spect
   }
 
   if (opt.missing_mass) {
-    // along a vector: the rigid translations' mass is m I, so the total is
-    // sum v_c^2 m_c and the effective mass of a mode Gamma_v^2
     double m_tot = 0, m_eff = 0;
     if (use_vec) {
       for (int c = 0; c < 3; ++c) m_tot += v(c) * v(c) * modal.total_mass[static_cast<std::size_t>(c)];
@@ -798,7 +839,6 @@ FloorSpectrum floor_response_spectrum(const Model& model, const ModalResults& mo
   const std::size_t nm = modal.omegas.size(), ns = ground_accel.size();
   FloorSpectrum out;
   out.accel.assign(ns, 0.0);
-  // relative modal responses: q'' + 2 z w q' + w^2 q = -Gamma a_g (exact steps)
   for (std::size_t i = 0; i < nm; ++i) {
     const double w = modal.omegas[i], z = damping.zeta_for(w, i), g = modal.participation[i][static_cast<std::size_t>(dir)];
     const double phi = f >= 0 ? modal.modes_free[i](f) : 0.0;
@@ -810,7 +850,6 @@ FloorSpectrum floor_response_spectrum(const Model& model, const ModalResults& mo
       out.accel[k] += phi * qdd;
     }
   }
-  // absolute: the ground's own acceleration along the observed translation
   if (comp == dir)
     for (std::size_t k = 0; k < ns; ++k) out.accel[k] += ground_accel[k];
   out.periods = periods;
@@ -875,4 +914,4 @@ DampingSpec strain_energy_damping(const Model& model, const ModalResults& modal,
   return out;
 }
 
-}  // namespace keta
+}

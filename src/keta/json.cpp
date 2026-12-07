@@ -76,8 +76,6 @@ void Value::push_back(Value v) {
   arr_.push_back(std::move(v));
 }
 
-// ---------------- serializer ----------------
-
 namespace {
 
 void dump_string(const std::string& s, std::string& out) {
@@ -166,8 +164,6 @@ void dump_value(const Value& v, std::string& out, int indent, int depth) {
   }
 }
 
-// ---------------- parser ----------------
-
 struct Parser {
   const char* p;
   const char* end;
@@ -242,7 +238,6 @@ struct Parser {
               else if (h >= 'A' && h <= 'F') code |= static_cast<unsigned>(h - 'A' + 10);
               else err("bad hex digit in \\u escape");
             }
-            // UTF-8 encode (surrogate pairs folded to replacement — model files are ASCII/UTF-8 BMP).
             if (code < 0x80) {
               s += static_cast<char>(code);
             } else if (code < 0x800) {
@@ -331,7 +326,7 @@ struct Parser {
   }
 };
 
-}  // namespace
+}
 
 std::string Value::dump(int indent) const {
   std::string out;
@@ -347,4 +342,4 @@ Value Value::parse(const std::string& text) {
   return v;
 }
 
-}  // namespace keta::json
+}

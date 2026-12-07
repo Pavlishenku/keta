@@ -27,8 +27,6 @@ std::array<double, 8> ScanlanDerivatives::at(double K) const {
 }
 
 namespace {
-// Theodorsen's flat-plate matrices of flutter_speed (h down, alpha nose-up,
-// row 0 = +L_up, row 1 = -M on the left-hand side), per unit span
 void theodorsen_mats(double rho, double b, double a, double U, double om, Eigen::Matrix2d& Ma, Eigen::Matrix2cd& Ca,
                      Eigen::Matrix2cd& Ka) {
   const double k = std::max(1e-4, om * b / U);
@@ -45,10 +43,9 @@ void theodorsen_mats(double rho, double b, double a, double U, double om, Eigen:
   Ka(1, 0) = 0;
   Ka(1, 1) = -two * U * b * (a + 0.5);
 }
-// Scanlan impedance Z = Ka + i omega Ca at K = B omega / U
 Eigen::Matrix2cd scanlan_z(const ScanlanDerivatives& d, double rho, double B, double U, double om) {
   const double K = B * om / U, q = 0.5 * rho * U * U;
-  const std::array<double, 8> h = d.at(K);  // H1..H4, A1..A4
+  const std::array<double, 8> h = d.at(K);
   Eigen::Matrix2cd Z;
   Z(0, 0) = -q * K * K * C(h[3], h[0]);
   Z(0, 1) = -q * K * K * B * C(h[2], h[1]);
@@ -56,7 +53,7 @@ Eigen::Matrix2cd scanlan_z(const ScanlanDerivatives& d, double rho, double B, do
   Z(1, 1) = -q * K * K * B * B * C(h[6], h[5]);
   return Z;
 }
-}  // namespace
+}
 
 ScanlanDerivatives scanlan_from_theodorsen(double a, const std::vector<double>& Ks) {
   ScanlanDerivatives d;
@@ -77,7 +74,6 @@ ScanlanDerivatives scanlan_from_theodorsen(double a, const std::vector<double>& 
 }
 
 namespace {
-// the modal matrices M, C, K of the p-k problem at (U, omega)
 void modal_mats(const MultimodalFlutter& f, double U, double om, Eigen::MatrixXcd& M, Eigen::MatrixXcd& Cm,
                 Eigen::MatrixXcd& Km) {
   const Eigen::Index m = static_cast<Eigen::Index>(f.omega.size());
@@ -107,7 +103,7 @@ void modal_mats(const MultimodalFlutter& f, double U, double om, Eigen::MatrixXc
     }
   }
 }
-}  // namespace
+}
 
 std::vector<std::pair<double, double>> multimodal_branches(const MultimodalFlutter& f, double U) {
   const Eigen::Index m = static_cast<Eigen::Index>(f.omega.size());
@@ -150,7 +146,9 @@ std::vector<std::pair<double, double>> multimodal_branches(const MultimodalFlutt
   return out;
 }
 
-FlutterResult multimodal_flutter(const MultimodalFlutter& f, double u_min, double u_max, int n_sweep) {
+FlutterResult multimodal_flutter(const MultimodalFlutter& f, double u_min, double u_max, int n_sweep,
+                                 const SolveHooks* hooks) {
+  hooks_check(hooks);
   require(u_min > 0 && u_max > u_min && n_sweep >= 1, "multimodal flutter: 0 < u_min < u_max");
   auto least = [&](double U) {
     double z = 1e300, om = 0;
@@ -165,11 +163,14 @@ FlutterResult multimodal_flutter(const MultimodalFlutter& f, double u_min, doubl
   double u_prev = u_min;
   double z_prev = least(u_min).first;
   for (int i = 1; i <= n_sweep; ++i) {
+    hooks_check(hooks);
+    hooks_report(hooks, double(i - 1) / n_sweep, "speed " + std::to_string(i) + "/" + std::to_string(n_sweep));
     const double U = u_min + (u_max - u_min) * i / n_sweep;
     auto [z, om] = least(U);
     if (z_prev >= 0 && z < 0) {
       double lo = u_prev, hi = U;
       for (int it = 0; it < 60; ++it) {
+        hooks_check(hooks);
         const double mid = 0.5 * (lo + hi);
         const auto [zm, omm] = least(mid);
         (zm >= 0 ? lo : hi) = mid;
@@ -178,11 +179,13 @@ FlutterResult multimodal_flutter(const MultimodalFlutter& f, double u_min, doubl
       out.U_flutter = 0.5 * (lo + hi);
       out.omega_flutter = om;
       out.found = true;
+      hooks_report(hooks, 1.0, "done");
       return out;
     }
     u_prev = U;
     z_prev = z;
   }
+  hooks_report(hooks, 1.0, "done");
   return out;
 }
 
@@ -210,12 +213,12 @@ std::vector<FlutterStrip> flutter_strips(const Model& model, const ModalResults&
         const VecX& ph = modal.modes_free[static_cast<std::size_t>(i)];
         v(c) = 0.5 * ((f1 >= 0 ? ph(f1) : 0.0) + (f2 >= 0 ? ph(f2) : 0.0));
       }
-      s.T(0, i) = -v.head<3>().dot(z);  // h downward
-      s.T(1, i) = v.tail<3>().dot(ax);  // alpha nose-up
+      s.T(0, i) = -v.head<3>().dot(z);
+      s.T(1, i) = v.tail<3>().dot(ax);
     }
     out.push_back(std::move(s));
   }
   return out;
 }
 
-}  // namespace keta
+}

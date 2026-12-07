@@ -1,4 +1,4 @@
-<keta.Modal: f_1 = 8.45 Hz, 4 mode(s)>
+<keta.results.Modal: f_1 = 8.449 Hz, 4 mode(s)>
 mode 1 : f =   8.4487 Hz  T = 0.1184 s  (Euler-Bernoulli :   8.4833 Hz)
 mode 2 : f =  33.3971 Hz  T = 0.0299 s  (Euler-Bernoulli :  33.9331 Hz)
 mode 3 : f =  73.7630 Hz  T = 0.0136 s  (Euler-Bernoulli :  76.3494 Hz)

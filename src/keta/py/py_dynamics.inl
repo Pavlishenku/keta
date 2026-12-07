@@ -1,16 +1,6 @@
-// keta Python bindings — linear time histories (direct Newmark / HHT or
-// modal superposition) under load-case time functions, a ground
-// acceleration, a harmonic force or a moving convoy; floor response spectra;
-// strain-energy modal damping; directional combinations. Included
-// by keta_py.cpp inside its anonymous namespace.
-//
-//   h = m.time_history(dt=0.01, steps=500, cases=[(1, [0, 1], [1, 1])],
-//                      damping=0.05, observe=[(n, 2)])
-//   h["u"][(n, 2)], h["t"]
-
 DampingSpec damping_of(const py::object& o) {
   DampingSpec d;
-  if (o.is_none()) {  // undamped
+  if (o.is_none()) {
     d.kind = DampingSpec::Kind::Rayleigh;
     return d;
   }
@@ -20,6 +10,7 @@ DampingSpec damping_of(const py::object& o) {
     return d;
   }
   const py::dict m = o.cast<py::dict>();
+  check_keys(m, {"per_mode", "rayleigh"}, "damping");
   if (m.contains("per_mode")) {
     d.kind = DampingSpec::Kind::PerMode;
     d.per_mode = m["per_mode"].cast<std::vector<double>>();
@@ -72,7 +63,7 @@ FootbridgeClass footbridge_class_of(const py::object& o) {
 }
 
 struct PyTangent {
-  ModelPtr source;  // the model the state came from (consumers check its fingerprint)
+  ModelPtr source;
   std::shared_ptr<const TangentState> t;
 };
 
@@ -93,7 +84,6 @@ void bind_dynamics(py::module_& mod) {
         ModelPtr model = self.solver_model();
         const Model& md = *model;
         Assembled a = engine([&] { return assemble_elements(md, true); });
-        // the load-case vectors, scaled by their time functions
         std::vector<std::pair<VecX, std::function<double(double)>>> parts;
         for (const auto& [cid, ts, vs] : cases) {
           const LoadCase* lc = nullptr;
@@ -229,7 +219,6 @@ void bind_dynamics(py::module_& mod) {
       "Combines per-direction peak fields (lists of 6-tuples, one list per direction): 'srss' or the EN 1998-1 "
       "30 % rule (max over the leading direction of E_lead + 0.3 sum of the others).");
 
-  // ---- accidental rupture during a time history ----
   M.def(
       "rupture_history",
       [](PyModel& self, double dt, int steps, int rupture_step, const std::vector<Id>& bars,
@@ -293,7 +282,6 @@ void bind_dynamics(py::module_& mod) {
       "dict(rayleigh=(alpha, beta)). Returns dict(t, rupture_step, u / v / a = {(node, comp): history}, "
       "static_intact / static_severed = {(node, comp): value}).");
 
-  // ---- saved tangent states ----
   py::class_<PyTangent>(mod, "Tangent",
                         "The structure linearized about an equilibrium state (saved tangent): modal and buckling "
                         "analyses about that state.")
@@ -395,7 +383,6 @@ void bind_dynamics(py::module_& mod) {
           "Saved tangent about the end of the phase: its active substructure (phased(keep_structures=True)) at "
           "the moduli of its date, K + Kg of the cumulated axial field.");
 
-  // ---- footbridges under pedestrians (Setra / AFGC 2006) ----
   M.def(
       "pedestrian_load",
       [](PyModel& self, const PyModal& modal, int mode, double q, int comp, std::optional<std::vector<Id>> bars,
@@ -406,7 +393,7 @@ void bind_dynamics(py::module_& mod) {
         pl.sign_cancelled = sign_cancelled;
         if (bars) pl.bars = *bars;
         const LoadCase lc = engine([&] { return pedestrian_mode_load_case(*modal.model, *modal.r, mode, pl); });
-        for (const Load& l : lc.loads) (void)self.bar(l.bar);  // the bars of the solved model exist here
+        for (const Load& l : lc.loads) (void)self.bar(l.bar);
         LoadCase& c = self.case_mut(cs);
         c.loads.insert(c.loads.end(), lc.loads.begin(), lc.loads.end());
         return lc.loads.size();
@@ -486,7 +473,7 @@ void bind_dynamics(py::module_& mod) {
       "Returns dict(density, pedestrians, equivalent, force, psi, amplitude, frequency).");
   mod.def(
       "fascicule61_footbridge_load",
-      [](double loaded_length) { return engine([&] { return st1_al_pieton(loaded_length) * 1000.0 * kGravity; }); },
+      [](double loaded_length) { return engine([&] { return legacy_al_pieton(loaded_length) * 1000.0 * kGravity; }); },
       py::arg("loaded_length"),
       "Uniform crowd load of a footbridge reserved to pedestrians and cycles [N/m2], Fascicule 61 titre II art. "
       "13.2: a(l) = 200 + 15000 / (l + 50) kg/m2 (kgf, 9.80665 N), l the loaded length [m].");

@@ -1,11 +1,3 @@
-// keta Python bindings — the isolated elastic catenary, tension control
-// (target -> unstrained length) and Ernst's equivalent linear stiffness.
-// Included by keta_py.cpp inside its anonymous namespace.
-//
-//   c = keta.catenary(dx=150, dz=80, l0=170, ea=2e9, w=800)   # dict(H, V1, V2, T1, T2)
-//   l0 = keta.catenary_l0(150, 80, ea=2e9, w=800, end_tension=2.5e6, end=1)
-//   k = keta.ernst_stiffness(ea=2e9, l0=200, dx=200, dz=0, w=800, h=2e6)["k"]
-
 void bind_cables(py::module_& mod) {
   mod.def(
       "catenary",
@@ -88,7 +80,6 @@ void bind_cables(py::module_& mod) {
           "c <- c - (z - target), the structure re-fabricated and re-solved each pass: cable statics with cables, "
           "linear statics otherwise; tol relative to the model size). Returns dict(camber {node: offset, + = "
           "fabricated high}, deviation, iterations, trace).");
-  // ---- suspension: form finding of a main cable, assembly, two-stage correction
   const auto form_dict = [](const FormFound& f) {
     const auto v3 = [](const Vec3& v) { return Vec3T(v.x(), v.y(), v.z()); };
     std::vector<Vec3T> nodes, forces;
@@ -156,9 +147,6 @@ void bind_cables(py::module_& mod) {
       "L0 + w_axial L0^2 / 2) / ea. From the foot of a vertical hanger of weight w per unit length w_axial = w, "
       "from its top w_axial = -w; an inclined hanger carries w drop / length along its axis.");
 
-  // The kernel assembles the suspension in a frame model whose cables are bars
-  // of kind Cable; the Python model keeps its cables apart: they are taken
-  // out of the assembled model and recorded with their unstrained length.
   const auto adopt = [form_dict](PyModel& self, Model& built, const SuspensionModel& sm) {
     std::vector<Id> cable_bars = sm.cable_bars;
     cable_bars.insert(cable_bars.end(), sm.backstay_bars.begin(), sm.backstay_bars.end());
@@ -200,8 +188,6 @@ void bind_cables(py::module_& mod) {
     d["deck_bars"] = sm.deck_bars;
     return d;
   };
-  // The suspension of a dict returned by build_suspension, as the kernel
-  // reads it in the solver model (the cables there are bars after the frame bars).
   const auto suspension_of = [](const PyModel& self, const py::dict& d) {
     SuspensionModel sm;
     for (Id c : d["cables"].cast<std::vector<Id>>()) sm.cable_bars.push_back(self.cable_bar_id(c));
@@ -230,6 +216,7 @@ void bind_cables(py::module_& mod) {
   const auto backstay_of = [](const py::object& o) -> std::optional<BackstaySpec> {
     if (o.is_none()) return std::nullopt;
     const py::dict d = o.cast<py::dict>();
+    check_keys(d, {"anchor", "regime", "back_h", "anchor_node"}, "backstay");
     BackstaySpec b;
     const Vec3T a = d["anchor"].cast<Vec3T>();
     b.anchor = Vec3(std::get<0>(a), std::get<1>(a), std::get<2>(a));

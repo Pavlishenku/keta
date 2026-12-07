@@ -1,31 +1,3 @@
-// keta Python bindings — the `keta._keta` extension behind `import keta`.
-//
-// The scripting surface: class and method names, keyword arguments, defaults,
-// auto ids, tuple shapes and the KeyError / ValueError split are the public
-// API that scripts depend on. Everything is SI (m, N, Pa, kg, rad); results
-// come out as plain tuples and lists.
-//
-//   import keta as k
-//   m = k.Model()
-//   a, b = m.add_node(0, 0, 0), m.add_node(6, 0, 0)
-//   beam = m.add_beam(a, b, section=m.add_section("IPE300"), material=m.steel())
-//   m.fix(a)
-//   m.add_point_load(b, fz=-10_000)
-//   print(m.analyze().case(1).displacement(b))
-//
-// Mapping onto the keta model:
-//   * cables are kept in their own id space and appended as Cable-kind bars
-//     after the frame bars when a solver model is built, with one inert
-//     placeholder material / section (exactly Assemble's lowering);
-//   * the nonlinear, arc-length and ruin drivers use the corotational element
-//     in its Sin mode, with the same settings as the Nonlinear / Arc Length
-//     nodes;
-//   * a modal `method` maps onto keta's dense / Lanczos switch.
-// Conventions (documented in python/keta/__init__.py):
-//   * default gravity is the standard 9.80665 m/s^2;
-//   * catalog profiles carry their root fillets;
-//   * Model.to_json / from_json use keta's model JSON;
-//   * validate() reports the first problem keta's validation finds.
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
 
@@ -39,6 +11,8 @@
 #include <optional>
 #include <sstream>
 
+#include "keta/diagnostics.h"
+#include "keta/errors.h"
 #include "keta/assembly.h"
 #include "keta/cable.h"
 #include "keta/catalog.h"
@@ -104,8 +78,8 @@
 #include "keta/creep.h"
 #include "keta/rc.h"
 #include "keta/eig_ext.h"
-#include "keta/st1.h"
-#include "keta/st1_run.h"
+#include "keta/legacy.h"
+#include "keta/legacy_run.h"
 #include "keta/tapered.h"
 #include <pybind11/complex.h>
 #include <pybind11/functional.h>
@@ -127,7 +101,53 @@ namespace {
 using Dof6 = std::tuple<double, double, double, double, double, double>;
 using NodeDof6 = std::pair<Id, Dof6>;
 using StationForces = std::tuple<double, double, double, double, double, double, double>;
-// The memoryless design laws by name (uniaxial_path, fiber_frame).
+
+double key_similarity(const std::string& a, const std::string& b) {
+  if (a.empty() && b.empty()) return 1.0;
+  std::vector<std::size_t> prev(b.size() + 1, 0), cur(b.size() + 1, 0);
+  for (std::size_t i = 1; i <= a.size(); ++i) {
+    for (std::size_t j = 1; j <= b.size(); ++j)
+      cur[j] = a[i - 1] == b[j - 1] ? prev[j - 1] + 1 : std::max(prev[j], cur[j - 1]);
+    std::swap(prev, cur);
+  }
+  return 2.0 * static_cast<double>(prev[b.size()]) / static_cast<double>(a.size() + b.size());
+}
+
+py::handle g_unknown_key_error;
+[[noreturn]] void throw_unknown_key(const std::string& msg) {
+  PyErr_SetString(g_unknown_key_error.ptr(), msg.c_str());
+  throw py::error_already_set();
+}
+
+void check_keys(const py::dict& d, const std::vector<const char*>& known, const std::string& where) {
+  for (const auto& kv : d) {
+    const bool is_str = py::isinstance<py::str>(kv.first);
+    const std::string k = is_str ? kv.first.cast<std::string>() : std::string(py::repr(kv.first));
+    if (is_str && std::any_of(known.begin(), known.end(), [&](const char* q) { return k == q; })) continue;
+    std::string msg = where + ": unknown key '" + k + "'" + (is_str ? "" : " (not a string)");
+    if (is_str) {
+      const char* best = nullptr;
+      double best_r = 0.6 - 1e-12;
+      for (const char* q : known) {
+        const double r = key_similarity(k, q);
+        if (r > best_r) best_r = r, best = q;
+      }
+      if (best) msg += std::string(" \u2014 did you mean '") + best + "'?";
+    }
+    msg += " (known keys: ";
+    bool first = true;
+    for (const char* q : known) msg += (first ? "" : ", ") + std::string(q), first = false;
+    throw_unknown_key(msg + ")");
+  }
+}
+std::vector<const char*> keys_plus(std::vector<const char*> a, const std::vector<const char*>& b) {
+  a.insert(a.end(), b.begin(), b.end());
+  return a;
+}
+const std::vector<const char*> kDesignLawKeys = {
+    "fck", "fcm", "Ecm", "eps_c1", "eps_cu1", "E", "fy", "k", "eps_uk", "eps_ud", "Ep", "fp01k", "fpk", "inclined",
+    "gamma_s", "fcd", "eps_c2", "eps_cu2", "n", "Et", "ft", "Gf", "lc", "fctm", "K", "fctk_el", "fctfk",
+    "eps_u_lim", "gamma_c", "gamma_cf", "alpha_cc"};
 std::optional<UniaxialLaw> design_law_of(const std::string& k, const std::function<double(const char*)>& g,
                                          const std::function<bool(const char*)>& has) {
   auto opt = [&](const char* key, double dflt) { return has(key) ? g(key) : dflt; };
@@ -150,7 +170,6 @@ using Vec3T = std::tuple<double, double, double>;
 
 Dof6 dof6(const Vec6& d) { return {d(0), d(1), d(2), d(3), d(4), d(5)}; }
 
-// Shortest round-trip decimal form without exponent: section names.
 std::string num(double x) {
   if (std::isfinite(x) && std::trunc(x) == x && std::fabs(x) < 1e15) return std::to_string(static_cast<long long>(x));
   char buf[64];
@@ -164,7 +183,29 @@ std::string fmt(const char* f, double x) {
   return buf;
 }
 
-// Run an engine call, mapping its failures onto ValueError.
+py::handle g_mechanism_error, g_convergence_error;
+
+template <class T>
+py::object optional_object(const std::optional<T>& v) {
+  return v ? py::cast(*v) : py::none();
+}
+
+void set_typed_error(const MechanismError& e) {
+  py::object o = py::reinterpret_borrow<py::object>(g_mechanism_error)(e.what());
+  o.attr("node") = optional_object(e.node);
+  o.attr("dof") = optional_object(e.dof);
+  PyErr_SetObject(g_mechanism_error.ptr(), o.ptr());
+}
+void set_typed_error(const ConvergenceError& e) {
+  py::object o = py::reinterpret_borrow<py::object>(g_convergence_error)(e.what());
+  o.attr("iterations") = optional_object(e.iterations);
+  o.attr("residual") = optional_object(e.residual);
+  o.attr("load_factor") = optional_object(e.load_factor);
+  o.attr("criterion") = e.criterion ? py::make_tuple(e.criterion->name, e.criterion->value, e.criterion->unit)
+                                    : py::object(py::none());
+  PyErr_SetObject(g_convergence_error.ptr(), o.ptr());
+}
+
 template <class F>
 auto engine(F&& f) -> decltype(f()) {
   try {
@@ -174,6 +215,10 @@ auto engine(F&& f) -> decltype(f()) {
   } catch (const py::key_error&) {
     throw;
   } catch (const py::value_error&) {
+    throw;
+  } catch (const MechanismError&) {
+    throw;
+  } catch (const ConvergenceError&) {
     throw;
   } catch (const std::exception& e) {
     throw py::value_error(e.what());
@@ -215,7 +260,6 @@ const BarResult& bar_of(const CaseResult& c, Id bar) {
   throw py::key_error("no bar " + std::to_string(bar));
 }
 
-// (xi = x / L, N, Vy, Vz, Mt, My, Mz) per station.
 std::vector<StationForces> stations_of(const BarResult& b, double L = -1.0) {
   if (L < 0) L = b.stations.empty() ? 0.0 : b.stations.back().x;
   std::vector<StationForces> out;
@@ -228,8 +272,6 @@ const Bar& bar_of_model(const Model& m, Id bar) {
     if (b.id == bar) return b;
   throw py::key_error("no bar " + std::to_string(bar));
 }
-// Length of a bar between its (eccentric) ends: its stations run along it
-// from the origin.
 double bar_length(const Model& m, Id bar) {
   const Bar& b = bar_of_model(m, bar);
   return ((m.node(b.nj).x + b.ecc[1]) - (m.node(b.ni).x + b.ecc[0])).norm();
@@ -237,8 +279,6 @@ double bar_length(const Model& m, Id bar) {
 
 std::vector<double> vec12(const Vec12& v) { return std::vector<double>(v.data(), v.data() + 12); }
 
-// Normal stress N/A + My z/Iy - Mz y/Iz of a station at the fibre (y, z); the
-// terms of a zero property are skipped.
 double normal_stress(const Station& s, const SectionProps& p, double y, double z) {
   double sig = 0;
   if (p.A != 0) sig += s.N / p.A;
@@ -282,7 +322,6 @@ DampingSpec parse_damping(std::optional<double> zeta, std::optional<std::vector<
   return d;
 }
 
-// Every node's free-DOF displacement expanded to 6 components.
 std::vector<Vec6> expand(const DofMap& dofs, const VecX& u) {
   std::vector<Vec6> out(static_cast<std::size_t>(dofs.n_nodes), Vec6::Zero());
   for (int ni = 0; ni < dofs.n_nodes; ++ni)
@@ -295,12 +334,10 @@ std::vector<Vec6> expand(const DofMap& dofs, const VecX& u) {
 
 using ModelPtr = std::shared_ptr<const Model>;
 
-// ============================ the builder ============================
-
 struct CableRec {
   Id id = 0, n1 = 0, n2 = 0;
   double ea = 0, w = 0;
-  int route = 0;  // 0 = l0, 1 = horizontal tension h, 2 = end tension
+  int route = 0;
   double value = 0;
 };
 
@@ -308,12 +345,9 @@ class PyModel {
  public:
   Model m;
   std::vector<CableRec> cables;
-  // Global activation (set_active): the bars / support nodes the analyses
-  // see; nullopt = all of them.
   std::optional<std::set<Id>> active_bars, active_supports;
   Id next_node = 1, next_bar = 1, next_cable = 1, next_pmass = 1, next_section = 1, next_material = 1, next_combo = 1;
 
-  // --- geometry ---
   Id add_node(double x, double y, double z) {
     Node n;
     n.id = next_node++;
@@ -323,7 +357,6 @@ class PyModel {
     return n.id;
   }
 
-  // --- materials ---
   Id push_material(Material mat) {
     mat.id = next_material++;
     m.materials.push_back(mat);
@@ -356,13 +389,12 @@ class PyModel {
     x.E = e;
     x.nu = nu;
     x.G_given = g.value_or(0.0);
-    x.rho = rho.value_or(0.0);      // no density: no mass, no self-weight
-    x.alpha = alpha.value_or(0.0);  // keta's "no alpha"
+    x.rho = rho.value_or(0.0);
+    x.alpha = alpha.value_or(0.0);
     x.name = name.value_or("");
     return push_material(x);
   }
 
-  // --- sections ---
   Id push_section(Section s) {
     engine([&] {
       s.finalize();
@@ -407,7 +439,7 @@ class PyModel {
     s.props.Iy = iy;
     s.props.Iz = iz;
     s.props.J = ix;
-    s.props.Avy = sy.value_or(0.0);  // none: rigid in shear
+    s.props.Avy = sy.value_or(0.0);
     s.props.Avz = sz.value_or(0.0);
     s.props.Iw = iw;
     s.props.beta_x = beta_x;
@@ -417,7 +449,6 @@ class PyModel {
     return m.sections.back().id;
   }
 
-  // --- elements ---
   Id push_bar(Id n1, Id n2, Id section, Id material, BarKind kind) {
     Bar b;
     b.id = next_bar++;
@@ -485,6 +516,7 @@ class PyModel {
     if (t_corners) sh.enrich.tn = *t_corners;
     auto num = [](const py::dict& d, const char* k, double dflt) { return d.contains(k) ? d[k].cast<double>() : dflt; };
     if (ortho) {
+      check_keys(*ortho, {"Ex", "Ey", "nu_xy", "Gxy", "Gxz", "Gyz", "angle"}, "add_shell ortho");
       ShellOrtho o;
       o.Ex = num(*ortho, "Ex", 0);
       o.Ey = num(*ortho, "Ey", 0);
@@ -497,8 +529,10 @@ class PyModel {
     }
     if (laminate) {
       ShellLaminate lm;
+      check_keys(*laminate, {"plies", "z_bottom"}, "add_shell laminate");
       for (const py::handle& h : (*laminate)["plies"].cast<py::list>()) {
         const py::dict d = py::reinterpret_borrow<py::dict>(h);
+        check_keys(d, {"t", "E1", "E2", "nu12", "G12", "G13", "G23", "angle"}, "add_shell laminate ply");
         ShellPly p;
         p.t = num(d, "t", 0);
         p.E1 = num(d, "E1", 0);
@@ -581,7 +615,6 @@ class PyModel {
     b.soil = SoilProps{kfx, kfy, kfz, kmx};
   }
 
-  // --- supports ---
   void fix(Id node) { add_support(node, true, true, true, true, true, true, {}, {}, {}, {}, {}, {}); }
   void pin(Id node) { add_support(node, true, true, true, false, false, false, {}, {}, {}, {}, {}, {}); }
   void add_support(Id node, bool dx, bool dy, bool dz, bool rx, bool ry, bool rz, std::optional<double> kx,
@@ -593,11 +626,10 @@ class PyModel {
     const std::array<std::optional<double>, 6> k{kx, ky, kz, krx, kry, krz};
     for (int i = 0; i < 6; ++i)
       if (k[static_cast<std::size_t>(i)] && !s.fixed[static_cast<std::size_t>(i)])
-        s.spring[static_cast<std::size_t>(i)] = *k[static_cast<std::size_t>(i)];  // a blocked DOF stays rigid
+        s.spring[static_cast<std::size_t>(i)] = *k[static_cast<std::size_t>(i)];
     m.supports.push_back(s);
   }
 
-  // --- general constraints and skew supports ---
   Id add_constraint(const std::vector<std::tuple<Id, int, double>>& terms) {
     std::vector<ConstraintTerm> t;
     for (const auto& [n, c, k] : terms) t.push_back({n, c, k});
@@ -611,7 +643,6 @@ class PyModel {
     return m.add_skew_support(node, A, {dx, dy, dz, rx, ry, rz});
   }
 
-  // --- node-to-node links ---
   Id add_rigid_link(Id master, const std::vector<Id>& slaves, bool dx, bool dy, bool dz, bool rx, bool ry,
                     bool rz) {
     return m.add_rigid_link(master, slaves, {dx, dy, dz, rx, ry, rz});
@@ -650,22 +681,27 @@ class PyModel {
     throw py::key_error("no elastic link " + std::to_string(link));
   }
 
-  // --- tuning (keta/cable_tuning.h) ---
   Id add_unit_prestress_case(Id bar, double P) {
     return engine([&] { return keta::add_unit_prestress_case(m, bar, P); });
   }
 
-  // --- soil springs (keta/soil_springs.h) ---
   Id add_ground_spring(Id node, Vec3T dir, const std::vector<std::pair<double, double>>& points) {
     LinkLaw law;
     law.pts = points;
-    return soil::add_ground_spring(m, node, Vec3(std::get<0>(dir), std::get<1>(dir), std::get<2>(dir)), law);
+    const Id id = soil::add_ground_spring(m, node, Vec3(std::get<0>(dir), std::get<1>(dir), std::get<2>(dir)), law);
+    resync_next_node();
+    return id;
+  }
+  void resync_next_node() {
+    for (const Node& n : m.nodes) next_node = std::max(next_node, n.id + 1);
   }
   std::vector<Id> add_earth_pressure(const std::vector<Id>& wall, Vec3T away, Vec3T up, const py::list& layers,
                                      double width, const std::string& distribution) {
     std::vector<soil::EarthLayer> ls;
     for (const py::handle& h : layers) {
       const py::dict d = py::reinterpret_borrow<py::dict>(h);
+      check_keys(d, {"top", "bottom", "sv_top", "gamma", "Ka", "K0", "Kp", "c", "Kac", "Kpc", "kh_A", "kh_B", "kh_kappa"},
+                 "add_earth_pressure layer");
       auto get = [&](const char* k, double dflt) { return d.contains(k) ? d[k].cast<double>() : dflt; };
       soil::EarthLayer l;
       l.top = get("top", 0);
@@ -691,10 +727,11 @@ class PyModel {
     else
       throw py::value_error("add_earth_pressure: distribution 'consistent' or 'lumped', got '" + distribution + "'");
     auto v = [](Vec3T t) { return Vec3(std::get<0>(t), std::get<1>(t), std::get<2>(t)); };
-    return engine([&] { return soil::add_earth_pressure(m, wall, v(away), v(up), ls, width, dist); });
+    auto ids = engine([&] { return soil::add_earth_pressure(m, wall, v(away), v(up), ls, width, dist); });
+    resync_next_node();
+    return ids;
   }
 
-  // --- loads ---
   LoadCase& case_mut(Id id) {
     for (LoadCase& c : m.cases)
       if (c.id == id) return c;
@@ -826,9 +863,6 @@ class PyModel {
     return c.id;
   }
 
-  // The model the solvers see: the frame plus the cables as Cable-kind bars
-  // (ids after the largest bar id) on one inert placeholder material and
-  // section — Assemble's lowering.
   ModelPtr solver_model() const {
     auto out = std::make_shared<Model>(m);
     if (active_bars) {
@@ -888,9 +922,6 @@ class PyModel {
     throw py::key_error("no cable " + std::to_string(cable));
   }
 
-  // Wrap a bare keta Model as a builder, resuming every auto id past the
-  // largest present one; Cable-kind bars return to the cable list and the
-  // placeholder material / section are dropped.
   static PyModel from_model(const Model& in) {
     PyModel p;
     p.m = in;
@@ -961,8 +992,6 @@ class PyModel {
   }
 };
 
-// ============================ results ============================
-
 struct PyResults {
   ModelPtr model;
   std::shared_ptr<const StaticResults> r;
@@ -976,7 +1005,6 @@ struct PyCaseResult {
   const CaseResult& get() const { return combo ? r->combos[idx] : r->cases[idx]; }
 };
 
-// A single-case result (second order, cable statics) shares the accessors.
 struct SingleCase {
   ModelPtr model;
   std::shared_ptr<const CaseResult> c;
@@ -988,7 +1016,8 @@ void bind_case_accessors(Cls& cls, Get get, const char* end_forces_name) {
           [get](const typename Cls::type& self, Id node) {
             const auto& [model, c] = get(self);
             return dof6(c.node_disp.at(node_pos(*model, node)));
-          })
+          },
+          py::arg("node"))
       .def("reactions", [get](const typename Cls::type& self) { return reactions_of(get(self).second); })
       .def("constraint_forces", [get](const typename Cls::type& self) { return get(self).second.constraint_forces; })
       .def("continuum_stress",
@@ -1015,7 +1044,8 @@ void bind_case_accessors(Cls& cls, Get get, const char* end_forces_name) {
            [get](const typename Cls::type& self, Id bar) {
              const auto& [model, c] = get(self);
              return stations_of(bar_of(c, bar), bar_length(*model, bar));
-           })
+           },
+           py::arg("bar"))
       .def("bar_deflections",
            [get](const typename Cls::type& self, Id bar) {
              const auto& [model, c] = get(self);
@@ -1079,13 +1109,29 @@ void bind_case_accessors(Cls& cls, Get get, const char* end_forces_name) {
            "Resultants of a facet shell at its centroid, local frame: n = (nx, ny, nxy) [N/m], m = (mx, my, mxy) "
            "[N m/m], q = (qx, qy) [N/m], principal values with their angle [rad].")
       .def(end_forces_name,
-           [get](const typename Cls::type& self, Id bar) { return vec12(bar_of(get(self).second, bar).end_forces_local); })
+           [get](const typename Cls::type& self, Id bar) { return vec12(bar_of(get(self).second, bar).end_forces_local); },
+           py::arg("bar"))
       .def("link_force",
            [get](const typename Cls::type& self, Id link) {
              for (const LinkResult& l : get(self).second.links)
                if (l.link == link) return dof6(l.force);
              throw py::index_error("no elastic link " + std::to_string(link));
-           })
+           },
+           py::arg("link"))
+      .def_property_readonly("node_ids",
+                             [get](const typename Cls::type& self) {
+                               std::vector<Id> v;
+                               for (const Node& n : get(self).first->nodes) v.push_back(n.id);
+                               return v;
+                             },
+                             "Ids of the nodes of the state, in the model's order.")
+      .def_property_readonly("bar_ids",
+                             [get](const typename Cls::type& self) {
+                               std::vector<Id> v;
+                               for (const BarResult& b : get(self).second.bars) v.push_back(b.bar);
+                               return v;
+                             },
+                             "Ids of the bars of the state (cables after the frame bars).")
       .def("max_displacement", [get](const typename Cls::type& self) { return max_translation(get(self).second.node_disp); })
       .def("sum_reactions", [get](const typename Cls::type& self) { return sum_reactions_of(get(self).second); });
 }
@@ -1102,7 +1148,6 @@ struct PySecondOrder {
   ModelPtr model;
   std::shared_ptr<const SecondOrderResults> r;
 };
-// Dense index of a load case given its number.
 std::size_t case_index_of(const Model& m, Id id) {
   for (std::size_t i = 0; i < m.cases.size(); ++i)
     if (m.cases[i].id == id) return i;
@@ -1113,8 +1158,8 @@ struct PyNonlinear {
   ModelPtr model;
   std::shared_ptr<const CorotResults> r;
   int substeps = 1;
-  std::vector<std::pair<Id, Id>> cable_bars;  // (Python cable id, solver bar id)
-  Id case_id = 0;                             // appended: the case solved (tangent())
+  std::vector<std::pair<Id, Id>> cable_bars;
+  Id case_id = 0;
 };
 struct PyArcTrace {
   ModelPtr model;
@@ -1128,9 +1173,9 @@ struct PyModal {
 struct PyCableStatic {
   ModelPtr model;
   std::shared_ptr<const CableStaticResults> r;
-  std::vector<std::pair<Id, std::size_t>> cables;  // (cable id, model bar index)
-  std::vector<double> l0;                          // per model bar
-  Id case_id = 0;                                  // appended: the case solved (tangent())
+  std::vector<std::pair<Id, std::size_t>> cables;
+  std::vector<double> l0;
+  Id case_id = 0;
 };
 struct PyHarmonic {
   ModelPtr model;
@@ -1140,8 +1185,8 @@ struct PyHarmonic {
 struct PyPsd {
   ModelPtr model;
   std::shared_ptr<const PsdResults> r;
-  std::shared_ptr<const HarmonicResults> h;  // the unit-pattern FRF behind the stress PSDs
-  std::vector<double> input;                 // S_alpha at each sweep frequency
+  std::shared_ptr<const HarmonicResults> h;
+  std::vector<double> input;
   std::vector<Id> bar_ids;
 };
 struct PySpectrum {
@@ -1189,7 +1234,6 @@ double stress_amp(const HarmonicResults& h, const Model& m, const std::vector<Id
   return std::hypot(a, b);
 }
 
-// The mode shape list of a buckling / modal result.
 std::vector<NodeDof6> mode_rows(const Model& m, const std::vector<std::vector<Vec6>>& modes, std::size_t k,
                                 const char* what) {
   if (k >= modes.size()) throw py::key_error(std::string("no ") + what + std::to_string(k));
@@ -1202,7 +1246,7 @@ std::vector<NodeDof6> mode_rows(const Model& m, const std::vector<std::vector<Ve
 #include "py_traffic.inl"
 #include "py_wind.inl"
 #include "py_fire.inl"
-#include "py_st1.inl"
+#include "py_legacy.inl"
 #include "py_stability.inl"
 #include "py_creep.inl"
 #include "py_rc.inl"
@@ -1210,10 +1254,10 @@ std::vector<NodeDof6> mode_rows(const Model& m, const std::vector<std::vector<Ve
 #include "py_modeling.inl"
 #include "py_cables.inl"
 
-// keta.uniaxial_path. A named function, like fiber_frame_py: MSVC 14.51 stops with an internal
-// compiler error on the lambda form.
 std::vector<std::pair<double, double>> uniaxial_path_py(std::string law, const py::dict& p,
                                                         std::vector<double> path, bool stress_driven) {
+  check_keys(p, keys_plus(kDesignLawKeys, {"H", "iso", "ft0", "Ht", "fc0", "Hc", "r0", "A", "B", "h"}),
+             "uniaxial_path parameters");
   auto g = [&](const char* k) {
     if (!p.contains(k)) throw py::value_error(std::string("uniaxial_path: missing parameter ") + k);
     return p[k].cast<double>();
@@ -1247,12 +1291,11 @@ std::vector<std::pair<double, double>> uniaxial_path_py(std::string law, const p
   });
 }
 
-// Model.fiber_frame. A named function rather than a lambda inside the module body: MSVC 14.51 stops
-// with an internal compiler error on the lambda form.
 py::dict fiber_frame_py(const PyModel& self, const py::dict& sections, std::optional<Id> cs, int load_steps, bool corotational,
              std::optional<py::dict> control, const py::list& stages) {
   ModelPtr model = self.solver_model();
   auto law_of = [](const py::dict& d) {
+    check_keys(d, keys_plus(kDesignLawKeys, {"kind", "b", "H", "iso", "creep", "shrink"}), "fiber_frame law");
     const std::string k = d["kind"].cast<std::string>();
     auto g = [&](const char* key) { return d[key].cast<double>(); };
     HystLaw l;
@@ -1267,32 +1310,37 @@ py::dict fiber_frame_py(const PyModel& self, const py::dict& sections, std::opti
     else throw py::value_error("fiber_frame: law kind 'steel_kinematic', 'steel_mixed', 'concrete_kj', "
                                "'elastic', 'sargin', 'steel_hardening', 'strand', "
                                "'concrete_tension_softening' or 'bfup_t3'");
-    if (d.contains("creep")) {  // dict(a=[1/Pa], tau=[days], fck=0)
+    if (d.contains("creep")) {
       const py::dict c = d["creep"].cast<py::dict>();
+      check_keys(c, {"a", "tau", "fck"}, "fiber_frame law creep");
       l.creep_a = c["a"].cast<std::vector<double>>();
       l.creep_tau = c["tau"].cast<std::vector<double>>();
       if (c.contains("fck")) l.creep_fck = c["fck"].cast<double>();
       if (l.creep_a.size() != l.creep_tau.size() || l.creep_a.size() > 6)
         throw py::value_error("fiber_frame: creep a and tau paired, at most 6 units");
     }
-    if (d.contains("shrink")) l.shrink = d["shrink"].cast<std::vector<std::pair<double, double>>>();  // [(age, eps)]
+    if (d.contains("shrink")) l.shrink = d["shrink"].cast<std::vector<std::pair<double, double>>>();
     return l;
   };
   FiberFrame3DOptions o;
   for (const auto& item : sections) {
     const py::handle kb = item.first;
     const py::dict d = item.second.cast<py::dict>();
+    check_keys(d, {"rect", "law", "rebars", "drying"}, "fiber_frame section " + std::string(py::str(kb)));
     const auto rect = d["rect"].cast<std::tuple<double, double, int, int>>();
     HystFiberSection hs = HystFiberSection::rect(std::get<0>(rect), std::get<1>(rect), std::get<2>(rect), std::get<3>(rect),
                                                  law_of(d["law"].cast<py::dict>()));
     if (d.contains("rebars"))
       for (const py::handle& h : d["rebars"].cast<py::list>()) {
         const py::dict rb = py::reinterpret_borrow<py::dict>(h);
+        check_keys(rb, {"y", "z", "A", "law"}, "fiber_frame rebar");
         hs.add_rebar(rb["y"].cast<double>(), rb["z"].cast<double>(), rb["A"].cast<double>(), law_of(rb["law"].cast<py::dict>()));
       }
     o.sections.emplace(kb.cast<Id>(), hs);
-    if (d.contains("drying")) {  // dict(faces=['ymin','ymax','zmin','zmax'], h_env, h0, D1, alpha0, hc, n, surface, eps_inf, substeps)
+    if (d.contains("drying")) {
       const py::dict dd = d["drying"].cast<py::dict>();
+      check_keys(dd, {"faces", "h_env", "h0", "D1", "alpha0", "hc", "n", "surface", "eps_inf", "substeps"},
+                 "fiber_frame drying");
       DryingSection ds;
       ds.b = std::get<0>(rect);
       ds.h = std::get<1>(rect);
@@ -1321,6 +1369,7 @@ py::dict fiber_frame_py(const PyModel& self, const py::dict& sections, std::opti
   o.load_steps = load_steps;
   o.corotational = corotational;
   if (control) {
+    check_keys(*control, {"node", "comp", "targets", "steps_per_leg"}, "fiber_frame control");
     o.control = FiberFrame3DOptions::Control::Displacement;
     o.ctrl_node = (*control)["node"].cast<Id>();
     o.ctrl_comp = (*control)["comp"].cast<int>();
@@ -1329,6 +1378,7 @@ py::dict fiber_frame_py(const PyModel& self, const py::dict& sections, std::opti
   }
   for (const py::handle& h : stages) {
     const py::dict d = py::reinterpret_borrow<py::dict>(h);
+    check_keys(d, {"activate", "case", "load_steps", "duration", "time_steps", "activation_age"}, "fiber_frame stage");
     FiberFrame3DOptions::Stage st;
     if (d.contains("activate")) st.activate = d["activate"].cast<std::vector<Id>>();
     if (d.contains("case")) st.case_id = d["case"].cast<Id>();
@@ -1356,13 +1406,286 @@ py::dict fiber_frame_py(const PyModel& self, const py::dict& sections, std::opti
   return out;
 }
 
-}  // namespace
+const char* bar_kind_name(BarKind k) {
+  return k == BarKind::Truss ? "truss" : k == BarKind::Cable ? "cable" : "beam";
+}
+const char* shape_name(const Shape& s) {
+  static const char* names[] = {"props", "rect", "circle", "tube", "i_shape", "box", "t_shape", "polygon"};
+  return names[s.index()];
+}
+template <class F>
+auto read_or_key_error(const char* kind, Id id, F&& f) -> decltype(f()) {
+  try {
+    return f();
+  } catch (const py::error_already_set&) {
+    throw;
+  } catch (const std::exception&) {
+    throw py::key_error(std::string("no ") + kind + " " + std::to_string(id));
+  }
+}
+Load scaled_load(const Load& in, double f) {
+  Load l = in;
+  using K = Load::Kind;
+  switch (l.kind) {
+    case K::NodalForce:
+    case K::BarUdl:
+    case K::BarPoint:
+      l.F *= f;
+      l.M *= f;
+      break;
+    case K::BarLinear:
+      l.F *= f;
+      l.F2 *= f;
+      l.M *= f;
+      l.M2 *= f;
+      break;
+    case K::BarParabolic:
+      l.F *= f;
+      l.Fmid *= f;
+      l.F2 *= f;
+      break;
+    case K::BarThermal:
+      l.dt *= f;
+      l.gy *= f;
+      l.gz *= f;
+      break;
+    case K::SelfWeight:
+      l.g *= f;
+      break;
+    case K::SupportDisp:
+      for (auto& d : l.disp)
+        if (d) *d *= f;
+      break;
+    case K::Prestrain:
+    case K::PrestrainLinear:
+    case K::PrestrainParabolic:
+    case K::PrestrainPoint:
+      l.strain *= f;
+      l.kappa_y *= f;
+      l.kappa_z *= f;
+      l.kappa_x *= f;
+      l.strain2 *= f;
+      l.kappa_y2 *= f;
+      l.kappa_z2 *= f;
+      l.kappa_x2 *= f;
+      l.strain_m *= f;
+      l.kappa_y_m *= f;
+      l.kappa_z_m *= f;
+      l.kappa_x_m *= f;
+      l.dvy *= f;
+      l.dvz *= f;
+      l.dthx *= f;
+      break;
+    case K::SurfacePressure:
+    case K::PolygonPressure:
+      l.F *= f;
+      break;
+    case K::SurfaceThermal:
+      l.dt *= f;
+      l.grad *= f;
+      break;
+    case K::ShellPrestress:
+      l.strain *= f;
+      break;
+    case K::ShellImposed:
+      for (Vec3& p : l.poly) p *= f;
+      break;
+    case K::Hydrostatic:
+      l.hydro_gamma *= f;
+      break;
+    default:
+      throw py::value_error("combination as a case: a load of kind " + std::to_string(static_cast<int>(l.kind)) +
+                            " cannot be scaled");
+  }
+  return l;
+}
 
-// The module body, cut into several functions: MSVC 14.51 stops with an internal compiler error
-// on a single function of this size. Called in this order (a class is registered before the
-// functions whose signatures name it).
+void bind_read_accessors(py::class_<PyModel>& cls) {
+  cls.def(
+      "_ids",
+      [](const PyModel& s, const std::string& kind) {
+        std::vector<Id> v;
+        auto all = [&](const auto& seq) {
+          v.reserve(seq.size());
+          for (const auto& x : seq) v.push_back(x.id);
+        };
+        if (kind == "node") all(s.m.nodes);
+        else if (kind == "bar") all(s.m.bars);
+        else if (kind == "section") {
+          for (const Section& x : s.m.sections)
+            if (x.shear_base == 0) v.push_back(x.id);
+        } else if (kind == "material") all(s.m.materials);
+        else if (kind == "case") all(s.m.cases);
+        else if (kind == "combination") all(s.m.combos);
+        else if (kind == "support") {
+          std::set<Id> seen;
+          for (const Support& x : s.m.supports)
+            if (!x.implicit && seen.insert(x.node).second) v.push_back(x.node);
+        } else if (kind == "link") all(s.m.links);
+        else if (kind == "rigid_link") all(s.m.rigid_links);
+        else if (kind == "constraint") all(s.m.constraints);
+        else if (kind == "skew_support") all(s.m.skew_supports);
+        else if (kind == "shell") all(s.m.shells);
+        else if (kind == "element") all(s.m.continua);
+        else if (kind == "tendon") all(s.m.tendons);
+        else if (kind == "shell_tendon") all(s.m.shell_tendons);
+        else if (kind == "cable") all(s.cables);
+        else throw py::value_error("_ids: unknown kind '" + kind + "'");
+        return v;
+      },
+      py::arg("kind"), "Ids of one kind of entity, in the model's order.");
+  cls.def(
+      "_node",
+      [](const PyModel& s, Id id) {
+        return read_or_key_error("node", id, [&] {
+          const Node& n = s.m.node(id);
+          return std::make_tuple(n.x.x(), n.x.y(), n.x.z());
+        });
+      },
+      py::arg("id"), "(x, y, z) of a node [m].");
+  cls.def(
+      "_bar",
+      [](const PyModel& s, Id id) {
+        return read_or_key_error("bar", id, [&] {
+          const Bar& b = s.m.bar(id);
+          const Section& sec = s.m.section(b.section);
+          const Id section = sec.shear_base != 0 ? sec.shear_base : sec.id;
+          return std::make_tuple(b.ni, b.nj, section, b.material, std::string(bar_kind_name(b.kind)), b.roll);
+        });
+      },
+      py::arg("id"), "(n1, n2, section, material, kind, roll) of a bar; the section as the user added it.");
+  cls.def(
+      "_section",
+      [](const PyModel& s, Id id) {
+        return read_or_key_error("section", id, [&] {
+          const Section& x = s.m.section(id);
+          const SectionProps& p = x.props;
+          return py::make_tuple(x.name, std::string(shape_name(x.shape)), p.A, p.Iy, p.Iz, p.J, p.Avy, p.Avz, p.Iw);
+        });
+      },
+      py::arg("id"), "(name, shape, A, Iy, Iz, J, Avy, Avz, Iw) of a section (SI).");
+  cls.def(
+      "_material",
+      [](const PyModel& s, Id id) {
+        return read_or_key_error("material", id, [&] {
+          const Material& x = s.m.material(id);
+          return py::make_tuple(x.name, x.E, x.nu, x.G(), x.rho, x.alpha, x.damping);
+        });
+      },
+      py::arg("id"), "(name, E, nu, G, rho, alpha, damping) of a material (SI).");
+  cls.def(
+      "_support",
+      [](const PyModel& s, Id node) -> py::object {
+        std::array<bool, 6> fixed{};
+        std::array<double, 6> spring{};
+        bool any = false;
+        for (const Support& x : s.m.supports) {
+          if (x.node != node || x.implicit) continue;
+          any = true;
+          for (std::size_t i = 0; i < 6; ++i) {
+            fixed[i] = fixed[i] || x.fixed[i];
+            spring[i] += x.spring[i];
+          }
+        }
+        if (!any) return py::none();
+        return py::make_tuple(fixed, spring);
+      },
+      py::arg("node"), "(blocked[6], springs[6]) of the support of a node (dx dy dz rx ry rz), None if it has none.");
+  cls.def(
+      "_case",
+      [](const PyModel& s, Id id) {
+        for (const LoadCase& c : s.m.cases)
+          if (c.id == id) return std::make_tuple(c.name, c.loads.size());
+        throw py::key_error("no case " + std::to_string(id));
+      },
+      py::arg("id"), "(name, number of loads) of a load case.");
+  cls.def(
+      "_combination",
+      [](const PyModel& s, Id id) {
+        for (const Combination& c : s.m.combos)
+          if (c.id == id) return std::make_tuple(c.name, c.terms);
+        throw py::key_error("no combination " + std::to_string(id));
+      },
+      py::arg("id"), "(name, [(case, factor)]) of a combination.");
+  cls.def(
+      "_cable",
+      [](const PyModel& s, Id id) {
+        for (const CableRec& c : s.cables)
+          if (c.id == id) return std::make_tuple(c.n1, c.n2, c.ea, c.w);
+        throw py::key_error("no cable " + std::to_string(id));
+      },
+      py::arg("id"), "(n1, n2, ea, w) of a cable.");
+  cls.def(
+      "_remove_combinations",
+      [](PyModel& s, const std::vector<Id>& ids) {
+        const std::set<Id> gone(ids.begin(), ids.end());
+        auto& v = s.m.combos;
+        v.erase(std::remove_if(v.begin(), v.end(), [&](const Combination& c) { return gone.count(c.id) != 0; }),
+                v.end());
+        s.m.invalidate_index();
+      },
+      py::arg("ids"), "Remove combinations (a generated set the 2.0 package replaces).");
+  cls.def(
+      "_name_combination",
+      [](PyModel& s, Id id, const std::string& name) {
+        for (Combination& c : s.m.combos)
+          if (c.id == id) {
+            c.name = name;
+            return;
+          }
+        throw py::key_error("no combination " + std::to_string(id));
+      },
+      py::arg("id"), py::arg("name"), "Rename a combination.");
+  cls.def(
+      "_copy", [](const PyModel& s) { return PyModel(s); }, "An independent copy of the model.");
+  cls.def(
+      "_combination_case",
+      [](PyModel& s, Id combo, const std::string& name) {
+        const Combination* c = nullptr;
+        for (const Combination& x : s.m.combos)
+          if (x.id == combo) c = &x;
+        if (!c) throw py::key_error("no combination " + std::to_string(combo));
+        LoadCase out;
+        for (const auto& [cid, factor] : c->terms) {
+          const LoadCase* src = nullptr;
+          for (const LoadCase& x : s.m.cases)
+            if (x.id == cid) src = &x;
+          if (!src) throw py::key_error("no case " + std::to_string(cid));
+          for (const Load& l : src->loads) out.loads.push_back(scaled_load(l, factor));
+        }
+        std::vector<Load> merged;
+        for (const Load& l : out.loads) {
+          if (l.kind != Load::Kind::SupportDisp) {
+            merged.push_back(l);
+            continue;
+          }
+          auto it = std::find_if(merged.begin(), merged.end(), [&](const Load& x) {
+            return x.kind == Load::Kind::SupportDisp && x.node == l.node;
+          });
+          if (it == merged.end()) {
+            merged.push_back(l);
+            continue;
+          }
+          for (std::size_t i = 0; i < 6; ++i)
+            if (l.disp[i]) it->disp[i] = it->disp[i].value_or(0.0) + *l.disp[i];
+        }
+        out.loads = std::move(merged);
+        Id mx = 0;
+        for (const LoadCase& x : s.m.cases) mx = std::max(mx, x.id);
+        out.id = mx + 1;
+        out.name = name;
+        s.m.cases.push_back(std::move(out));
+        s.m.invalidate_index();
+        return s.m.cases.back().id;
+      },
+      py::arg("combination"), py::arg("name"),
+      "A new load case holding the loads of every term of a combination times its factor (the 2.0 package runs "
+      "the single-case analyses of a combination on it, in a copy of the model). Returns its id.");
+}
+
+}
+
 void bind_module_model(py::module_& mod) {
-  // ---------------- Model ----------------
   py::class_<PyModel> model_cls(mod, "Model", "The model builder. All add_* methods hand back integer ids.");
   model_cls.def(py::init<>());
   model_cls.def("add_node", &PyModel::add_node, py::arg("x"), py::arg("y"), py::arg("z"),
@@ -1447,6 +1770,7 @@ void bind_module_model(py::module_& mod) {
                 u.case_id = h.cast<Id>();
               } else {
                 const py::dict d = py::reinterpret_borrow<py::dict>(h);
+                check_keys(d, {"case", "lower", "upper", "cost", "ref"}, "tune_linear unknown");
                 u.case_id = d["case"].cast<Id>();
                 u.lower = num(d, "lower", -std::numeric_limits<double>::infinity());
                 u.upper = num(d, "upper", std::numeric_limits<double>::infinity());
@@ -1458,6 +1782,7 @@ void bind_module_model(py::module_& mod) {
             std::vector<TuningTarget> ts;
             for (const py::handle& h : targets) {
               const py::dict d = py::reinterpret_borrow<py::dict>(h);
+              check_keys(d, {"kind", "id", "comp", "value", "mode", "weight", "station"}, "tune_linear target");
               TuningTarget t;
               const std::string kind = d.contains("kind") ? d["kind"].cast<std::string>() : "displacement";
               if (kind == "displacement")
@@ -1515,6 +1840,7 @@ void bind_module_model(py::module_& mod) {
                 u.case_id = self.cable_bar_id(h.cast<Id>());
               } else {
                 const py::dict d = py::reinterpret_borrow<py::dict>(h);
+                check_keys(d, {"cable", "bar", "lower", "upper", "cost", "ref"}, "tune_cables unknown");
                 if (d.contains("cable") == d.contains("bar"))
                   throw py::value_error("tune_cables: an unknown is dict(cable=id) or dict(bar=id, ...)");
                 if (d.contains("cable")) {
@@ -1533,6 +1859,7 @@ void bind_module_model(py::module_& mod) {
             std::vector<TuningTarget> ts;
             for (const py::handle& h : targets) {
               const py::dict d = py::reinterpret_borrow<py::dict>(h);
+              check_keys(d, {"kind", "id", "comp", "value", "mode", "weight", "station"}, "tune_cables target");
               TuningTarget t;
               const std::string kind = d.contains("kind") ? d["kind"].cast<std::string>() : "displacement";
               t.id = d["id"].cast<Id>();
@@ -1647,6 +1974,7 @@ void bind_module_model(py::module_& mod) {
             }
             for (const auto& [k, v] : frictional) {
               const py::dict d = py::cast<py::dict>(v);
+              check_keys(d, {"kind", "c", "phi", "psi", "H", "fit"}, "continuum_nonlinear frictional");
               FrictionalMaterial fm;
               const std::string kind = d.contains("kind") ? py::cast<std::string>(d["kind"]) : "mohr_coulomb";
               if (kind == "mohr_coulomb") fm.kind = FrictionalMaterial::Kind::MohrCoulomb;
@@ -1719,6 +2047,7 @@ void bind_module_model(py::module_& mod) {
             LinkPathOptions o;
             if (arc) {
               const py::dict& a = *arc;
+              check_keys(a, {"length", "steps", "psi", "stop", "sign"}, "link_laws_path arc");
               o.arc_steps = a.contains("steps") ? a["steps"].cast<int>() : 100;
               o.arc_length = a["length"].cast<double>();
               o.arc_psi = a.contains("psi") ? a["psi"].cast<double>() : 0.0;
@@ -1732,6 +2061,7 @@ void bind_module_model(py::module_& mod) {
             if (dead_case) o.dead_case = *dead_case;
             for (const py::handle& h : families) {
               const py::dict d = py::reinterpret_borrow<py::dict>(h);
+              check_keys(d, {"link", "comp", "axial_comp", "N", "laws"}, "link_laws_path family");
               auto fam = std::make_shared<HingeLawFamily>();
               fam->N = d["N"].cast<std::vector<double>>();
               for (const auto& pts : d["laws"].cast<std::vector<std::vector<std::pair<double, double>>>>()) {
@@ -1806,6 +2136,7 @@ void bind_module_model(py::module_& mod) {
               ConductionMaterial cm;
               if (py::isinstance<py::dict>(v)) {
                 const py::dict d = py::cast<py::dict>(v);
+                check_keys(d, {"k", "kx", "ky", "kz", "k1", "capacity"}, "conduction material");
                 const double kk = d.contains("k") ? py::cast<double>(d["k"]) : 1.0;
                 cm.kx = d.contains("kx") ? py::cast<double>(d["kx"]) : kk;
                 cm.ky = d.contains("ky") ? py::cast<double>(d["ky"]) : kk;
@@ -1820,6 +2151,7 @@ void bind_module_model(py::module_& mod) {
             p.fixed = fixed;
             for (const py::handle& h : faces) {
               const py::dict d = py::reinterpret_borrow<py::dict>(h);
+              check_keys(d, {"element", "face", "q", "h", "u_env"}, "conduction face");
               ConductionProblem::Face f;
               f.element = py::cast<Id>(d["element"]);
               f.face = py::cast<int>(d["face"]);
@@ -1831,6 +2163,7 @@ void bind_module_model(py::module_& mod) {
             p.sources = sources;
             for (const py::handle& h : links) {
               const py::dict d = py::reinterpret_borrow<py::dict>(h);
+              check_keys(d, {"a", "b", "k", "u_env"}, "conduction link");
               ConductionProblem::Link l;
               l.a = py::cast<Id>(d["a"]);
               l.b = d.contains("b") ? py::cast<Id>(d["b"]) : 0;
@@ -1911,12 +2244,25 @@ void bind_module_model(py::module_& mod) {
            "A linear combination: `terms` = [(factor, case_id), ...].");
   model_cls.def("validate", &PyModel::validate, "Validate; returns the problems found (empty = sound model).");
   model_cls.def(
+      "_diagnose",
+      [](const PyModel& self, bool mechanism_probe) {
+        static const char* const kinds[] = {"coincident_nodes", "zero_length_bar", "isolated_node", "floating_island",
+                                            "degenerate_property", "mechanism", "indefinite_stiffness"};
+        py::list out;
+        for (const Diagnostic& d : diagnose(*self.solver_model(), mechanism_probe))
+          out.append(py::make_tuple(kinds[static_cast<int>(d.kind)], d.severity == Severity::Error ? "error" : "warning",
+                                    d.nodes, d.bars, d.dof, d.message, d.suggestion));
+        return out;
+      },
+      py::arg("mechanism_probe") = true,
+      "Read accessor of the 2.0 package: the diagnostics of the model (keta/diagnostics.h) as (kind, severity, "
+      "nodes, bars, dof, message, suggestion); the mechanism probe factors K and localizes a mechanism.");
+  model_cls.def(
           "read_results",
           [](const PyModel& self, const std::string& path) {
             ModelPtr model = self.solver_model();
             auto r = engine([&] {
               StaticResults loaded = load_results_file(path).results;
-              // the accessors address the results through this model: same nodes and bars, in order
               auto matches = [&](const CaseResult& c) {
                 if (c.node_disp.size() != model->nodes.size() || c.bars.size() != model->bars.size()) return false;
                 for (std::size_t i = 0; i < c.bars.size(); ++i)
@@ -2043,7 +2389,7 @@ void bind_module_model_2(py::module_& mod) {
             ModelPtr model = self.solver_model();
             const Id id = self.case_or_first(cs);
             CorotOptions o;
-            o.measure = CorotRotationMeasure::Sin;  // sine-form EICR rotations
+            o.measure = CorotRotationMeasure::Sin;
             o.tol_rel = 1e-10;
             o.substeps = std::max(substeps, 1);
             o.max_iterations = max_iterations;
@@ -2103,6 +2449,7 @@ void bind_module_model_2(py::module_& mod) {
           [](const PyModel& self, const std::vector<Id>& nodes, int nx, int ny, const py::dict& response,
              std::array<double, 3> dir) {
             ModelPtr model = self.solver_model();
+            check_keys(response, {"kind", "node", "comp", "bar", "x"}, "influence_surface response");
             const std::string kind = response.contains("kind") ? response["kind"].cast<std::string>() : "displacement";
             ResponseKind rk;
             if (kind == "displacement")
@@ -2128,6 +2475,7 @@ void bind_module_model_2(py::module_& mod) {
           [](const PyModel& self, const std::vector<Id>& nodes, int nx, int ny, const py::dict& response, double y0,
              double y1, bool minimise, double step_y, const std::string& factors) {
             ModelPtr model = self.solver_model();
+            check_keys(response, {"kind", "node", "comp", "bar", "x"}, "lm1_surface response");
             const std::string kind = response.contains("kind") ? response["kind"].cast<std::string>() : "displacement";
             ResponseKind rk;
             if (kind == "displacement")
@@ -2180,7 +2528,6 @@ void bind_module_model_2(py::module_& mod) {
           [](const PyModel& self, const py::list& devices, double dt, int steps, const py::list& cases,
              std::optional<int> ground_dir, std::optional<std::pair<std::vector<double>, std::vector<double>>> ground,
              double rayleigh_a, double rayleigh_b, const std::vector<std::pair<Id, int>>& observe) {
-            // a piecewise-linear time function from (times, values)
             auto table = [](std::vector<double> ts, std::vector<double> vs) {
               if (ts.size() != vs.size() || ts.empty()) throw py::value_error("time function: times and values of one length");
               return std::function<double(double)>([ts, vs](double t) {
@@ -2194,6 +2541,9 @@ void bind_module_model_2(py::module_& mod) {
             std::vector<LinkDevice> devs;
             for (const py::handle& h : devices) {
               const py::dict d = py::reinterpret_borrow<py::dict>(h);
+              check_keys(d, {"link", "comp", "law", "k1", "Qd", "k2", "W", "R", "mu", "dy", "k", "fy", "alpha", "C",
+                             "alpha_c", "v_lin"},
+                         "nonlinear_time_history device");
               auto num = [&](const char* k, double dflt) { return d.contains(k) ? d[k].cast<double>() : dflt; };
               LinkDevice dv;
               dv.link = d["link"].cast<Id>();
@@ -2320,6 +2670,7 @@ void bind_module_model_2(py::module_& mod) {
             std::vector<CorotStage> st;
             for (const py::handle& h : stages) {
               const py::dict d = py::reinterpret_borrow<py::dict>(h);
+              check_keys(d, {"activate", "case", "cable_l0"}, "staged_large_displacements stage");
               CorotStage c;
               if (d.contains("activate")) c.activate = d["activate"].cast<std::vector<Id>>();
               if (d.contains("case")) c.case_id = d["case"].cast<Id>();
@@ -2376,6 +2727,7 @@ void bind_module_model_2(py::module_& mod) {
               VehicleTrain vt;
               for (const py::handle& h : l) {
                 const py::dict d = py::reinterpret_borrow<py::dict>(h);
+                check_keys(d, {"offset", "m_wheel", "m_body", "k", "c"}, "rail_speed_sweep axle");
                 SprungAxle a;
                 a.offset = d["offset"].cast<double>();
                 a.m_wheel = d["m_wheel"].cast<double>();
@@ -2455,6 +2807,7 @@ void bind_module_model_2(py::module_& mod) {
             std::vector<Substructure> ss;
             for (const py::handle& h : subs) {
               const py::dict d = py::reinterpret_borrow<py::dict>(h);
+              check_keys(d, {"bars", "shells", "n_modes"}, "modal_substructured substructure");
               Substructure s;
               if (d.contains("bars")) s.bars = d["bars"].cast<std::vector<Id>>();
               if (d.contains("shells")) s.shells = d["shells"].cast<std::vector<Id>>();
@@ -2537,8 +2890,6 @@ void bind_module_model_2(py::module_& mod) {
             if (cs >= model->cases.size())
               throw py::value_error("psd: load-case index " + std::to_string(cs) + " is out of range (the model has " +
                                     std::to_string(model->cases.size()) + " cases)");
-            // Input PSD: the white level, or the table linearly interpolated
-            // and clamped at both ends.
             std::vector<double> s(freqs.size(), psd.value_or(1.0));
             if (table) {
               const auto& t = *table;
@@ -2641,7 +2992,7 @@ void bind_module_model_2(py::module_& mod) {
             if (self.cables.empty()) throw py::value_error("cable_static: the model carries no cable");
             ModelPtr model = self.solver_model();
             Id id = 0;
-            if (!cs && model->cases.empty()) {  // cables under their own weight alone: an empty case
+            if (!cs && model->cases.empty()) {
               auto mm = std::make_shared<Model>(*model);
               LoadCase lc;
               lc.id = 1;
@@ -2666,13 +3017,18 @@ void bind_module_model_2(py::module_& mod) {
           "Coupled elastic-catenary cables + linear frame statics (non-superposable).");
   model_cls.def(
           "export_script",
-          [](const PyModel& self, const PyResults* results, int stations) {
+          [](const PyModel& self, const PyResults* results, int stations,
+             const std::map<Id, std::string>& case_kinds, const std::string& model_args) {
             ScriptOptions o;
             o.stations_per_bar = stations;
+            o.case_kinds = case_kinds;
+            o.model_args = model_args;
             return engine([&] { return export_script(*self.solver_model(), results ? results->r.get() : nullptr, o); });
           },
           py::arg("results") = py::none(), py::arg("stations") = 11,
-          "The model as a Python script re-solving it (with `results`: asserting the same numbers).");
+          py::arg("case_kinds") = std::map<Id, std::string>{}, py::arg("model_args") = std::string(),
+          "The model as a Python script re-solving it (with `results`: asserting the same numbers), for the "
+          "Python API 2.0 (case_kinds: the kind of each case, model_args: the arguments of keta.Model).");
   model_cls.def("to_json", [](const PyModel& self) { return model_to_json(*self.solver_model()).dump(1); },
            "The model as keta model JSON.");
   model_cls.def_static(
@@ -2682,12 +3038,20 @@ void bind_module_model_2(py::module_& mod) {
           },
           py::arg("text"), "Rebuild a model from to_json output.");
   model_cls.def_property_readonly("node_count", [](const PyModel& s) { return s.m.nodes.size(); });
+  model_cls.def_property_readonly(
+      "case_ids",
+      [](const PyModel& s) {
+        std::vector<Id> v;
+        for (const LoadCase& c : s.m.cases) v.push_back(c.id);
+        return v;
+      },
+      "Ids of the load cases, in increasing order (a case= naming a new id creates it).");
   model_cls.def_property_readonly("bar_count", [](const PyModel& s) { return s.m.bars.size(); });
   model_cls.def("__repr__", &PyModel::repr);
+  bind_read_accessors(model_cls);
 }
 
 void bind_module_statics(py::module_& mod) {
-  // ---------------- static results ----------------
   py::class_<PyResults>(mod, "Results", "All analysis results (every case and combination).")
       .def(
           "save",
@@ -2737,6 +3101,12 @@ void bind_module_statics(py::module_& mod) {
     py::class_<PyCaseResult> cr(mod, "CaseResult", "One case's (or combination's) results.");
     bind_case_accessors(cr, [](const PyCaseResult& s) { return std::pair<ModelPtr, const CaseResult&>(s.model, s.get()); },
                         "end_forces");
+    cr.def_property_readonly("id", [](const PyCaseResult& s) { return s.get().id; },
+                             "Id of the load case (or of the combination).");
+    cr.def_property_readonly("name", [](const PyCaseResult& s) { return s.get().name; },
+                             "Name of the load case (or of the combination); empty when unnamed.");
+    cr.def_property_readonly("is_combination", [](const PyCaseResult& s) { return s.combo; },
+                             "True for a combination's results.");
     cr.def("__repr__", [](const PyCaseResult& s) {
       const CaseResult& c = s.get();
       return "<keta.CaseResult '" + (c.name.empty() ? std::to_string(c.id) : c.name) + "': " +
@@ -2744,7 +3114,6 @@ void bind_module_statics(py::module_& mod) {
     });
   }
 
-  // ---------------- buckling ----------------
   py::class_<PyBuckling>(mod, "Buckling", "Linear buckling: critical load factors and unit-crest modes.")
       .def_property_readonly("factors", [](const PyBuckling& s) { return s.r->load_factors; })
       .def_property_readonly("n_modes", [](const PyBuckling& s) { return s.r->modes.size(); })
@@ -2764,7 +3133,6 @@ void bind_module_statics(py::module_& mod) {
                " mode(s)>";
       });
 
-  // ---------------- second order ----------------
   {
     py::class_<PySecondOrder> so(mod, "SecondOrder", "Second-order (P-Delta) results of one case.");
     so.def_property_readonly("iterations", [](const PySecondOrder& s) { return s.r->iterations; });
@@ -2787,7 +3155,6 @@ void bind_module_statics(py::module_& mod) {
         "bar_end_forces");
   }
 
-  // ---------------- nonlinear ----------------
   py::class_<PyNonlinear>(mod, "Nonlinear", "Converged large-displacement state of one case.")
       .def_property_readonly("iterations", [](const PyNonlinear& s) { return s.r->iterations; })
       .def(
@@ -2833,7 +3200,6 @@ void bind_module_statics(py::module_& mod) {
                " iteration(s), " + std::to_string(s.model->nodes.size()) + " nodes>";
       });
 
-  // ---------------- arc length ----------------
   py::class_<PyArcTrace>(mod, "ArcTrace", "An arc-length equilibrium path.")
       .def_property_readonly("n_points", [](const PyArcTrace& s) { return s.r->points.size(); })
       .def("lambdas",
@@ -2884,7 +3250,6 @@ void bind_module_statics(py::module_& mod) {
                ", " + fmt("%.4f", hi) + "], " + std::to_string(crossings) + " crossing(s)>";
       });
 
-  // ---------------- modal ----------------
   {
     auto ext = [](const SurfaceExtremes& e) {
       py::dict d;
@@ -2900,6 +3265,42 @@ void bind_module_statics(py::module_& mod) {
       return ws;
     };
     py::class_<InfluenceSurface>(mod, "InfluenceSurface", "Influence surface on a plan-rectangular grid (bilinear).")
+        .def_static(
+            "from_grid",
+            [](const std::vector<double>& x, const std::vector<double>& y, const std::vector<std::vector<double>>& eta) {
+              auto increasing = [](const std::vector<double>& v) {
+                for (std::size_t k = 0; k < v.size(); ++k) {
+                  if (!std::isfinite(v[k])) return false;
+                  if (k > 0 && !(v[k] > v[k - 1])) return false;
+                }
+                return true;
+              };
+              if (x.size() < 2 || y.size() < 2)
+                throw py::value_error("InfluenceSurface.from_grid: at least two abscissae x and two ordinates y");
+              if (!increasing(x) || !increasing(y))
+                throw py::value_error("InfluenceSurface.from_grid: x and y must be finite and strictly increasing");
+              if (eta.size() != y.size())
+                throw py::value_error("InfluenceSurface.from_grid: eta must have one row per ordinate y");
+              InfluenceSurface s;
+              s.nx = static_cast<int>(x.size());
+              s.ny = static_cast<int>(y.size());
+              s.x = x;
+              s.y = y;
+              s.eta.reserve(x.size() * y.size());
+              for (const auto& row : eta) {
+                if (row.size() != x.size())
+                  throw py::value_error("InfluenceSurface.from_grid: every row of eta must have one value per abscissa x");
+                for (double v : row) {
+                  if (!std::isfinite(v)) throw py::value_error("InfluenceSurface.from_grid: eta must be finite");
+                  s.eta.push_back(v);
+                }
+              }
+              return s;
+            },
+            py::arg("x"), py::arg("y"), py::arg("eta"),
+            "A surface from tabulated ordinates: eta[j][i] at (x[i], y[j]), the layout of the eta property (rows along "
+            "y); x and y strictly increasing. Lets a surface computed elsewhere (a plate series, measurements) use the "
+            "placement engines of this class.")
         .def_readonly("x", &InfluenceSurface::x)
         .def_readonly("y", &InfluenceSurface::y)
         .def_property_readonly("eta",
@@ -2969,6 +3370,7 @@ void bind_module_statics(py::module_& mod) {
                 else if (f != "class1") throw py::value_error("load_group: factors 'class1', 'class2' or dict(aQ, aq1, aq_other)");
               } else {
                 const py::dict d = factors.cast<py::dict>();
+                check_keys(d, {"aQ", "aq1", "aq_other"}, "load_group factors");
                 const auto aQ = d["aQ"].cast<std::array<double, 3>>();
                 for (int k = 0; k < 3; ++k) o.factors.aQ[k] = aQ[static_cast<std::size_t>(k)];
                 o.factors.aq1 = d["aq1"].cast<double>();
@@ -3074,7 +3476,6 @@ void bind_module_statics(py::module_& mod) {
                " mode(s)>";
       });
 
-  // ---------------- cable statics ----------------
   {
     py::class_<PyCableStatic> cs(mod, "CableStatic", "Cable + frame equilibrium (non-superposable).");
     auto cable_of = [](const PyCableStatic& s, Id id) {
@@ -3082,7 +3483,6 @@ void bind_module_statics(py::module_& mod) {
         if (cid == id) return bi;
       throw py::key_error("no cable " + std::to_string(id));
     };
-    // The cable's catenary at its converged (deformed) anchors.
     auto catenary = [](const PyCableStatic& s, std::size_t bi) {
       const Model& m = *s.model;
       const Bar& b = m.bars[bi];
@@ -3143,7 +3543,6 @@ void bind_module_statics(py::module_& mod) {
 }
 
 void bind_module_dynamics(py::module_& mod) {
-  // ---------------- harmonic ----------------
   py::class_<PyHarmonic>(mod, "Harmonic", "Steady-state frequency response by modal superposition.")
       .def("freqs", [](const PyHarmonic& s) { return s.r->freqs_hz; })
       .def_property_readonly("omegas", [](const PyHarmonic& s) { return s.r->omegas; })
@@ -3220,7 +3619,6 @@ void bind_module_dynamics(py::module_& mod) {
                ", " + fmt("%.3f", f.empty() ? 0 : f.back()) + "] Hz, " + std::to_string(s.r->omegas.size()) + " mode(s)>";
       });
 
-  // ---------------- PSD ----------------
   py::class_<PyPsd>(mod, "Psd", "Random (PSD) response.")
       .def("freqs", [](const PyPsd& s) { return s.r->freqs_hz; })
       .def("input_psd", [](const PyPsd& s) { return s.input; })
@@ -3295,7 +3693,6 @@ void bind_module_dynamics(py::module_& mod) {
                ", " + fmt("%.3f", f.empty() ? 0 : f.back()) + "] Hz, " + std::to_string(s.h->omegas.size()) + " mode(s)>";
       });
 
-  // ---------------- spectrum ----------------
   py::class_<PySpectrum>(mod, "Spectrum", "Response-spectrum results in one direction.")
       .def_property_readonly("dir", [](const PySpectrum& s) { return s.dir; })
       .def_property_readonly("n_modes", [](const PySpectrum& s) { return s.r->frequencies_hz.size(); })
@@ -3348,7 +3745,6 @@ void bind_module_dynamics(py::module_& mod) {
 }
 
 void bind_module_ec2(py::module_& mod) {
-  // ---------------- EN 1992 design drivers ----------------
   mod.def(
       "rc_design_section",
       [](const std::vector<std::vector<std::pair<double, double>>>& rings,
@@ -3477,6 +3873,8 @@ void bind_module_ec2(py::module_& mod) {
         in.emb_right = emb_right;
         for (const py::handle& h : decks) {
           const py::dict d = py::reinterpret_borrow<py::dict>(h);
+          check_keys(d, {"length", "A", "I", "E", "alpha", "e_track", "e_bearing", "k_left", "k_right", "dT"},
+                     "track_bridge deck");
           auto get = [&](const char* k, double dflt) { return d.contains(k) ? d[k].cast<double>() : dflt; };
           TrackDeck td;
           td.length = get("length", 0);
@@ -3491,6 +3889,8 @@ void bind_module_ec2(py::module_& mod) {
           td.dT = get("dT", 0);
           in.decks.push_back(td);
         }
+        check_keys(train, {"length", "horizontal", "vertical", "forward", "front_first", "front_last", "positions"},
+                   "track_bridge train");
         auto tget = [&](const char* k, double dflt) { return train.contains(k) ? train[k].cast<double>() : dflt; };
         TrainPass t;
         t.length = tget("length", 300);
@@ -3575,6 +3975,8 @@ void bind_module_ec2(py::module_& mod) {
         Id k = 1;
         for (const py::handle& h : actions) {
           const py::dict d = py::reinterpret_borrow<py::dict>(h);
+          check_keys(d, {"case", "name", "kind", "gamma_sup", "gamma_inf", "psi0", "psi1", "psi2", "exclusive", "may_lead"},
+                     "combine_extreme action");
           CombAction a;
           a.case_id = d.contains("case") ? d["case"].cast<Id>() : k;
           ++k;
@@ -3593,6 +3995,8 @@ void bind_module_ec2(py::module_& mod) {
           a.may_lead = d.contains("may_lead") ? d["may_lead"].cast<bool>() : true;
           A.push_back(a);
         }
+        check_keys(rules, {"gamma_G_sup", "gamma_G_inf", "gamma_set_sup", "gamma_set_inf", "xi", "eq610ab"},
+                   "combine_extreme rules");
         CombinationRules r;
         auto num = [&](const char* key, double& v) {
           if (rules.contains(key)) v = rules[key].cast<double>();
@@ -3682,8 +4086,8 @@ void bind_module_ec2(py::module_& mod) {
 }
 
 void bind_module_ec4(py::module_& mod) {
-  // ---------------- EN 1994 ----------------
   auto steel_of = [](const py::dict& d) {
+    check_keys(d, {"h", "b", "tw", "tf", "r", "A", "Wpl", "I", "fy", "gM0", "E"}, "ec4 steel");
     ec4::SteelI s;
     auto get = [&](const char* k, double dflt) { return d.contains(k) ? d[k].cast<double>() : dflt; };
     s.h = get("h", 0);
@@ -3700,6 +4104,7 @@ void bind_module_ec4(py::module_& mod) {
     return s;
   };
   auto slab_of = [](const py::dict& d) {
+    check_keys(d, {"hs", "hp", "fck", "gamma_c"}, "ec4 slab");
     ec4::Slab s;
     auto get = [&](const char* k, double dflt) { return d.contains(k) ? d[k].cast<double>() : dflt; };
     s.hs = get("hs", 0);
@@ -3808,6 +4213,27 @@ void bind_module_ec4(py::module_& mod) {
 
 PYBIND11_MODULE(_keta, mod) {
   mod.doc() = "keta — bar-structure analysis kernel (C++), Python scripting surface";
+  g_mechanism_error = PyErr_NewExceptionWithDoc(
+      "keta._keta.MechanismError", "The stiffness is singular: the model contains a mechanism (.node, .dof).",
+      PyExc_ValueError, nullptr);
+  g_convergence_error = PyErr_NewExceptionWithDoc(
+      "keta._keta.ConvergenceError",
+      "An iterative analysis did not converge (.iterations, .residual, .load_factor, .criterion).", PyExc_ValueError,
+      nullptr);
+  g_unknown_key_error = PyErr_NewExceptionWithDoc(
+      "keta._keta.UnknownKeyError", "A key a parameter mapping does not have.", PyExc_ValueError, nullptr);
+  mod.add_object("_UnknownKeyError", g_unknown_key_error);
+  mod.add_object("_MechanismError", g_mechanism_error);
+  mod.add_object("_ConvergenceError", g_convergence_error);
+  py::register_exception_translator([](std::exception_ptr p) {
+    try {
+      if (p) std::rethrow_exception(p);
+    } catch (const MechanismError& e) {
+      set_typed_error(e);
+    } catch (const ConvergenceError& e) {
+      set_typed_error(e);
+    }
+  });
 
   bind_module_model(mod);
   bind_module_model_2(mod);
@@ -3819,7 +4245,7 @@ PYBIND11_MODULE(_keta, mod) {
   bind_traffic(mod);
   bind_wind(mod);
   bind_fire(mod);
-  bind_st1(mod);
+  bind_legacy(mod);
   bind_stability(mod);
   bind_creep(mod);
   bind_rc(mod);

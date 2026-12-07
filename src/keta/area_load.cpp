@@ -9,7 +9,6 @@ namespace {
 using P2 = Eigen::Vector2d;
 double cross2(const P2& a, const P2& b) { return a.x() * b.y() - a.y() * b.x(); }
 
-// clip a convex CCW polygon by the half-plane a . p <= c
 std::vector<P2> clip_half(const std::vector<P2>& poly, const P2& a, double c) {
   std::vector<P2> out;
   for (std::size_t i = 0; i < poly.size(); ++i) {
@@ -20,7 +19,6 @@ std::vector<P2> clip_half(const std::vector<P2>& poly, const P2& a, double c) {
   }
   return out;
 }
-// the interval of the line {o + lambda dir} inside a convex polygon (empty: lo > hi)
 void chord(const std::vector<P2>& poly, const P2& o, const P2& dir, double& lo, double& hi) {
   lo = -1e300;
   hi = 1e300;
@@ -28,7 +26,6 @@ void chord(const std::vector<P2>& poly, const P2& o, const P2& dir, double& lo, 
   for (std::size_t i = 0; i < n; ++i) {
     const P2 &a = poly[i], &b = poly[(i + 1) % n];
     const P2 e = b - a;
-    // inside: cross(e, p - a) >= 0 (CCW)
     const double c0 = cross2(e, o - a), c1 = cross2(e, dir);
     if (c1 == 0) {
       if (c0 < -1e-12 * e.norm() * (o - a).norm()) {
@@ -45,14 +42,13 @@ void chord(const std::vector<P2>& poly, const P2& o, const P2& dir, double& lo, 
       hi = std::min(hi, t);
   }
 }
-}  // namespace
+}
 
 std::vector<Load> area_load_to_bars(const Model& model, const AreaLoadZone& z) {
   model.index();
   const std::size_t n = z.poly.size();
   require(n >= 3, "area load: a panel needs 3 vertices at least");
   require(z.q.allFinite(), "area load: non-finite load");
-  // plane: Newell normal, (e1, e2) in it
   Vec3 nrm = Vec3::Zero();
   for (std::size_t i = 0; i < n; ++i) nrm += z.poly[i].cross(z.poly[(i + 1) % n]);
   require(nrm.norm() > 0, "area load: degenerate panel");
@@ -64,7 +60,7 @@ std::vector<Load> area_load_to_bars(const Model& model, const AreaLoadZone& z) {
   for (const Vec3& p : z.poly)
     require(std::fabs((p - o).dot(nrm)) <= 1e-9 * size, "area load: the panel vertices are not coplanar");
   std::vector<P2> P;
-  for (const Vec3& p : z.poly) P.emplace_back((p - o).dot(e1), (p - o).dot(e2));  // CCW about nrm
+  for (const Vec3& p : z.poly) P.emplace_back((p - o).dot(e1), (p - o).dot(e2));
   for (std::size_t i = 0; i < n; ++i)
     require(cross2(P[(i + 1) % n] - P[i], P[(i + 2) % n] - P[(i + 1) % n]) >= -1e-12 * size * size,
             "area load: the panel must be convex");
@@ -74,7 +70,6 @@ std::vector<Load> area_load_to_bars(const Model& model, const AreaLoadZone& z) {
     require(d2.norm() > 1e-12 * z.span.norm(), "area load: the span direction is normal to the panel");
     d2.normalize();
   }
-  // candidate bars
   std::vector<const Bar*> cand;
   for (const Bar& b : model.bars)
     if (z.bars.empty() || std::find(z.bars.begin(), z.bars.end(), b.id) != z.bars.end()) cand.push_back(&b);
@@ -84,8 +79,7 @@ std::vector<Load> area_load_to_bars(const Model& model, const AreaLoadZone& z) {
     const P2 a = P[k], b = P[(k + 1) % n];
     const double len = (b - a).norm();
     if (len <= tol) continue;
-    const P2 t = (b - a) / len, nn(-t.y(), t.x());  // inward normal (CCW)
-    // breakpoints s and depths h(s)
+    const P2 t = (b - a) / len, nn(-t.y(), t.x());
     std::vector<double> sv{0.0, len};
     std::vector<P2> region;
     if (z.mode == AreaLoadZone::Mode::TwoWay) {
@@ -96,16 +90,13 @@ std::vector<Load> area_load_to_bars(const Model& model, const AreaLoadZone& z) {
         const double lf = (bf - af).norm();
         if (lf <= tol) continue;
         const P2 tf = (bf - af) / lf, nf(-tf.y(), tf.x());
-        if ((nf - nn).norm() < 1e-14) continue;  // collinear edges: the same distance
-        // nn . (p - a) <= nf . (p - af)
+        if ((nf - nn).norm() < 1e-14) continue;
         region = clip_half(region, nn - nf, nn.dot(a) - nf.dot(af));
       }
       for (const P2& v : region) sv.push_back(t.dot(v - a));
     } else {
-      if (std::fabs(cross2(d2, t)) < 1e-12) continue;  // an edge along the span takes nothing
-      // the line through each panel vertex along d meets the edge at s
+      if (std::fabs(cross2(d2, t)) < 1e-12) continue;
       for (const P2& v : P) {
-        // a + s t = v + mu d  ->  s = cross(v - a, d) / cross(t, d)
         sv.push_back(cross2(v - a, d2) / cross2(t, d2));
       }
     }
@@ -126,7 +117,6 @@ std::vector<Load> area_load_to_bars(const Model& model, const AreaLoadZone& z) {
     };
     std::vector<double> hv;
     for (double s : s2) hv.push_back(depth(s));
-    // the bars on the edge, and their coverage
     std::vector<std::pair<double, double>> covered;
     for (const Bar* bar : cand) {
       const Vec3 xi = model.node(bar->ni).x, xj = model.node(bar->nj).x;
@@ -140,13 +130,11 @@ std::vector<Load> area_load_to_bars(const Model& model, const AreaLoadZone& z) {
       covered.emplace_back(lo, hi);
       const double L = std::fabs(sb - sa);
       auto xbar = [&](double s) { return std::clamp(sa < sb ? s - sa : sa - s, 0.0, L); };
-      // pieces between the breakpoints inside [lo, hi]
       std::vector<double> cuts{lo};
       for (double s : s2)
         if (s > lo + tol && s < hi - tol) cuts.push_back(s);
       cuts.push_back(hi);
       auto h_at = [&](double s) {
-        // piecewise linear interpolation of (s2, hv)
         std::size_t i = 0;
         while (i + 2 < s2.size() && s > s2[i + 1]) ++i;
         const double u = s2[i + 1] > s2[i] ? (s - s2[i]) / (s2[i + 1] - s2[i]) : 0.0;
@@ -165,7 +153,6 @@ std::vector<Load> area_load_to_bars(const Model& model, const AreaLoadZone& z) {
         out.push_back(Load::linear(bar->id, q0, q1, LoadFrame::Global, x0, x1));
       }
     }
-    // every loaded stretch of the edge must be carried
     std::sort(covered.begin(), covered.end());
     double reach = 0;
     for (const auto& [lo, hi] : covered) {
@@ -180,4 +167,4 @@ std::vector<Load> area_load_to_bars(const Model& model, const AreaLoadZone& z) {
   return out;
 }
 
-}  // namespace keta
+}

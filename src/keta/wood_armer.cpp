@@ -13,8 +13,6 @@ void check_alpha(double alpha) {
           "wood_armer: the angle between the two bar directions must lie in (0, pi)");
 }
 
-// cos / sin of the bar angle; cos(pi/2) rounds to 6e-17, snapped to the exact
-// orthogonal mesh so that orthogonal designs carry no spurious coupling.
 void trig(double alpha, double& ca, double& sa) {
   ca = std::cos(alpha);
   sa = std::sin(alpha);
@@ -24,7 +22,6 @@ void trig(double alpha, double& ca, double& sa) {
   }
 }
 
-// Capacity tensor X e1 e1' + Y a a' of the two layers.
 void capacity_tensor(double X, double Y, double alpha, double& c11, double& c22, double& c12) {
   double ca, sa;
   trig(alpha, ca, sa);
@@ -37,7 +34,7 @@ double min_eig(double a, double b, double c) {
   return 0.5 * (a + b) - std::sqrt(0.25 * (a - b) * (a - b) + c * c);
 }
 
-}  // namespace
+}
 
 void rotate2(double& a, double& b, double& c, double beta) {
   const double cs = std::cos(beta), sn = std::sin(beta);
@@ -54,7 +51,6 @@ TwoWaySteel two_way_design(double sxx, double syy, double sxy, double alpha) {
   double ca, sa;
   trig(alpha, ca, sa);
   const double cot = ca / sa;
-  // S' = T^-1 S T^-T, T = [e1 a]
   const double p11 = sxx - 2 * sxy * cot + syy * cot * cot;
   const double p12 = (sxy - syy * cot) / sa;
   const double p22 = syy / (sa * sa);
@@ -64,7 +60,7 @@ TwoWaySteel two_way_design(double sxx, double syy, double sxy, double alpha) {
   r.y = p22 + t;
   if (r.x < 0) {
     r.x = 0;
-    r.y = p22 + p12 * p12 / -p11;  // p11 < -t <= 0
+    r.y = p22 + p12 * p12 / -p11;
   } else if (r.y < 0) {
     r.y = 0;
     r.x = p11 + p12 * p12 / -p22;
@@ -133,7 +129,6 @@ double face_utilisation(double sxx, double syy, double sxy, double cx, double cy
     const double f1 = l * c11 - sxx, f2 = l * c22 - syy, h = l * c12 - sxy;
     return f1 >= -eps * sc && f2 >= -eps * sc && f1 * f2 - h * h >= -eps * sc * sc;
   };
-  // candidates: 0, the diagonal roots, the roots of det(l C - S) = 0
   std::vector<double> cand{0.0};
   if (c11 > 0) cand.push_back(sxx / c11);
   if (c22 > 0) cand.push_back(syy / c22);
@@ -162,10 +157,8 @@ double face_utilisation(double sxx, double syy, double sxy, double cx, double cy
       break;
     }
   if (theta && std::isfinite(lam) && lam > 0) {
-    // the critical normal: the null direction of lam C - S
     const double a = lam * c11 - sxx, b = lam * c22 - syy, c = lam * c12 - sxy;
     const double e = min_eig(a, b, c);
-    // eigenvector of [[a, c], [c, b]] for e: (c, e - a) or (e - b, c)
     double nx = c, ny = e - a;
     if (std::hypot(nx, ny) < std::hypot(e - b, c)) {
       nx = e - b;
@@ -207,4 +200,4 @@ ClarkNielsenForces clark_nielsen(double nx, double ny, double nxy, double mx, do
   return r;
 }
 
-}  // namespace keta
+}

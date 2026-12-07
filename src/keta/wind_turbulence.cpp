@@ -63,8 +63,6 @@ Eigen::MatrixXd cross_spectral_matrix(const TurbulenceModel& m, const std::vecto
   return S;
 }
 
-// ---------------- admittance ----------------
-
 std::complex<double> theodorsen_exact(double K) {
   require(K > 0, "Theodorsen: K > 0");
   const std::complex<double> H0(std::cyl_bessel_j(0.0, K), -std::cyl_neumann(0.0, K));
@@ -100,7 +98,7 @@ double Admittance::chi2(double K) const {
 
 double Admittance::chi2_at(double n, double B, double U) const {
   require(n >= 0 && B > 0 && U > 0, "admittance: n >= 0, B > 0, U > 0");
-  return chi2(kPi * n * B / U);  // K = omega (B/2) / U
+  return chi2(kPi * n * B / U);
 }
 
-}  // namespace keta
+}

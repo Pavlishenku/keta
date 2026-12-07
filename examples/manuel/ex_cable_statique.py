@@ -1,18 +1,19 @@
 # Câble de précontrainte dans un cas de charge statique : tracé parabolique exact, poutre isostatique.
 import keta
+from keta.params import Friction, Tendon, TendonSegment
 
 L, P, f = 20.0, 2e6, 0.5
 m = keta.Model()
-nd = [m.add_node(L * i / 8, 0, 0) for i in range(9)]
-s = m.add_section_rect(b=0.6, h=1.2)
-b = [m.add_beam(nd[i], nd[i + 1], s, m.concrete()) for i in range(8)]
-m.add_support(nd[0], dx=True, dy=True, dz=True, rx=True, rz=True)
-m.add_support(nd[-1], dy=True, dz=True, rz=True)
+poutre = m.bars.line((0, 0, 0), (L, 0, 0), n=8, section=m.sections.rect(0.6, 1.2), material=m.materials.concrete())
+nd, b = poutre.nodes, poutre.bars
+m.supports.add(nd[0], block="dx dy dz rx rz")
+m.supports.add(nd[-1], block="dy dz rz")
 # e(s) = -4 f s (L - s) / L2 : un seul segment cubique (c0, c1, c2, c3)
-cable = m.add_tendon(b, P0=P, segments=[dict(s0=0.0, s1=L, cz=(0.0, -4 * f / L, 4 * f / L**2))],
-                     mu=0.0, k=0.0, slip=0.0)
-print("charges équivalentes ajoutées :", m.add_tendon_loads(cable, case=1))
-c = m.analyze().case(1)
-mi = c.bar_forces(b[3])[-1]
-print(f"mi-portée : N = {mi[1] / 1e3:.1f} kN, My = {mi[5] / 1e3:.1f} kN.m (P f = {P * f / 1e3:.1f})")
-print(f"réaction verticale en A = {abs(dict(c.reactions())[nd[0]][2]):.3f} N (isostatique : 0)")
+cable = m.tendons.add(b, Tendon(P0=P, segments=(TendonSegment(0.0, L, cz=(0.0, -4 * f / L, 4 * f / L**2)),),
+                                friction=Friction(mu=0.0, k=0.0, slip=0.0)))
+Pr = m.cases.add("précontrainte", kind="permanent")
+print("charges équivalentes ajoutées :", Pr.tendon(cable))
+c = m.analyze()[Pr]
+mi = c.forces(b[3]).at(xi=1.0)
+print(f"mi-portée : N = {mi.N / 1e3:.1f} kN, My = {mi.My / 1e3:.1f} kN.m (P f = {P * f / 1e3:.1f})")
+print(f"réaction verticale en A = {abs(c.reactions[nd[0]].fz):.3f} N (isostatique : 0)")

@@ -2,31 +2,34 @@
 # decreasing section, compressed by a vertical force at the top.
 import math
 import keta
+from keta.kinds import CaseKind
+from keta.units import GPa, kN
 
-E = 206e9
+E = 206 * GPa
 SEGMENTS = [  # (length [m], area [m2], inertia 1 [m4], inertia 2 [m4]), from the foot to the top
     (15.3, 0.0906, 0.04326, 0.03466), (15.5, 0.0645, 0.02609, 0.02281),
     (15.4, 0.0529, 0.01906, 0.01703), (15.6, 0.0478, 0.01441, 0.01335),
     (15.4, 0.0415, 0.01039, 0.01043), (15.3, 0.0346, 0.00749, 0.00756),
     (15.1, 0.0296, 0.00541, 0.00560), (14.8, 0.0302, 0.00463, 0.00489)]
 
-def keta_pcr(n, subdivision=4):
+def keta_pcr(n: int, subdivision: int = 4) -> float:
     m = keta.Model()
-    steel = m.add_material(e=E, nu=0.3)
-    foot = m.add_node(0, 0, 0)
-    m.fix(foot)
+    steel = m.materials.add(E=E, nu=0.3)
+    foot = m.nodes.add(0, 0, 0)
+    m.supports.fix(foot)
     z, prev = 0.0, foot
     for L, A, I1, I2 in SEGMENTS[:n]:
-        sec = m.add_section_props(sx=A, iy=I1, iz=I2, ix=I1 + I2)
+        sec = m.sections.props(A=A, Iy=I1, Iz=I2, J=I1 + I2)
         for _ in range(subdivision):                # 4 bars per segment
             z += L / subdivision
-            nn = m.add_node(0, 0, z)
-            m.add_beam(prev, nn, sec, steel)
+            nn = m.nodes.add(0, 0, z)
+            m.bars.add(prev, nn, section=sec, material=steel)
             prev = nn
-    m.add_point_load(prev, fz=-1e3)                 # 1 kN: the critical factor is Pcr in kN
-    return m.buckling(n_modes=1).factors[0]
+    P = m.cases.add("compression", kind=CaseKind.VARIABLE)
+    P.point(prev, fz=-1 * kN)                       # 1 kN: the critical factor is Pcr in kN
+    return float(m.stability.buckling(P, n_modes=1).factors[0])
 
-def residual(P, n, plane):
+def residual(P: float, n: int, plane: int) -> float:
     # u = top offset - deflection: u'' + (P / EI) u = 0 in each segment,
     # u = 1 and u' = 0 at the foot (fixed), u = 0 at the top (point of application of P)
     u, du = 1.0, 0.0
@@ -36,7 +39,7 @@ def residual(P, n, plane):
         u, du = u * c + du / k * s, -u * k * s + du * c
     return u
 
-def pcr_exact(n):
+def pcr_exact(n: int) -> float:
     values = []
     for plane in (0, 1):                            # each of the two principal planes
         P = 1e3

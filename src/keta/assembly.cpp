@@ -13,12 +13,9 @@
 namespace keta {
 
 Mat12 bar_ke_assembled(const Model& model, const BarElement& el) {
-  if (model.tapered.empty()) return el.ke();  // fast, bit-identical default path
+  if (model.tapered.empty()) return el.ke();
   const TaperedBar* tb = model.tapered_of(el.bar().id);
   if (!tb) return el.ke();
-  // No release is allowed on a tapered bar (Model::validate), so `k_local()`
-  // IS the raw prismatic member block: subtracting it and adding the tapered
-  // one keeps the eccentricity transform and the Winkler bed untouched.
   return el.ke() + el.T().transpose() * (tb->ke - el.k_local()) * el.T();
 }
 
@@ -28,7 +25,7 @@ Mat3 skew(const Vec3& a) {
   S << 0, -a.z(), a.y(), a.z(), 0, -a.x(), -a.y(), a.x(), 0;
   return S;
 }
-}  // namespace
+}
 
 LinkElem link_element(const Model& model, const ElasticLink& l) {
   LinkElem e;
@@ -42,7 +39,6 @@ LinkElem link_element(const Model& model, const ElasticLink& l) {
     R = *l.axes;
   else if ((xj - xi).norm() > 1e-12)
     R = bar_rotation(xi, xj, l.roll);
-  // global relative motion at P: u + theta x a = u - [a]x theta
   Eigen::Matrix<double, 6, 12> Bg = Eigen::Matrix<double, 6, 12>::Zero();
   Bg.block<3, 3>(0, 0) = -Mat3::Identity();
   Bg.block<3, 3>(0, 3) = skew(P - xi);
@@ -69,8 +65,6 @@ bool links_have_arms(const Model& model) {
 }
 
 namespace {
-// Resolved master-slave expressions of the rigid links over non-slave full
-// DOFs (chains substituted, cycles and double constraints rejected).
 std::vector<LinkReduction::Expr> rigid_link_expressions(const Model& model, const DofMap& d) {
   const std::size_t nfull = static_cast<std::size_t>(kDofPerNode) * static_cast<std::size_t>(d.n_nodes);
   std::vector<std::vector<std::pair<int, double>>> raw(nfull);
@@ -82,8 +76,7 @@ std::vector<LinkReduction::Expr> rigid_link_expressions(const Model& model, cons
     for (Id sid : l.slaves) {
       const int sn = model.node_index(sid);
       const Vec3 r = model.node(sid).x - xm;
-      // theta x r rows: x: ty rz - tz ry; y: tz rx - tx rz; z: tx ry - ty rx
-      const Mat3 C = -skew(r);  // (theta x r) = -[r]x theta
+      const Mat3 C = -skew(r);
       for (int c = 0; c < 6; ++c) {
         if (!l.dofs[static_cast<std::size_t>(c)]) continue;
         const std::size_t f = static_cast<std::size_t>(d.full(sn, c));
@@ -103,7 +96,6 @@ std::vector<LinkReduction::Expr> rigid_link_expressions(const Model& model, cons
       }
     }
   }
-  // general constraints: the first term's DOF eliminated
   auto eliminate = [&](std::size_t f, const std::string& who) {
     require(!is_slave[f], who + ": its eliminated DOF already carries a constraint");
     require(!d.blocked[f], who + ": its eliminated DOF is supported");
@@ -119,14 +111,6 @@ std::vector<LinkReduction::Expr> rigid_link_expressions(const Model& model, cons
       if (t.coef != 0) raw[f].emplace_back(d.full(model.node_index(t.node), t.comp), -t.coef / t0.coef);
     }
   }
-  // skew supports: a_k . u = 0 per blocked local component. The blocked rows
-  // of the translations (then of the rotations) are brought to reduced row
-  // echelon form over the node's still-free global components, the pivot
-  // of each row the largest one left (partial pivoting): each row then
-  // eliminates its pivot component and holds none of the other pivots, so
-  // two blocked rotated directions (a guide and a longitudinal stop in a
-  // plan frame) make no cyclic chain. A single row per group is the plain
-  // largest-component elimination.
   for (const SkewSupport& sk : model.skew_supports) {
     const std::string who = "skew support " + std::to_string(sk.id);
     const int ni = model.node_index(sk.node);
@@ -164,7 +148,7 @@ std::vector<LinkReduction::Expr> rigid_link_expressions(const Model& model, cons
       }
     }
   }
-  std::vector<char> state(nfull, 0);  // 0 raw, 1 resolving, 2 resolved
+  std::vector<char> state(nfull, 0);
   std::vector<std::vector<std::pair<int, double>>> res(nfull);
   std::function<const std::vector<std::pair<int, double>>&(int)> resolve =
       [&](int f) -> const std::vector<std::pair<int, double>>& {
@@ -191,7 +175,7 @@ std::vector<LinkReduction::Expr> rigid_link_expressions(const Model& model, cons
     if (is_slave[f]) out.push_back({static_cast<int>(f), resolve(static_cast<int>(f))});
   return out;
 }
-}  // namespace
+}
 
 SpMat LinkReduction::reduce(const SpMat& A) const {
   SpMat r = (T.transpose() * A * T).pruned();
@@ -216,7 +200,7 @@ Assembled assemble_elements(const Model& model, bool links_supported, const std:
   Assembled out;
   out.elements.reserve(model.bars.size());
   for (const Bar& b : model.bars) out.elements.emplace_back(model, b);
-  out.shells = shell_elems(model);  // empty in a bar-only model
+  out.shells = shell_elems(model);
 
   int nn = static_cast<int>(model.nodes.size());
   DofMap& d = out.dofs;
@@ -231,25 +215,16 @@ Assembled assemble_elements(const Model& model, bool links_supported, const std:
       if (s.spring[static_cast<std::size_t>(c)] != 0)
         out.spring[static_cast<std::size_t>(d.full(ni, c))] += s.spring[static_cast<std::size_t>(c)];
     }
-    // ST1 APPUI EL: full 6x6 elastic support, rotated to the global frame.
     if (s.spring6 && s.spring6->squaredNorm() > 0)
       out.spring6.emplace_back(ni, support_stiffness_global(s));
   }
 
-  // Zero-stiffness auto-fix: accumulate element diagonal contributions; a DOF
-  // with an exactly-zero total (element diagonals are non-negative) and no
-  // spring is eliminated as if supported, and reported.
   std::vector<double> diag(static_cast<std::size_t>(kDofPerNode) * nn, 0.0);
-  // A full 6x6 elastic support is stiffness too: its diagonal keeps the
-  // auto-fix pass from eliminating the DOFs it braces.
   for (const auto& [sni, k6] : out.spring6)
     for (int c = 0; c < 6; ++c) diag[static_cast<std::size_t>(d.full(sni, c))] += k6(c, c);
   for (std::size_t e = 0; e < out.elements.size(); ++e) {
     const Bar& b = model.bars[e];
     if (b.kind == BarKind::Cable) {
-      // A cable contributes translational stiffness at solve time; pre-mark
-      // its anchors' translations as stiffness sources (rotations stay free
-      // to be auto-fixed — a cable carries no moment).
       for (Id nid : {b.ni, b.nj}) {
         int ni = model.node_index(nid);
         for (int c = 0; c < 3; ++c) diag[static_cast<std::size_t>(d.full(ni, c))] += 1.0;
@@ -269,9 +244,6 @@ Assembled assemble_elements(const Model& model, bool links_supported, const std:
         diag[static_cast<std::size_t>(d.full(nj, c))] += g;
       }
   }
-  // Facet shells contribute stiffness on all six DOFs of their three nodes
-  // (the Allman membrane carries real rz stiffness), so a shell-only node
-  // keeps every DOF.
   for (const ShellElem& se : out.shells) {
     const Mat18& k = se.el.ke();
     for (int c = 0; c < 3; ++c)
@@ -279,7 +251,6 @@ Assembled assemble_elements(const Model& model, bool links_supported, const std:
         diag[static_cast<std::size_t>(d.full(se.nodes[static_cast<std::size_t>(c)], q))] +=
             k(6 * c + q, 6 * c + q);
   }
-  // Continuum elements: stiffness on the translations they use
   for (const Continuum& c : model.continua) {
     out.continua.push_back(continuum_kernel(model, c));
     const ContinuumKernel& k = out.continua.back();
@@ -288,10 +259,8 @@ Assembled assemble_elements(const Model& model, bool links_supported, const std:
         diag[static_cast<std::size_t>(d.full(k.nodes[i], a))] += k.K(k.dim * static_cast<int>(i) + a, k.dim * static_cast<int>(i) + a);
   }
   for (const PointMass& pm : model.point_masses) {
-    // A point mass is not stiffness; it does not prevent auto-fix.
     (void)model.node(pm.node);
   }
-  // Elastic links are stiffness on their two nodes.
   for (const ElasticLink& l : model.links) {
     out.links.push_back(link_element(model, l));
     const LinkElem& e = out.links.back();
@@ -300,9 +269,6 @@ Assembled assemble_elements(const Model& model, bool links_supported, const std:
       diag[static_cast<std::size_t>(d.full(e.nj, c))] += e.K(6 + c, 6 + c);
     }
   }
-  // Rigid links: the slave DOFs and the master DOFs their expressions use
-  // are kept (their stiffness arrives through T^t K T); a reduced DOF left
-  // without stiffness then fails the factorization (typed), never silently.
   std::vector<char> keep(static_cast<std::size_t>(kDofPerNode) * nn, 0);
   std::vector<LinkReduction::Expr> exprs;
   if (!model.rigid_links.empty() || !model.constraints.empty() || !model.skew_supports.empty()) {
@@ -321,13 +287,13 @@ Assembled assemble_elements(const Model& model, bool links_supported, const std:
       if (d.blocked[f]) continue;
       if (diag[f] == 0.0 && out.spring[f] == 0.0 && !keep[f]) {
         d.auto_fixed.push_back({model.nodes[static_cast<std::size_t>(ni)].id, c});
-        d.blocked[f] = false;  // auto-fixed, distinct from user-blocked; both eliminated
+        d.blocked[f] = false;
         continue;
       }
       d.free_ix[f] = nf++;
     }
   }
-  d.n_free = nf;  // nf == 0 is legal (e.g. a fully clamped single bar)
+  d.n_free = nf;
   if (!exprs.empty()) {
     LinkReduction& red = out.red;
     red.active = true;
@@ -376,8 +342,6 @@ void scatter12(const Model& model, const DofMap& d, const Bar& b, const Mat12& k
   }
 }
 
-// The 18 full-DOF indices of a facet shell, element DOF order
-// ([ux,uy,uz,rx,ry,rz] per node, nodes in winding order).
 void shell_gdofs(const DofMap& d, const ShellElem& se, int gdof[18]) {
   for (int k = 0; k < 3; ++k)
     for (int c = 0; c < 6; ++c)
@@ -400,7 +364,7 @@ void scatter18(const DofMap& d, const ShellElem& se, const Mat18& k, Emit&& emit
   }
 }
 
-}  // namespace
+}
 
 namespace {
 void scatter_continuum(const DofMap& d, const ContinuumKernel& k, const MatX& A, std::vector<Triplet>& trips) {
@@ -417,7 +381,7 @@ void scatter_continuum(const DofMap& d, const ContinuumKernel& k, const MatX& A,
         }
     }
 }
-}  // namespace
+}
 
 SpMat assemble_stiffness(const Model& model, const Assembled& asm_, bool cables_added_by_caller) {
   std::vector<Triplet> trips;
@@ -430,12 +394,11 @@ SpMat assemble_stiffness(const Model& model, const Assembled& asm_, bool cables_
                   " is a catenary cable, a nonlinear element a linear analysis cannot take: solve the cables with "
                   "solve_cable_static or solve_corotational, linearize about that state (tangent_of_cable_state) or "
                   "replace them by their Ernst trusses (ernst_substitute)");
-      continue;  // the caller adds the cables
+      continue;
     }
     scatter12(model, asm_.dofs, b, bar_ke_assembled(model, asm_.elements[e]),
               [&](int i, int j, double v) { trips.emplace_back(i, j, v); });
   }
-  // Facet shells, AFTER the bar loop, in model.shells order.
   for (const ShellElem& se : asm_.shells)
     scatter18(asm_.dofs, se, se.el.ke(),
               [&](int i, int j, double v) { trips.emplace_back(i, j, v); });
@@ -446,8 +409,8 @@ SpMat assemble_stiffness(const Model& model, const Assembled& asm_, bool cables_
       if (fi >= 0) trips.emplace_back(fi, fi, asm_.spring[f]);
     }
   }
-  scatter_full_springs(asm_, trips);  // ST1 APPUI EL
-  for (const LinkElem& e : asm_.links) {  // elastic links
+  scatter_full_springs(asm_, trips);
+  for (const LinkElem& e : asm_.links) {
     int g[12];
     for (int c = 0; c < 6; ++c) {
       g[c] = asm_.dofs.free_of(e.ni, c);
@@ -469,16 +432,12 @@ SpMat assemble_mass(const Model& model, const Assembled& asm_, bool lumped) {
   for (std::size_t e = 0; e < asm_.elements.size(); ++e) {
     const Bar& b = model.bars[e];
     if (b.kind == BarKind::Cable) continue;
-    if (bar_mass_is_null(model, b.id)) continue;  // ST1 MASSE NUL
+    if (bar_mass_is_null(model, b.id)) continue;
     if (model.bar_mass_selective && !bar_mass_is_auto(model, b.id)) continue;
-    Mat12 me = asm_.elements[e].me(bar_mass_lumped(model, b.id, lumped));
+    Mat12 me = asm_.elements[e].me(bar_mass_lumped(model, b.id, lumped), model.bar_rotary_inertia);
     if (bar_mass_full_diagonal(model, b.id)) {
-      // MASSE DI: rotary term of the HRZ lumping, M L^2 / 78 at each end, on
-      // the rotation about local z (PLANE: ST1's cantilever mode 4 to
-      // 0.00 %). About local y it lengthens spatial modes away from
-      // ST1 (0.4 % -> 1.1 %), so it is left out there.
       const double L = asm_.elements[e].L(), M = 2 * me(1, 1);
-      for (int k : {5, 11}) me(k, k) = M * L * L / 78;
+      for (int k : {4, 5, 10, 11}) me(k, k) = M * L * L / 420;
     }
     scatter12(model, asm_.dofs, b, me,
               [&](int i, int j, double v) { trips.emplace_back(i, j, v); });
@@ -492,9 +451,6 @@ SpMat assemble_mass(const Model& model, const Assembled& asm_, bool lumped) {
       if (fr >= 0 && pm.inertia[c] != 0) trips.emplace_back(fr, fr, pm.inertia[c]);
     }
   }
-  // Catenary cables: the mass of the unstrained cable, w L0 / g,
-  // lumped half at each end on the three translations — the curved element
-  // has no consistent mass here (mesh-convergent, like the beaded string).
   {
     bool any_cable = false;
     for (const Bar& b : model.bars) any_cable |= b.kind == BarKind::Cable;
@@ -515,10 +471,8 @@ SpMat assemble_mass(const Model& model, const Assembled& asm_, bool lumped) {
       }
     }
   }
-  scatter_bar_line_masses(model, asm_, trips);  // ST1 MASSE UNI / LIN / PARABOL
-  scatter_nodal_masses(model, asm_, trips);     // ST1 MASSE PROPRE NOEUD
-  // Facet shells, AFTER the bar loop, in model.shells order (consistent
-  // rho*t*A + rotary rho*t^3/12, no drilling mass — see shell.h).
+  scatter_bar_line_masses(model, asm_, trips);
+  scatter_nodal_masses(model, asm_, trips);
   for (const ShellElem& se : asm_.shells) {
     if (se.rho == 0.0) continue;
     scatter18(asm_.dofs, se, se.el.me(se.rho, lumped),
@@ -530,7 +484,6 @@ SpMat assemble_mass(const Model& model, const Assembled& asm_, bool lumped) {
       scatter_continuum(asm_.dofs, k, k.M, trips);
       continue;
     }
-    // HRZ lumping: the diagonal scaled to the element mass per direction
     MatX L = MatX::Zero(k.M.rows(), k.M.cols());
     for (int a = 0; a < k.dim; ++a) {
       double tot = 0, dg = 0;
@@ -573,8 +526,6 @@ SpMat assemble_geometric(const Model& model, const Assembled& asm_, const std::v
   return G;
 }
 
-// ---------------- load lowering ----------------
-
 CaseLoads empty_case_loads(const Assembled& asm_) {
   const DofMap& d = asm_.dofs;
   CaseLoads cl;
@@ -588,9 +539,6 @@ CaseLoads empty_case_loads(const Assembled& asm_) {
 }
 
 namespace {
-// A bar load lowered by the default branch of lower_load: its fixed-end
-// forces f0 (local) and their global nodal equivalent, both pure functions of
-// the load — computable ahead, in parallel, then applied in order.
 bool plain_bar_load(const Load& l) {
   switch (l.kind) {
     case Load::Kind::NodalForce:
@@ -610,7 +558,7 @@ struct PreLowered {
 };
 void lower_load_impl(const Model& model, const Assembled& asm_, const std::string& case_name,
                      const Load& l, CaseLoads& cl, const PreLowered* pre);
-}  // namespace
+}
 
 CaseLoads lower_case(const Model& model, const Assembled& asm_, const LoadCase& lc) {
   CaseLoads cl = empty_case_loads(asm_);
@@ -621,7 +569,7 @@ CaseLoads lower_case(const Model& model, const Assembled& asm_, const LoadCase& 
 CaseLoads lower_case(const Model& model, const Assembled& asm_, const LoadCase& lc, int threads) {
   if (threads == 1 || lc.loads.size() < 64) return lower_case(model, asm_, lc);
   CaseLoads cl = empty_case_loads(asm_);
-  if (!model.bars.empty()) (void)model.bar_index(model.bars.front().id);  // index built before the workers
+  if (!model.bars.empty()) (void)model.bar_index(model.bars.front().id);
   std::vector<PreLowered> pre(lc.loads.size());
   std::vector<char> has(lc.loads.size(), 0);
   parallel_for(lc.loads.size(), threads, [&](std::size_t i) {
@@ -629,9 +577,7 @@ CaseLoads lower_case(const Model& model, const Assembled& asm_, const LoadCase& 
     if (!plain_bar_load(l)) return;
     const std::size_t e = static_cast<std::size_t>(model.bar_index(l.bar));
     const Bar& b = model.bars[e];
-    if (b.kind == BarKind::Cable) return;  // the sequential pass raises its error
-    // prismatic bars only (raw_f0's path for them); a CARA VAR / bedded
-    // bar keeps the sequential lowering
+    if (b.kind == BarKind::Cable) return;
     if (model.tapered_of(b.id)) return;
     pre[i].f0 = asm_.elements[e].f0_local(l, model.material(b.material));
     pre[i].eq = asm_.elements[e].T().transpose() * asm_.elements[e].condense_f0(pre[i].f0);
@@ -652,7 +598,6 @@ void lower_load_impl(const Model& model, const Assembled& asm_, const std::strin
                      const Load& l, CaseLoads& cl, const PreLowered* pre) {
   const DofMap& d = asm_.dofs;
 
-  // Scatter a facet shell's 18 consistent nodal forces (element DOF order).
   auto scatter_shell = [&](const ShellElem& se, const Vec18& f18) {
     int gdof[18];
     shell_gdofs(d, se, gdof);
@@ -685,31 +630,29 @@ void lower_load_impl(const Model& model, const Assembled& asm_, const std::strin
     auto to_local = [&](const Vec3& v, LoadFrame fr) {
       return fr == LoadFrame::Local ? v : Vec3(el.R() * v);
     };
-    auto proj_scale = [&](LoadFrame fr) -> Vec3 {
+    auto proj_scale = [&](LoadFrame fr, const Vec3& q_mid) -> Vec3 {
       if (fr != LoadFrame::GlobalProjected) return Vec3::Ones();
-      Vec3 ex = el.R().row(0);
-      return Vec3(std::sqrt(std::max(0.0, 1 - ex.x() * ex.x())),
-                  std::sqrt(std::max(0.0, 1 - ex.y() * ex.y())),
-                  std::sqrt(std::max(0.0, 1 - ex.z() * ex.z())));
+      return Vec3::Constant(projected_load_factor(el.R().row(0), q_mid));
     };
     switch (l.kind) {
       case Load::Kind::BarUdl:
       case Load::Kind::BarLinear: {
         double a = l.relative ? l.a * L : l.a;
         double bb = l.b < 0 ? L : (l.relative ? l.b * L : l.b);
-        Vec3 s = proj_scale(l.frame);
+        const Vec3& Fb = l.kind == Load::Kind::BarUdl ? l.F : l.F2;
+        Vec3 s = proj_scale(l.frame, 0.5 * (l.F + Fb));
         Vec3 qa = to_local(l.F.cwiseProduct(s), l.frame);
-        Vec3 qb = to_local((l.kind == Load::Kind::BarUdl ? l.F : l.F2).cwiseProduct(s), l.frame);
+        Vec3 qb = to_local(Fb.cwiseProduct(s), l.frame);
         DistSeg sg{std::clamp(a, 0.0, L), std::clamp(bb, 0.0, L), qa, qb};
-        sg.ma = to_local(l.M, l.frame);
-        sg.mb = to_local(l.kind == Load::Kind::BarUdl ? l.M : l.M2, l.frame);
+        sg.ma = to_local(l.M.cwiseProduct(s), l.frame);
+        sg.mb = to_local((l.kind == Load::Kind::BarUdl ? l.M : l.M2).cwiseProduct(s), l.frame);
         sp.segs.push_back(sg);
         break;
       }
       case Load::Kind::BarParabolic: {
         double a = l.relative ? l.a * L : l.a;
         double bb = l.b < 0 ? L : (l.relative ? l.b * L : l.b);
-        Vec3 s = proj_scale(l.frame);
+        Vec3 s = proj_scale(l.frame, l.Fmid);
         DistSeg sg{std::clamp(a, 0.0, L), std::clamp(bb, 0.0, L), to_local(l.F.cwiseProduct(s), l.frame),
                    to_local(l.F2.cwiseProduct(s), l.frame)};
         sg.qc = to_local(l.Fmid.cwiseProduct(s), l.frame) - 0.5 * (sg.qa + sg.qb);
@@ -723,8 +666,8 @@ void lower_load_impl(const Model& model, const Assembled& asm_, const std::strin
       }
       case Load::Kind::BarThermal:
         sp.eps0 += mat.alpha * l.dt;
-        sp.kappa_z += mat.alpha * l.gy;  // gradient along y bends about z
-        sp.kappa_y -= mat.alpha * l.gz;  // theta_y = -dw/dx (see element.cpp)
+        sp.kappa_z += mat.alpha * l.gy;
+        sp.kappa_y -= mat.alpha * l.gz;
         break;
       case Load::Kind::Prestrain:
         sp.eps0 += l.strain;
@@ -752,7 +695,6 @@ void lower_load_impl(const Model& model, const Assembled& asm_, const std::strin
         }
         break;
       case Load::Kind::PrestrainParabolic: {
-        // f(x) = f_i + (f_j - f_i + 4c) x/L - 4c x^2/L^2, c = f_m - (f_i + f_j)/2
         require(L > 0, "parabolic prestrain on a zero-length bar " + std::to_string(l.bar));
         auto add = [&](double fi, double fm, double fj, double& v0, double& d1, double& d2) {
           const double c = fm - 0.5 * (fi + fj);
@@ -767,9 +709,6 @@ void lower_load_impl(const Model& model, const Assembled& asm_, const std::strin
         break;
       }
       case Load::Kind::SelfWeight: {
-        // A variable section (CARA VAR) weighs rho A(x): 64 linear pieces
-        // (exact for a linear A, below any printed digit for a parabolic
-        // one), as its equivalent loads (tapered f0) take it.
         const TaperedBar* tb = model.tapered_of(el.bar().id);
         if (tb && tb->props) {
           constexpr int kPieces = 64;
@@ -792,20 +731,16 @@ void lower_load_impl(const Model& model, const Assembled& asm_, const std::strin
     record_into(cl.span[e], e, l, el);
   };
 
-  // ST1 CARA VAR: a tapered bar lowers its span loads through the exact
-  // flexibility integrals of `tapered.h` instead of the prismatic shape
-  // functions (see `TaperedBar` in model.h).
   auto raw_f0 = [&](std::size_t e, const Load& l, const Material& mat) -> Vec12 {
     const TaperedBar* tb = model.tapered_of(model.bars[e].id);
-    if (tb && tb->f0_span) {  // custom block (bef.h): from the load's span record
+    if (tb && tb->f0_span) {
       BarSpanLoads one;
       record_into(one, e, l, asm_.elements[e]);
       return tb->f0_span(one);
     }
-    if (tb) return tb->f0(l);
+    if (tb && tb->f0) return tb->f0(l);
     return asm_.elements[e].f0_local(l, mat);
   };
-
 
   {
     switch (l.kind) {
@@ -846,10 +781,8 @@ void lower_load_impl(const Model& model, const Assembled& asm_, const std::strin
           scatter_equiv(e, asm_.elements[e].T().transpose() * asm_.elements[e].condense_f0(f0));
           record_span(e, l, asm_.elements[e]);
         }
-        // Facet shells: rho*t*g force/area, tributary A/3 per node.
         for (const ShellElem& se : asm_.shells)
           scatter_shell(se, se.el.self_weight_load(se.rho, l.g));
-        // Continuum elements: the consistent body force int rho N g = M (g per node)
         for (const ContinuumKernel& k : asm_.continua) {
           const int n = static_cast<int>(k.nodes.size());
           VecX gv(k.dim * n);
@@ -876,7 +809,6 @@ void lower_load_impl(const Model& model, const Assembled& asm_, const std::strin
         break;
       }
       case Load::Kind::SurfacePressure: {
-        // Applied to every ShellTri carrying this slab id.
         for (const ShellElem& se : asm_.shells) {
           if (se.slab != l.slab) continue;
           switch (l.sframe) {
@@ -919,7 +851,6 @@ void lower_load_impl(const Model& model, const Assembled& asm_, const std::strin
         break;
       }
       case Load::Kind::PolygonPressure: {
-        // the plane normal to the projection, an orthonormal (e1, e2) in it
         const Vec3 n = l.proj.normalized();
         const Vec3 e1 = (std::fabs(n.x()) < 0.9 ? Vec3::UnitX() : Vec3::UnitY()).cross(n).normalized();
         const Vec3 e2 = n.cross(e1);
@@ -933,9 +864,6 @@ void lower_load_impl(const Model& model, const Assembled& asm_, const std::strin
         const std::vector<P2> outer = ring2(l.poly);
         std::vector<std::vector<P2>> holes;
         for (const auto& h : l.holes) holes.push_back(ring2(h));
-        // area and first moments of (subject polygon) clipped by a convex
-        // CCW triangle (Sutherland-Hodgman: exact area integrals even for a
-        // non-convex subject)
         auto clip_moments = [](const std::vector<P2>& subj, const std::array<P2, 3>& tri, double& A, P2& S) {
           std::vector<P2> poly = subj;
           for (int k = 0; k < 3 && !poly.empty(); ++k) {
@@ -965,7 +893,6 @@ void lower_load_impl(const Model& model, const Assembled& asm_, const std::strin
             A += r[i].x() * r[(i + 1) % r.size()].y() - r[(i + 1) % r.size()].x() * r[i].y();
           return A / 2;
         };
-        // orientation-independent: every ring taken CCW
         auto ccw = [&](std::vector<P2> r) {
           if (signed_area(r) < 0) std::reverse(r.begin(), r.end());
           return r;
@@ -979,7 +906,7 @@ void lower_load_impl(const Model& model, const Assembled& asm_, const std::strin
           for (int k = 0; k < 3; ++k)
             tri[static_cast<std::size_t>(k)] = to2(model.nodes[static_cast<std::size_t>(se.nodes[static_cast<std::size_t>(k)])].x);
           double At = (tri[1].x() - tri[0].x()) * (tri[2].y() - tri[0].y()) - (tri[2].x() - tri[0].x()) * (tri[1].y() - tri[0].y());
-          if (std::fabs(At) <= 1e-14 * (tri[1] - tri[0]).squaredNorm()) continue;  // edge-on to the projection
+          if (std::fabs(At) <= 1e-14 * (tri[1] - tri[0]).squaredNorm()) continue;
           std::array<P2, 3> t = tri;
           if (At < 0) std::swap(t[1], t[2]);
           double A, Ah;
@@ -992,8 +919,6 @@ void lower_load_impl(const Model& model, const Assembled& asm_, const std::strin
           }
           if (A <= 0) continue;
           const P2 c = S / A;
-          // barycentric weights of the overlap's centroid in the facet
-          // (node order of the facet, not of the swapped t)
           const double det = (tri[1].x() - tri[0].x()) * (tri[2].y() - tri[0].y()) -
                              (tri[2].x() - tri[0].x()) * (tri[1].y() - tri[0].y());
           const double w1 = ((c.x() - tri[0].x()) * (tri[2].y() - tri[0].y()) -
@@ -1008,9 +933,6 @@ void lower_load_impl(const Model& model, const Assembled& asm_, const std::strin
         break;
       }
       case Load::Kind::SurfaceThermal: {
-        // Initial-strain method: eps0 = alpha*dt*[1,1,0],
-        // kappa0 = alpha*grad*[1,1,0]. The (eps0, kappa0) pair is ALSO recorded
-        // per shell so recovery subtracts it (a free expansion must read zero).
         for (const ShellElem& se : asm_.shells) {
           if (se.slab != l.slab) continue;
           Vec3 eps0(se.alpha * l.dt, se.alpha * l.dt, 0.0);
@@ -1021,11 +943,11 @@ void lower_load_impl(const Model& model, const Assembled& asm_, const std::strin
         }
         break;
       }
-      default: {  // bar loads
+      default: {
         std::size_t e = static_cast<std::size_t>(model.bar_index(l.bar));
         const Bar& b = model.bars[e];
         require(b.kind != BarKind::Cable, "bar load on a cable");
-        if (pre) {  // computed ahead (lower_case with threads): the same values
+        if (pre) {
           cl.f0[e] += pre->f0;
           scatter_equiv(e, pre->eq);
           record_span(e, l, asm_.elements[e]);
@@ -1041,7 +963,7 @@ void lower_load_impl(const Model& model, const Assembled& asm_, const std::strin
     }
   }
 }
-}  // namespace
+}
 
 void fold_link_offsets(const Model& model, const Assembled& asm_, const SpMat& K, CaseLoads& cl) {
   (void)model;
@@ -1070,7 +992,6 @@ void fold_link_offsets(const Model& model, const Assembled& asm_, const SpMat& K
 void fold_prescribed(const Model& model, const Assembled& asm_, CaseLoads& cl) {
   if (cl.prescribed.empty()) return;
   const DofMap& d = asm_.dofs;
-  // Walk each element touching a prescribed DOF and subtract K[free, p]*u_p.
   for (std::size_t e = 0; e < asm_.elements.size(); ++e) {
     const Bar& b = model.bars[e];
     if (b.kind == BarKind::Cable) continue;
@@ -1091,7 +1012,6 @@ void fold_prescribed(const Model& model, const Assembled& asm_, CaseLoads& cl) {
       }
     }
   }
-  // Same element-implicit fold for the facet shells.
   for (const ShellElem& se : asm_.shells) {
     int gdof[18];
     shell_gdofs(d, se, gdof);
@@ -1106,7 +1026,6 @@ void fold_prescribed(const Model& model, const Assembled& asm_, CaseLoads& cl) {
       }
     }
   }
-  // And for the continuum elements (their translations).
   for (const ContinuumKernel& k : asm_.continua) {
     const int n = static_cast<int>(k.nodes.size()), nd = k.dim * n;
     std::vector<int> gdof(static_cast<std::size_t>(nd));
@@ -1145,4 +1064,4 @@ void require_linear_strain(const BarSpanLoads& sp, const std::string& who) {
           who + ": a parabolic imposed strain is not supported here (linear imposed fields only)");
 }
 
-}  // namespace keta
+}

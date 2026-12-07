@@ -1,5 +1,5 @@
-// Non-uniform (Vlasov) torsion driver — see warping.h.
 #include "keta/warping.h"
+#include "keta/errors.h"
 
 #include <algorithm>
 #include <cmath>
@@ -14,26 +14,23 @@ namespace {
 using Vec14 = Eigen::Matrix<double, 14, 1>;
 using Mat14 = Eigen::Matrix<double, 14, 14>;
 using Vec7 = Eigen::Matrix<double, 7, 1>;
-constexpr int kW = 7;  // DOFs per node
+constexpr int kW = 7;
 
-// local torsion DOFs of the 14-vector: theta_i, psi_i, theta_j, psi_j
 constexpr int kTor[4] = {3, 12, 9, 13};
 
 struct Torsion {
-  double G = 0;    // G_t: GJ (+ N r0^2 in second order)
-  double EIw = 0;  // E Iw
+  double G = 0;
+  double EIw = 0;
   double L = 0;
-  Eigen::Matrix4d H, Hinv, D;  // basis {1, x, F2, F3}: end values / end forces
-  bool warping = false;        // EIw > 0
-  // basis values at x: theta, theta', theta'', theta''' of {1, x, F2, F3}
+  Eigen::Matrix4d H, Hinv, D;
+  bool warping = false;
   Eigen::Matrix4d at(double x) const {
     const double a = G / EIw;
     const std::array<double, 7> F = beam_transfer(a, x);
     Eigen::Matrix4d b;
-    // rows: theta, theta', theta'', theta'''; cols: 1, x, F2, F3
-    b << 1, x, F[2], F[3],  //
-        0, 1, F[1], F[2],   //
-        0, 0, F[0], F[1],   //
+    b << 1, x, F[2], F[3],
+        0, 1, F[1], F[2],
+        0, 0, F[0], F[1],
         0, 0, a * F[1], F[0];
     return b;
   }
@@ -70,13 +67,12 @@ struct Torsion {
   }
 };
 
-// Bar data shared by the drivers.
 struct WBar {
   std::size_t e = 0;
   int ni = 0, nj = 0;
   double L = 0, E = 0, G = 0, A = 0, Iy = 0, Iz = 0, J = 0, Iw = 0, r02 = 0;
   Eigen::Vector2d off = Eigen::Vector2d::Zero();
-  Mat14 T = Mat14::Identity();  // local <- global (14)
+  Mat14 T = Mat14::Identity();
 };
 
 struct WSystem {
@@ -86,9 +82,9 @@ struct WSystem {
   CaseLoads cl;
   std::vector<WBar> bars;
   int n_nodes = 0;
-  std::vector<int> free_ix;  // full (7 n + c) -> free or -1
+  std::vector<int> free_ix;
   int n_free = 0;
-  VecX P_direct;  // loads applied at the nodes (full 7 n), span equivalents excluded
+  VecX P_direct;
 
   WSystem(const Model& m, Id case_id, const WarpingSpec& s) : model(m), spec(s) {
     require(model.shells.empty(), "warping: facet shells are not supported");
@@ -97,7 +93,6 @@ struct WSystem {
     cl = lower_case(model, asm_, model.load_case(case_id));
     require(cl.prescribed.empty(), "warping: settlements are not supported");
     n_nodes = asm_.dofs.n_nodes;
-    // bars
     std::vector<std::vector<std::size_t>> at_node(static_cast<std::size_t>(n_nodes));
     for (std::size_t e = 0; e < model.bars.size(); ++e) {
       const Bar& b = model.bars[e];
@@ -124,7 +119,6 @@ struct WSystem {
       w.Iz = sp.Iz;
       w.J = sp.J;
       auto it = spec.Iw.find(b.section);
-      // the spec overrides; else the section's own warping constant
       w.Iw = it == spec.Iw.end() ? sp.Iw : it->second;
       require(w.Iw >= 0, tag + ": negative warping constant");
       require(sp.beta_x == 0.0, tag + ": monosymmetric section (beta_x != 0) — the Vlasov driver covers "
@@ -138,8 +132,6 @@ struct WSystem {
       at_node[static_cast<std::size_t>(w.nj)].push_back(bars.size());
       bars.push_back(w);
     }
-    // DOF map: supports on the 6 classic DOFs; warping fixed by the spec or
-    // dropped when no incident bar has Iw > 0
     std::vector<char> fixed(static_cast<std::size_t>(kW * n_nodes), 0);
     for (const Support& s : model.supports) {
       require(!s.spring6, "warping: full elastic supports (APPUI EL) are not supported");
@@ -155,7 +147,7 @@ struct WSystem {
       bool any_w = false;
       for (std::size_t k : inc) any_w |= bars[k].Iw > 0;
       if (!any_w) {
-        fixed[static_cast<std::size_t>(kW * n + 6)] = 1;  // Saint-Venant only: no warping DOF
+        fixed[static_cast<std::size_t>(kW * n + 6)] = 1;
         continue;
       }
       if (fixed[static_cast<std::size_t>(kW * n + 6)]) continue;
@@ -167,12 +159,9 @@ struct WSystem {
                     " joins non-collinear bars with free warping (continuity undefined): restrain it");
       }
     }
-    // DOFs without any stiffness (rotations of an all-truss node do not occur:
-    // frames only) are kept; a zero pivot is a typed singular error.
     free_ix.assign(fixed.size(), -1);
     for (std::size_t f = 0; f < fixed.size(); ++f)
       if (!fixed[f]) free_ix[f] = n_free++;
-    // loads applied directly at the nodes
     P_direct = VecX::Zero(kW * n_nodes);
     for (int n = 0; n < n_nodes; ++n)
       for (int c = 0; c < 6; ++c) P_direct(kW * n + c) = cl.nodal_full(asm_.dofs.full(n, c));
@@ -185,7 +174,7 @@ struct WSystem {
     }
   }
 
-  int dof(const WBar& w, int k) const {  // local 14 index -> full index
+  int dof(const WBar& w, int k) const {
     if (k < 6) return kW * w.ni + k;
     if (k < 12) return kW * w.nj + (k - 6);
     return kW * (k == 12 ? w.ni : w.nj) + 6;
@@ -194,7 +183,7 @@ struct WSystem {
   Vec14 gather(const WBar& w, const VecX& ufull) const {
     Vec14 g;
     for (int k = 0; k < 14; ++k) g(k) = ufull(dof(w, k));
-    return w.T * g;  // local
+    return w.T * g;
   }
   VecX expand(const VecX& u) const {
     VecX full = VecX::Zero(kW * n_nodes);
@@ -204,22 +193,16 @@ struct WSystem {
   }
 };
 
-// Torsion fixed-end forces (theta_i, psi_i, theta_j, psi_j) of the bar's
-// span torques — distributed m_x and point torques plus the torque of the
-// offset transverse loads — for the exact torsion block `t` (from rest:
-// particular solutions m F4/EIw, P F3/EIw; then the homogeneous closure).
 Eigen::Vector4d torsion_f0(const WBar& w, const Torsion& t, const BarSpanLoads& sp, const Vec12& f0_lin) {
   auto mx_of = [&](const Vec3& F, const Vec3& M) { return M(0) + w.off(0) * F(2) - w.off(1) * F(1); };
   Eigen::Vector4d f0 = Eigen::Vector4d::Zero();
   if (!t.warping) {
-    // Saint-Venant: fixed-end torques of a clamped shaft, m(x) linear per
-    // segment: T_i = int m (L - x)/L, T_j = int m x / L (theta'' = -m/GJ)
     double fi = 0, fj = 0;
     require_linear_span(sp.segs, "warping (Saint-Venant torques)");
     for (const DistSeg& g : sp.segs) {
       const double ma = mx_of(g.qa, g.ma), mb = mx_of(g.qb, g.mb), a = g.a, b = g.b;
       const double I0 = 0.5 * (ma + mb) * (b - a);
-      const double I1 = (b - a) * (ma * (2 * a + b) + mb * (a + 2 * b)) / 6.0;  // int m x
+      const double I1 = (b - a) * (ma * (2 * a + b) + mb * (a + 2 * b)) / 6.0;
       fi += I0 - I1 / t.L;
       fj += I1 / t.L;
     }
@@ -228,15 +211,13 @@ Eigen::Vector4d torsion_f0(const WBar& w, const Torsion& t, const BarSpanLoads& 
       fi += P * (t.L - p.a) / t.L;
       fj += P * p.a / t.L;
     }
-    // the eccentric part is new; the pure m_x part is the linear f0
     (void)f0_lin;
     f0 << fi, 0.0, fj, 0.0;
     return f0;
   }
   const double a_ = t.G / t.EIw, L = t.L;
-  // particular solution values at L: theta, theta', theta'', theta'''
   Eigen::Vector4d p = Eigen::Vector4d::Zero();
-  auto add_from = [&](double x0, double c0, double c1) {  // (c0 + c1 (x - x0)) / EIw from x0
+  auto add_from = [&](double x0, double c0, double c1) {
     if (x0 >= L) return;
     const std::array<double, 7> F = beam_transfer(a_, L - x0);
     p(0) += (c0 * F[4] + c1 * F[5]) / t.EIw;
@@ -262,14 +243,12 @@ Eigen::Vector4d torsion_f0(const WBar& w, const Torsion& t, const BarSpanLoads& 
     p(2) += P * F[1] / t.EIw;
     p(3) += P * F[0] / t.EIw;
   }
-  // homogeneous closure to zero end displacements
   const Eigen::Vector4d c = -t.Hinv * Eigen::Vector4d(0, 0, p(0), p(1));
   Eigen::Vector4d fp(0, 0, t.G * p(1) - t.EIw * p(3), t.EIw * p(2));
   const Eigen::Vector4d f_fixed = t.D * c + fp;
   return -f_fixed;
 }
 
-// Hermite cubic on [0, L]: N, N', N'' of (value_i, slope_i, value_j, slope_j)
 struct Herm {
   Eigen::RowVector4d n, d1, d2;
 };
@@ -283,9 +262,6 @@ Herm hermite(double x, double L) {
   return h;
 }
 
-// Second-order (geometric) matrix of one bar, local 14: the coupling
-// My theta v'' + Mz theta w'', the load heights and, when `with_N`, the
-// N (v'^2 + w'^2 + r0^2 theta'^2)/2 terms (consistent Hermite).
 Mat14 geometric14(const Model& model, const BarElement& el, const WBar& w, const BarSpanLoads& sp,
                   const Vec12& f_end, bool with_N) {
   static const double gx[5] = {-0.9061798459386640, -0.5384693101056831, 0.0, 0.5384693101056831,
@@ -320,7 +296,6 @@ Mat14 geometric14(const Model& model, const BarElement& el, const WBar& w, const
                 Mz * (t0 * w2.transpose() + w2 * t0.transpose()));
     if (with_N) kg += wt * N * (v1 * v1.transpose() + w1 * w1.transpose() + w.r02 * t1 * t1.transpose());
   }
-  // load heights: (q . e) theta^2 / 2
   if (w.off.squaredNorm() > 0) {
     require_linear_span(sp.segs, "warping (load heights)");
     for (const DistSeg& s : sp.segs) {
@@ -347,10 +322,9 @@ Mat14 geometric14(const Model& model, const BarElement& el, const WBar& w, const
   return kg;
 }
 
-// One bar's tangent and fixed-end vector for a state (N, end forces).
 struct BarState {
-  Mat14 k = Mat14::Zero();   // local
-  Vec14 f0 = Vec14::Zero();  // local
+  Mat14 k = Mat14::Zero();
+  Vec14 f0 = Vec14::Zero();
 };
 
 BarState bar_state(const WSystem& sys, const WBar& w, bool second, double N, const Vec12* f_prev) {
@@ -369,7 +343,6 @@ BarState bar_state(const WSystem& sys, const WBar& w, bool second, double N, con
     s.k.topLeftCorner<12, 12>() = el.k_local();
     f0b = f0_lin;
   }
-  // torsion block replaces the Saint-Venant entries
   for (int a = 0; a < 14; ++a)
     for (int b : {3, 9}) {
       s.k(a, b) = 0;
@@ -424,7 +397,7 @@ Assembly assemble(const WSystem& sys, const std::vector<BarState>& st,
   return a;
 }
 
-}  // namespace
+}
 
 WarpingResults solve_warping(const Model& model, Id case_id, const WarpingSpec& spec,
                              const WarpingOptions& opt) {
@@ -438,13 +411,13 @@ WarpingResults solve_warping(const Model& model, Id case_id, const WarpingSpec& 
   VecX u = VecX::Zero(sys.n_free);
   WarpingResults out;
   for (int it = 0;; ++it) {
-    require(it < (second ? opt.max_iterations : 1) + 1, "warping: second-order iteration did not converge");
+    require_converged(it < (second ? opt.max_iterations : 1) + 1, "warping: second-order iteration did not converge", it);
     for (std::size_t k = 0; k < nb; ++k)
       st[k] = bar_state(sys, sys.bars[k], second && it > 0, N[k], it > 0 ? &fprev[k] : nullptr);
     Assembly a = assemble(sys, st);
     FactorCache fac;
     fac.factorize(a.K);
-    require(fac.inertia().n_neg == 0, second ? "warping: load beyond the critical state (indefinite tangent)"
+    require_regular(fac.inertia().n_neg == 0, second ? "warping: load beyond the critical state (indefinite tangent)"
                                              : "warping: stiffness not positive definite (mechanism)");
     VecX u1 = fac.solve(a.rhs);
     const double kappa = fac.max_abs_pivot() / fac.min_abs_pivot();
@@ -459,16 +432,10 @@ WarpingResults solve_warping(const Model& model, Id case_id, const WarpingSpec& 
     u = u1;
     ++out.iterations;
     if (!second) break;
-    if (it == 0) continue;  // the first pass is the linear state
-    // Round-off floor of a solve with Kt: ~ eps kappa, kappa = the LDLT
-    // pivot ratio (near the critical load the tangent is ill-conditioned and
-    // the fixed point stalls at that floor: 1e-8 for a member with C_M = 0
-    // on 100 elements, kappa = 3e7). Capped at 1e-6: a worse conditioning is a
-    // typed non-convergence, not a silently loose answer.
+    if (it == 0) continue;
     const double floor = std::min(64.0 * 2.220446049250313e-16 * kappa, 1e-6);
     if (du <= std::max(opt.tol_rel, floor) * un) break;
   }
-  // recovery
   const VecX uf = sys.expand(u);
   out.node_disp.assign(static_cast<std::size_t>(sys.n_nodes), Vec7::Zero());
   for (int n = 0; n < sys.n_nodes; ++n)
@@ -535,7 +502,6 @@ WarpingBucklingResults warping_buckling(const Model& model, Id case_id, const Wa
     fac.require_spd();
     pairs = k_inner_lanczos(fac, a.K, g.K, std::max(2 * n_modes, n_modes + 8));
   }
-  // Kg x = mu K x, lambda = -1/mu for mu < 0 (most negative first)
   std::vector<std::pair<double, VecX>> lam;
   for (const PencilPair& p : pairs)
     if (p.mu < 0) lam.emplace_back(-1.0 / p.mu, p.x);
@@ -555,4 +521,4 @@ WarpingBucklingResults warping_buckling(const Model& model, Id case_id, const Wa
   return r;
 }
 
-}  // namespace keta
+}

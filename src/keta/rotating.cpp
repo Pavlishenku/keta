@@ -5,9 +5,6 @@
 namespace keta {
 
 namespace {
-// the bar's displacement interpolation in the local frame at xi: u = S q
-// (3 x 12, local DOFs u v w rx ry rz per end) — linear axial; Hermite
-// transverse for a frame (v' = rz, w' = -ry), linear for a truss
 Eigen::Matrix<double, 3, 12> interp(double xi, double L, bool frame) {
   Eigen::Matrix<double, 3, 12> S = Eigen::Matrix<double, 3, 12>::Zero();
   S(0, 0) = 1 - xi;
@@ -25,7 +22,6 @@ Eigen::Matrix<double, 3, 12> interp(double xi, double L, bool frame) {
   S(2, 2) = h1, S(2, 4) = -h2, S(2, 8) = h3, S(2, 10) = -h4;
   return S;
 }
-// d/dx of the transverse rows
 Eigen::Matrix<double, 2, 12> slope(double xi, double L, bool frame) {
   Eigen::Matrix<double, 2, 12> G = Eigen::Matrix<double, 2, 12>::Zero();
   if (!frame) {
@@ -43,7 +39,7 @@ Eigen::Matrix<double, 2, 12> slope(double xi, double L, bool frame) {
 }
 const double kGx[4] = {0.0694318442029737, 0.3300094782075719, 0.6699905217924281, 0.9305681557970263};
 const double kGw[4] = {0.1739274225687269, 0.3260725774312731, 0.3260725774312731, 0.1739274225687269};
-}  // namespace
+}
 
 RotatingModal solve_modal_rotating(const Model& model, const Spin& spin, const ModalOptions& opt) {
   require(model.continua.empty(), "solve_modal_rotating: continuum elements are not supported (linear statics, modal and dynamics take them)");
@@ -61,9 +57,9 @@ RotatingModal solve_modal_rotating(const Model& model, const Spin& spin, const M
   const Mat3 P = Mat3::Identity() - e * e.transpose();
   const double w2 = spin.omega * spin.omega;
 
-  // the steady state under the exact centrifugal loads
   Model mc = model;
   mc.cases.clear();
+  mc.combos.clear();
   std::vector<Load> loads;
   for (const Bar& b : model.bars) {
     const double rA = model.material(b.material).rho * model.section(b.section).props.A;
@@ -80,8 +76,6 @@ RotatingModal solve_modal_rotating(const Model& model, const Spin& spin, const M
   so.stations_per_bar = 2;
   out.steady = ctx.solve_case(mc.cases.front(), so);
 
-  // the steady axial forces hold the transverse DOFs of truss nodes (the
-  // zero-stiffness auto-fix must see them, as in a prestressed modal)
   const std::vector<double> Nst = axial_field(out.steady);
   const Assembled as = assemble_elements(model, false, &Nst);
   const DofMap& d = as.dofs;
@@ -108,7 +102,6 @@ RotatingModal solve_modal_rotating(const Model& model, const Spin& spin, const M
     const Mat3& R = el.R();
     Mat12 g = Mat12::Zero();
     if (spin.stiffening) {
-      // N(x) = N_i - int_0^x q_x, q_x the local axial centrifugal load (linear)
       const double Ni = -out.steady.bars[k].end_forces_local(0);
       const Vec3 xa = model.node(b.ni).x - spin.point, xb = model.node(b.nj).x - spin.point;
       const double qa = rA * w2 * (R * (P * xa))(0), qb = rA * w2 * (R * (P * xb))(0);
@@ -119,7 +112,6 @@ RotatingModal solve_modal_rotating(const Model& model, const Spin& spin, const M
       }
     }
     if (spin.softening && rA != 0 && opt.lumped_mass) {
-      // the lumped mass: half the bar's at each end, m P on its translations
       for (int end : {0, 6})
         for (int r = 0; r < 3; ++r)
           for (int c = 0; c < 3; ++c) g(end + r, end + c) -= rA * L / 2 * w2 * (R * P * R.transpose())(r, c);
@@ -160,4 +152,4 @@ RotatingModal solve_modal_rotating(const Model& model, const Spin& spin, const M
   return out;
 }
 
-}  // namespace keta
+}

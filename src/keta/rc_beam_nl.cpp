@@ -1,4 +1,3 @@
-// Material-nonlinear RC beam, exact determinate solution — see rc_beam_nl.h.
 #include "keta/rc_beam_nl.h"
 
 #include <algorithm>
@@ -8,8 +7,6 @@
 namespace keta::rcnl {
 
 namespace {
-// Root of a continuous f on [lo, hi] with f(lo) f(hi) <= 0: Illinois regula
-// falsi with a bisection guard, to the floating-point resolution of x.
 template <class F>
 double root(F&& f, double lo, double hi) {
   double flo = f(lo), fhi = f(hi);
@@ -19,7 +16,7 @@ double root(F&& f, double lo, double hi) {
   int side = 0;
   for (int it = 0; it < 400; ++it) {
     double x = (lo * fhi - hi * flo) / (fhi - flo);
-    if (!(x > lo && x < hi) || it % 4 == 3) x = 0.5 * (lo + hi);  // guard
+    if (!(x > lo && x < hi) || it % 4 == 3) x = 0.5 * (lo + hi);
     if (hi - lo <= 4 * std::numeric_limits<double>::epsilon() * std::max(std::fabs(lo), std::fabs(hi)) ||
         x == lo || x == hi)
       return x;
@@ -40,7 +37,6 @@ double root(F&& f, double lo, double hi) {
   return 0.5 * (lo + hi);
 }
 
-// natural cubic spline second derivatives through (x, y), tridiagonal solve
 std::vector<double> natural_m2(const std::vector<double>& x, const std::vector<double>& y) {
   const std::size_t n = x.size();
   std::vector<double> m(n, 0.0);
@@ -53,7 +49,7 @@ std::vector<double> natural_m2(const std::vector<double>& x, const std::vector<d
     c[i] = h1;
     r[i] = 6 * ((y[i + 1] - y[i]) / h1 - (y[i] - y[i - 1]) / h0);
   }
-  for (std::size_t i = 2; i + 1 < n; ++i) {  // Thomas
+  for (std::size_t i = 2; i + 1 < n; ++i) {
     const double w = a[i] / b[i - 1];
     b[i] -= w * c[i - 1];
     r[i] -= w * r[i - 1];
@@ -65,7 +61,6 @@ std::vector<double> natural_m2(const std::vector<double>& x, const std::vector<d
   return m;
 }
 
-// 8-point Gauss-Legendre on [a, b]
 template <class F>
 double gl8(F&& f, double a, double b) {
   static const double xg[4] = {0.1834346424956498, 0.5255324099163290, 0.7966664774136267, 0.9602898564975363};
@@ -75,9 +70,7 @@ double gl8(F&& f, double a, double b) {
   for (int i = 0; i < 4; ++i) s += wg[i] * (f(c - h * xg[i]) + f(c + h * xg[i]));
   return s * h;
 }
-}  // namespace
-
-// ------------------------------------------------------------ TabulatedLaw
+}
 
 TabulatedLaw::TabulatedLaw(std::vector<Point> pts) {
   require(pts.size() >= 2, "tabulated law: at least two points");
@@ -90,7 +83,6 @@ TabulatedLaw::TabulatedLaw(std::vector<Point> pts) {
   }
   m2_.assign(n, 0.0);
   seg_spline_.assign(n - 1, 0);
-  // maximal runs of SPL points, each extended by one neighbour on each side
   std::size_t i = 0;
   while (i < n) {
     if (!pts[i].spline) {
@@ -144,8 +136,6 @@ double TabulatedLaw::tangent(double e) const {
   return s + (-(3 * A * A - 1) * m2_[k] + (3 * B * B - 1) * m2_[k + 1]) * h / 6;
 }
 
-// ------------------------------------------------------------------ Sargin
-
 double Sargin::sigma(double eps) const {
   if (eps >= 0) return 0.0;
   require(-eps <= eps_cu1 * (1 + 1e-12), "Sargin law: compressive strain beyond eps_cu1");
@@ -156,10 +146,8 @@ double Sargin::sigma(double eps) const {
 void Sargin::integrals(double eta, double& F0, double& F1) const {
   const double kk = k(), c = kk - 2;
   if (std::fabs(c * eta) < 0.25) {
-    // series of (k t - t^2) sum (-c t)^n: no cancellation at small strains
-    // (the closed form loses ~ eta^-2 relative digits there)
     F0 = F1 = 0;
-    double p = 1;  // (-c)^n
+    double p = 1;
     for (int n = 0; n < 80; ++n) {
       const double e2 = std::pow(eta, n + 2);
       const double t0 = p * (kk * e2 / (n + 2) - e2 * eta / (n + 3));
@@ -176,7 +164,6 @@ void Sargin::integrals(double eta, double& F0, double& F1) const {
     F1 = kk * eta * eta * eta / 3 - eta * eta * eta * eta / 4;
     return;
   }
-  // (k eta - eta^2) / (1 + c eta) = A eta + B + R / (1 + c eta)
   const double A = -1 / c, B = (kk - A) / c, R = -B;
   const double l = std::log1p(c * eta);
   F0 = A * eta * eta / 2 + B * eta + R / c * l;
@@ -194,8 +181,6 @@ Sargin sargin_from_fcm(double fcm) {
   return s;
 }
 
-// ---------------------------------------------------------- Heft 525 (TS I)
-
 TabulatedLaw ts_steel_heft525(const Heft525& p) {
   require(p.fct_eff > 0 && p.rho_eff > 0 && p.Ec > 0 && p.Es > 0, "tension stiffening: invalid data");
   const double ae = p.Es / p.Ec, ssr = p.fct_eff * (1 / p.rho_eff + ae - 1);
@@ -212,15 +197,10 @@ TabulatedLaw ts_steel_heft525(const Heft525& p) {
   return TabulatedLaw(pts);
 }
 
-// --------------------------------------------------------------- RcSection
-
 RcSection::RcSection(double b, double h, Sargin concrete, std::vector<Bar> bars)
     : b_(b), h_(h), c_(concrete), bars_(std::move(bars)) {
   require(b > 0 && h > 0 && c_.fcm > 0 && c_.eps_c1 > 0 && c_.eps_cu1 >= c_.eps_c1, "rc section: invalid data");
   for (const Bar& br : bars_) require(br.law != nullptr && br.As > 0, "rc section: bar without law");
-  // limit: top fibre at -eps_cu1 with N = 0, or a bar at the end of its table
-  // (a bar beyond its table counts as the sign of its side: the root found is
-  // then the admissibility boundary, handled below)
   auto top_at_limit = [&](double k) {
     const double e0 = -c_.eps_cu1 + k * h_ / 2;
     for (const Bar& br : bars_) {
@@ -238,12 +218,9 @@ RcSection::RcSection(double b, double h, Sargin concrete, std::vector<Bar> bars)
     }
     return true;
   };
-  // the concrete criterion: g(k) = N(top at -eps_cu1) grows from < 0
   while (top_at_limit(khi) < 0 && khi < 10) khi *= 2;
   require(top_at_limit(khi) >= 0, "rc section: no N = 0 state with the top at eps_cu1");
   const double kc = root(top_at_limit, 0.0, khi);
-  // largest curvature in [0, kc] with an admissible N = 0 state (kc itself
-  // when the concrete governs; below it when a bar reaches its table end)
   auto ok = [&](double k) {
     try {
       double e0 = 0;
@@ -263,8 +240,6 @@ RcSection::RcSection(double b, double h, Sargin concrete, std::vector<Bar> bars)
     }
     klim_ = lo;
   }
-  // peak of M(kappa) on [0, klim]: dense scan, then golden-section refinement
-  // in the bracket of the largest sample (M is unimodal there)
   const int ns = 2000;
   int imax = 0;
   double Mmax = 0;
@@ -309,7 +284,6 @@ RcSection::RcSection(double b, double h, Sargin concrete, std::vector<Bar> bars)
 double RcSection::axial(double e0, double k) const {
   double N = 0;
   if (k > 0) {
-    // compressed zone: z from max(-h/2, e0 / k) to h/2, eta = (k z - e0) / eps_c1
     const double eta_top = (k * h_ / 2 - e0) / c_.eps_c1;
     if (eta_top > 0) {
       const double eta_bot = std::max(0.0, (-k * h_ / 2 - e0) / c_.eps_c1);
@@ -327,7 +301,6 @@ double RcSection::axial(double e0, double k) const {
 
 double RcSection::moment(double k, double* eps0) const {
   require(k >= 0, "rc section: sagging curvature only");
-  // bracket: top at -eps_cu1 .. the tightest bar table end
   const double lo = -c_.eps_cu1 + k * h_ / 2;
   double hi = std::numeric_limits<double>::infinity();
   for (const Bar& br : bars_) hi = std::min(hi, br.law->eps_max() + k * br.z);
@@ -342,7 +315,6 @@ double RcSection::moment(double k, double* eps0) const {
       double F0t, F1t, F0b, F1b;
       c_.integrals(eta_top, F0t, F1t);
       c_.integrals(eta_bot, F0b, F1b);
-      // M = -int sigma z dA, z = (eps_c1 eta + e0) / k
       M += b_ * c_.fcm * c_.eps_c1 / (k * k) * (c_.eps_c1 * (F1t - F1b) + e0 * (F0t - F0b));
     }
   }
@@ -361,8 +333,6 @@ double RcSection::kappa_of(double M) const {
 }
 
 std::vector<double> RcSection::kink_curvatures() const {
-  // scan grid: geometric from 1e-9 kappa_peak (the uncracked range is tiny)
-  // and uniform up to kappa_peak, sign changes refined to round-off
   std::vector<double> grid{0.0};
   for (int i = 0; i <= 400; ++i) grid.push_back(kpeak_ * std::pow(1e-9, 1.0 - i / 400.0));
   for (int i = 1; i <= 400; ++i) grid.push_back(kpeak_ * i / 400);
@@ -389,8 +359,6 @@ std::vector<double> RcSection::kink_curvatures() const {
   return out;
 }
 
-// --------------------------------------------------- SimplySupportedRcBeam
-
 SimplySupportedRcBeam::SimplySupportedRcBeam(const RcSection& s, double L, double w, double a)
     : s_(s), L_(L), w_(w), a_(a) {
   require(L > 0 && a > 0 && a < L && w >= 0, "rc beam: invalid span / load position");
@@ -406,7 +374,6 @@ double SimplySupportedRcBeam::P_limit() const {
   const double Ml = s_.moment(s_.kappa_peak());
   const double mp = a_ * (L_ - a_) / L_;
   const double P = (Ml - w_ * a_ * (L_ - a_) / 2) / mp;
-  // the maximum of M(x) must sit under the load: M'(a-) >= 0 >= M'(a+)
   require(w_ * (L_ - 2 * a_) / 2 + P * (L_ - a_) / L_ >= 0 && w_ * (L_ - 2 * a_) / 2 - P * a_ / L_ <= 0,
           "rc beam: the governing section is not under the load");
   return P;
@@ -417,7 +384,6 @@ double SimplySupportedRcBeam::integrate(double P, double x0, double x1, double t
     const double mb = x <= a_ ? x * (L_ - a_) / L_ : a_ * (L_ - x) / L_;
     return s_.kappa_of(moment(P, x)) * mb;
   };
-  // adaptive: accept when two halves agree with the whole
   struct Seg {
     double a, b, whole;
     int depth;
@@ -441,10 +407,8 @@ double SimplySupportedRcBeam::integrate(double P, double x0, double x1, double t
 
 double SimplySupportedRcBeam::deflection(double P) const {
   require(P >= 0 && P <= P_limit() * (1 + 1e-12), "rc beam: load beyond the limit load");
-  // abscissae where M(x) crosses a kink moment (exact roots of the quadratics)
   std::vector<double> xs{0.0, a_, L_};
   for (double Mk : Mk_) {
-    // left: -w/2 x^2 + (wL/2 + P (L-a)/L) x - Mk = 0 ; right: -w/2 x^2 + (wL/2 - P a/L) x + P a - Mk = 0
     const double cl[3] = {-w_ / 2, w_ * L_ / 2 + P * (L_ - a_) / L_, -Mk};
     const double cr[3] = {-w_ / 2, w_ * L_ / 2 - P * a_ / L_, P * a_ - Mk};
     for (int side = 0; side < 2; ++side) {
@@ -465,7 +429,6 @@ double SimplySupportedRcBeam::deflection(double P) const {
     }
   }
   std::sort(xs.begin(), xs.end());
-  // tolerance: round-off level of the whole integral, shared by length
   double scale = 0;
   for (std::size_t i = 0; i + 1 < xs.size(); ++i)
     if (xs[i + 1] > xs[i]) scale += std::fabs(integrate(P, xs[i], xs[i + 1], std::numeric_limits<double>::infinity()));
@@ -475,4 +438,4 @@ double SimplySupportedRcBeam::deflection(double P) const {
   return total;
 }
 
-}  // namespace keta::rcnl
+}

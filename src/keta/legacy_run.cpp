@@ -1,8 +1,10 @@
-#include "keta/st1_run.h"
+#include "keta/legacy_run.h"
 
 #include <algorithm>
+#include <deque>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <fstream>
 #include <functional>
 #include <set>
@@ -11,20 +13,26 @@
 #include <unordered_map>
 #include <unordered_set>
 
-#include "keta/st1.h"
+#include "keta/legacy.h"
+#include "keta/assembly.h"
 #include "keta/bef.h"
-#include "keta/st1_domains.h"
-#include "keta/st1_edit.h"
+#include "keta/legacy_domains.h"
+#include "keta/legacy_edit.h"
 
-namespace keta::st1 {
+namespace keta::legacy {
 namespace {
 
-// `APPUI ... DECOL NON` as parsed (cancels a DECOL declared before), apart
-// from 0 = "no DECOL on this line".
 constexpr int kDecolOff = 2;
 
-// id -> the FIRST bar of that id in m.bars (what a std::find_if over m.bars
-// returns), for per-bar lookups inside result loops.
+Id history_short_bar(const LegacyRuntime::HistorySeries& hs, const std::vector<Id>& order) {
+  std::size_t most = 0;
+  for (const auto& [bar, n] : hs.study_points) most = std::max(most, n);
+  for (Id bar : order)
+    if (auto it = hs.study_points.find(bar); it != hs.study_points.end() && it->second < most)
+      return bar;
+  return 0;
+}
+
 std::unordered_map<Id, const Bar*> bars_by_id(const Model& m) {
   std::unordered_map<Id, const Bar*> out;
   out.reserve(m.bars.size());
@@ -32,8 +40,6 @@ std::unordered_map<Id, const Bar*> bars_by_id(const Model& m) {
   return out;
 }
 
-// Position of bar `id` in m.bars through the model index, checked against
-// the slot (-1: absent, or an index out of step with the vector).
 int model_has_bar(const Model& m, Id id) {
   try {
     const int ix = m.bar_index(id);
@@ -57,24 +63,19 @@ bool is_integer(const std::string& s) {
   return true;
 }
 
-// Ids are lexically integer tokens. The interpreter formats integer-valued
-// expressions as plain integers ("nseg+1" -> "5"), so a decimal-shaped token
-// ("1.0", "0.3") is always a value — never an id. This is what disambiguates
-// 'CHARG 1 1.0' (id 1, coefficient 1.0) and 'BETA 3 0.3'.
 bool is_id_tok(const Tok& t) { return !t.str && is_integer(t.s); }
 
-// A LIST ITEM is always an UNSIGNED integer: ST1 numbers nodes, bars, supports,
-// loadings… from 1. A signed token is therefore a value, never an item — which
-// is what separates the coefficient run of `CHARG 5 -30 20` (source 5, box
-// [-30, 20], manual p.234) from a three-element list. The `PAS` step and the
-// range bound keep `is_id_tok`, since a descending range legitimately steps by
-// a negative number.
 bool is_uid_tok(const Tok& t) {
   return !t.str && is_integer(t.s) && t.s[0] != '-' && t.s[0] != '+';
 }
 
-bool is_num_tok(const Tok& t) { return !t.str && is_st1_number(t.s); }
-double num(const Tok& t) { return st1_num(t.s); }
+bool is_num_tok(const Tok& t) { return !t.str && is_legacy_number(t.s); }
+double num(const Tok& t) { return legacy_num(t.s); }
+double num(const Statement& st, std::size_t i) {
+  require(i < st.size(), "valeur attendue apres '" +
+                             (i > 0 && i - 1 < st.size() ? st[i - 1].s : std::string()) + "'");
+  return legacy_num(st[i].s);
+}
 
 std::string fmt(double v) {
   char buf[32];
@@ -82,10 +83,11 @@ std::string fmt(double v) {
   return buf;
 }
 
-// ST1 `CARA ...` characteristic keywords -> CaraProps, one keyword + value at a
-// time (manual p.59-60). `set` records which of the 13 fields were named so a
-// redefinition only overwrites what it mentions.
 bool cara_keyword(const std::string& key, double v, CaraProps& p, std::array<bool, 13>& set) {
+  static const char* const kWords[13] = {"SX", "SY", "SZ", "IX", "IY", "IZ", "IPOL",
+                                         "VY", "WY", "VZ", "WZ", "EXTY", "EXTZ"};
+  for (int k = 0; k < 13; ++k)
+    if (key == kWords[k] && set[static_cast<std::size_t>(k)]) return false;
   if (key == "SX") { p.sx = v; set[0] = true; }
   else if (key == "SY") { p.sy = v; set[1] = true; }
   else if (key == "SZ") { p.sz = v; set[2] = true; }
@@ -103,7 +105,6 @@ bool cara_keyword(const std::string& key, double v, CaraProps& p, std::array<boo
   return true;
 }
 
-// Merge `src` onto `dst`, field by field, honouring the `set` mask.
 void cara_merge(CaraProps& dst, const CaraProps& src, const std::array<bool, 13>& set) {
   if (set[0]) dst.sx = src.sx;
   if (set[1]) dst.sy = src.sy;
@@ -120,11 +121,6 @@ void cara_merge(CaraProps& dst, const CaraProps& src, const std::array<bool, 13>
   if (set[12]) dst.extz = src.extz;
 }
 
-// ST1 characteristics -> keta section properties (tapered.h's own mapping:
-// A <- SX, Avy <- SY, Avz <- SZ, J <- IX, Iy <- IY, Iz <- IZ).
-// Same completion as the constant CARA (build_model): a PLANE deck gives IZ
-// only, a GRILL deck IY only — the missing inertia and IX default like there
-// (arc: `CARA VAR LIN Y 101 / OR SX .. IZ ..` has no IY).
 SectionProps cara_to_props(const CaraProps& c) {
   SectionProps p;
   p.A = c.sx;
@@ -133,12 +129,11 @@ SectionProps cara_to_props(const CaraProps& c) {
   p.Iz = c.iz > 0 ? c.iz : c.iy;
   p.Iy = c.iy > 0 ? c.iy : c.iz;
   p.J = c.ix > 0 ? c.ix : std::max(p.Iy, p.Iz);
+  p.ysc = c.exty;
+  p.zsc = c.extz;
   return p;
 }
 
-// ST1 GRILL orders a 3-DOF support / mass half-matrix as (rx, dz, ry) while the
-// PLANE order is (dx, dy, rz) — the same lower triangle on keta DOFs (3, 2, 4)
-// instead of (0, 1, 5) (manual p.51, p.71). Permute the PLANE-built matrix.
 Mat6 to_grill_frame(const Mat6& plane) {
   static const int kPlane[3] = {0, 1, 5};
   static const int kGrill[3] = {3, 2, 4};
@@ -148,8 +143,6 @@ Mat6 to_grill_frame(const Mat6& plane) {
   return out;
 }
 
-// A load scaled by `c`: every magnitude it carries (a COMB weight applied to
-// the loads themselves, for the nonlinear solves).
 Load scaled_load(Load l, double c) {
   l.F *= c;
   l.M *= c;
@@ -174,7 +167,7 @@ Load scaled_load(Load l, double c) {
   return l;
 }
 
-}  // namespace
+}
 
 bool CaraProps::operator<(const CaraProps& o) const {
   return std::tie(sx, sy, sz, ix, iy, iz, ipol, vy, wy, vz, wz, exty, extz) <
@@ -202,32 +195,56 @@ const CaseResult* ResultsStore::find(const std::string& kind, Id id) const {
   return nullptr;
 }
 
+void Output::note(const std::string& s) {
+  console += s + "\n";
+  if (on_console) on_console(s);
+}
+
 void Output::line(const std::string& s) {
   if (to_file && file && file->good())
-    *file << s << '\n';
+    *file << (latin1 ? utf8_to_latin1(s) : s) << '\n';
   else {
     console += s + "\n";
     if (on_console) on_console(s);
   }
 }
 
-// ================================================================= runtime --
-void St1Runtime::stamp_cara(const std::string& kind, Id id) {
+std::shared_ptr<const LegacyRuntime::StudyFamilies> LegacyRuntime::families_snapshot() {
+  if (!families_snap_) {
+    auto f = std::make_shared<StudyFamilies>();
+    f->any = etude_.any();
+    if (f->any) {
+      in_study_family(0, 0.0, StudyFamily::Effort);
+      f->fam[0] = etude_family_[0];
+      f->fam[1] = etude_family_[1];
+    }
+    families_snap_ = f;
+  }
+  return families_snap_;
+}
+
+const LegacyRuntime::StudyFamilies* LegacyRuntime::families_of(const std::string& kind, Id id) const {
+  auto it = result_families_.find({kind, id});
+  return it == result_families_.end() ? nullptr : it->second.get();
+}
+
+void LegacyRuntime::stamp_cara(const std::string& kind, Id id) {
   if (!cara_snap_ || *cara_snap_ != cara_)
     cara_snap_ = std::make_shared<const std::map<Id, CaraProps>>(cara_);
   result_cara_[{kind, id}] = cara_snap_;
+  result_families_[{kind, id}] = families_snapshot();
   const std::vector<Id> act = all_appui_ids();
   result_appuis_[{kind, id}] = std::set<Id>(act.begin(), act.end());
 }
 
-std::set<Id> St1Runtime::appuis_of(const std::string& kind, Id id) const {
+std::set<Id> LegacyRuntime::appuis_of(const std::string& kind, Id id) const {
   auto it = result_appuis_.find({kind, id});
   if (it != result_appuis_.end()) return it->second;
   const std::vector<Id> act = all_appui_ids();
   return std::set<Id>(act.begin(), act.end());
 }
 
-std::map<Id, SupportDef> St1Runtime::appui_defs_of(const std::string& kind, Id id) const {
+std::map<Id, SupportDef> LegacyRuntime::appui_defs_of(const std::string& kind, Id id) const {
   std::map<Id, SupportDef> d = appui_;
   auto it = result_appui_defs_.find({kind, id});
   if (it != result_appui_defs_.end())
@@ -235,12 +252,12 @@ std::map<Id, SupportDef> St1Runtime::appui_defs_of(const std::string& kind, Id i
   return d;
 }
 
-std::map<Id, Vec6> St1Runtime::appui_reactions(const CaseResult& r, const std::set<Id>& active,
+std::map<Id, Vec6> LegacyRuntime::appui_reactions(const CaseResult& r, const std::set<Id>& active,
                                                bool zero_at_held_node,
                                                const std::map<Id, SupportDef>* defs) const {
   const std::map<Id, SupportDef>& appui_ = defs ? *defs : this->appui_;
   std::map<Id, Vec6> out;
-  std::map<Id, std::array<bool, 6>> taken;  // node -> components already given
+  std::map<Id, std::array<bool, 6>> taken;
   for (Id aid : appui_order_) {
     if (!active.count(aid)) continue;
     auto ad = appui_.find(aid);
@@ -259,10 +276,6 @@ std::map<Id, Vec6> St1Runtime::appui_reactions(const CaseResult& r, const std::s
     }
     out[aid] = R;
   }
-  // ST1 keeps its reactions by node: an inactive APPUI on a node that another
-  // active APPUI holds reads 0 there (e.g. an RZ support beside another
-  // one on the same node enters the ENV with Min Mz = 0 from the loadings
-  // where it was off), while one alone on its node is absent.
   if (zero_at_held_node)
     for (Id aid : appui_order_) {
       if (active.count(aid) || out.count(aid)) continue;
@@ -272,20 +285,17 @@ std::map<Id, Vec6> St1Runtime::appui_reactions(const CaseResult& r, const std::s
   return out;
 }
 
-const std::map<Id, CaraProps>& St1Runtime::cara_of(const std::string& kind, Id id) const {
+const std::map<Id, CaraProps>& LegacyRuntime::cara_of(const std::string& kind, Id id) const {
   auto it = result_cara_.find({kind, id});
   return it != result_cara_.end() && it->second ? *it->second : cara_;
 }
 
-std::vector<double> St1Runtime::contr_fibres(const std::map<Id, CaraProps>& cara, Id bid,
+std::vector<double> LegacyRuntime::contr_fibres(const std::map<Id, CaraProps>& cara, Id bid,
                                              const Station& s) const {
   std::vector<double> v(option_ == 2 ? 4 : 2, 0.0);
   auto it = cara.find(bid);
   if (it == cara.end()) return v;
   CaraProps cp = it->second;
-  // CARA VAR (p.59): the section at the station — SX and inertias by the
-  // tapered law, the fibre distances interpolated like the dimension that
-  // varies (linear under LIN, parabolic through OR / MI / EX under PARA).
   if (auto vr = cara_var_.find(bid); vr != cara_var_.end() && vr->second.has_or && vr->second.has_ex) {
     const CaraVarDef& d = vr->second;
     double L = 0;
@@ -299,7 +309,7 @@ std::vector<double> St1Runtime::contr_fibres(const std::map<Id, CaraProps>& cara
     var.ext = cara_to_props(d.ext);
     const SectionProps sp = tapered_props_at(var, t);
     auto interp = [&](double a, double m, double b) {
-      if (d.law == TaperLaw::Para && d.has_mi)  // Lagrange through 0, 1/2, 1
+      if (d.law == TaperLaw::Para && d.has_mi)
         return a * (1 - t) * (1 - 2 * t) + 4 * m * t * (1 - t) + b * t * (2 * t - 1);
       return a + (b - a) * t;
     };
@@ -311,7 +321,7 @@ std::vector<double> St1Runtime::contr_fibres(const std::map<Id, CaraProps>& cara
     cp.vz = interp(d.orig.vz, d.mid.vz, d.ext.vz);
     cp.wz = interp(d.orig.wz, d.mid.wz, d.ext.wz);
   }
-  if (cp.sx <= 0 && option_ != 1) return v;  // (GRILL: bending alone, no SX needed)
+  if (cp.sx <= 0 && option_ != 1) return v;
   auto sigma = [&](double y, double z) {
     double sg = cp.sx > 0 ? -s.N / cp.sx : 0.0;
     if (cp.iy > 0) sg += -s.My * z / cp.iy;
@@ -324,43 +334,57 @@ std::vector<double> St1Runtime::contr_fibres(const std::map<Id, CaraProps>& cara
   return v;
 }
 
+LegacyRuntime::LegacyRuntime(Env& env, const LegacyOptions& opt) : env_(env), opt_(opt) {
+  out_.latin1 = opt.files_latin1;
+}
+LegacyRuntime::~LegacyRuntime() = default;
 
-St1Runtime::St1Runtime(Env& env, const St1Options& opt) : env_(env), opt_(opt) {}
-St1Runtime::~St1Runtime() = default;
-
-void St1Runtime::warn(const std::string& s) {
+void LegacyRuntime::warn(const std::string& s) {
   warnings_.push_back(s);
+  message_error_.push_back(false);
+  message_line_.push_back(line_);
   if (out_.message_level >= 2) out_.line("### AVERTISSEMENT ### " + s);
 }
 
-std::vector<Id> St1Runtime::all_bar_ids() const {
+void LegacyRuntime::syntax_error(const Statement& st) {
+  error(open_.cmd ? syntax_message(open_, st) : std::string("mot clef mal place"));
+}
+
+void LegacyRuntime::error(const std::string& s) {
+  warnings_.push_back(s);
+  message_error_.push_back(true);
+  message_line_.push_back(line_);
+  error_flag_ = true;
+}
+
+std::vector<Id> LegacyRuntime::all_bar_ids() const {
   std::vector<Id> v;
   for (Id b : bar_order_)
     if (!selective_activation_ || active_bars_.count(b)) v.push_back(b);
   return v;
 }
-std::vector<Id> St1Runtime::all_node_ids() const {
+std::vector<Id> LegacyRuntime::all_node_ids() const {
   std::vector<Id> v;
   for (Id n : node_order_) v.push_back(n);
   return v;
 }
-double St1Runtime::bar_length(Id bar) const {
+double LegacyRuntime::bar_length(Id bar) const {
   auto rb = bars_.find(bar);
   if (rb == bars_.end()) return 0.0;
   auto n1 = nodes_.find(rb->second.n1), n2 = nodes_.find(rb->second.n2);
   return n1 != nodes_.end() && n2 != nodes_.end() ? (n2->second - n1->second).norm() : 0.0;
 }
-std::vector<Id> St1Runtime::all_appui_ids() const {
+std::vector<Id> LegacyRuntime::all_appui_ids() const {
   std::vector<Id> v;
   for (Id a : appui_order_)
     if (!selective_activation_ || active_appuis_.count(a)) v.push_back(a);
   return v;
 }
 
-std::vector<Id> St1Runtime::id_list(const Statement& st, std::size_t& i,
+std::vector<Id> LegacyRuntime::id_list(const Statement& st, std::size_t& i,
                                     const std::vector<Id>& all, bool comma_only) const {
   std::vector<Id> out;
-  bool expect_item = true;  // comma_only: an item is due (start or after ',')
+  bool expect_item = true;
   while (i < st.size()) {
     if (st[i].s == ",") {
       ++i;
@@ -376,45 +400,38 @@ std::vector<Id> St1Runtime::id_list(const Statement& st, std::size_t& i,
       continue;
     }
     if (!is_uid_tok(st[i])) break;
-    Id start = static_cast<Id>(num(st[i]));
+    Id start = static_cast<Id>(num(st, i));
     ++i;
-    // range "i a j [pas p]" — commas may separate items around it
     std::size_t save = i;
     if (i < st.size() && upper(st[i].s) == "A") {
       ++i;
       if (i < st.size() && is_id_tok(st[i])) {
-        Id end = static_cast<Id>(num(st[i]));
+        Id end = static_cast<Id>(num(st, i));
         ++i;
         Id step = 1;
         if (i + 1 < st.size() && upper(st[i].s) == "PAS" && is_id_tok(st[i + 1])) {
-          step = static_cast<Id>(num(st[i + 1]));
+          step = static_cast<Id>(num(st, i + 1));
           i += 2;
         }
-        require(step != 0, "ST1: PAS nul dans une liste");
+        require(step != 0, "PAS nul dans une liste");
         if (step > 0)
           for (Id k = start; k <= end; k += step) out.push_back(k);
         else
           for (Id k = start; k >= end; k += step) out.push_back(k);
         continue;
       }
-      i = save;  // 'A' belonged to something else
+      i = save;
     }
     out.push_back(start);
   }
   return out;
 }
 
-// ------------------------------------------------------------------ nodes --
-void St1Runtime::cmd_noeud(const Statement& st) {
+void LegacyRuntime::cmd_noeud(const Statement& st) {
   if (st.size() == 1) {
     mode_ = Mode::Nodes;
     return;
   }
-  // The id list and the positional coordinates are both numeric runs; the
-  // boundary is resolved by lexical shape: a token with '.' or an exponent
-  // is a coordinate, an integer literal before the first such token is an
-  // id. When EVERYTHING is integer-shaped, the trailing 2 (PLANE/GRILL) or
-  // 3 (SPATIALE, when at least 4 numbers) values are the coordinates.
   bool has_kw = false;
   for (std::size_t k = 1; k < st.size(); ++k) {
     std::string u = st[k].str ? "" : upper(st[k].s);
@@ -425,23 +442,19 @@ void St1Runtime::cmd_noeud(const Statement& st) {
   if (has_kw) {
     std::size_t i = 1;
     ids = id_list(st, i, all_node_ids());
-    require(!ids.empty(), "ST1: NOEUD sans identifiant");
+    require(!ids.empty(), "NOEUD sans identifiant");
     while (i + 1 < st.size()) {
       std::string k = upper(st[i].s);
       if (!is_num_tok(st[i + 1])) break;
-      double v = num(st[i + 1]);
+      double v = num(st, i + 1);
       if (k == "X") c.x() = v;
       else if (k == "Y") c.y() = v;
       else if (k == "Z") c.z() = v;
       else break;
       i += 2;
     }
+    if (i < st.size()) syntax_error(st);
   } else {
-    // Positional form: the COORDINATES are the trailing numeric tokens
-    // (3 in SPATIALE, 2 otherwise), the id list is everything before. Walk
-    // backwards, never crossing a range keyword ('A'/'PAS' binds its
-    // following number to the list), and give one token back if the id part
-    // would end up empty (SPATIALE decks may omit z).
     std::size_t arity = option_ == 2 ? 3 : 2;
     std::size_t split = st.size();
     std::size_t got = 0;
@@ -450,15 +463,13 @@ void St1Runtime::cmd_noeud(const Statement& st) {
       if (t.str || !is_num_tok(t)) break;
       if (split >= 2) {
         std::string prev = st[split - 2].str ? "" : upper(st[split - 2].s);
-        if (prev == "A" || prev == "PAS") break;  // range endpoint stays in the list
+        if (prev == "A" || prev == "PAS") break;
       }
       --split;
       ++got;
     }
     bool list_empty = split <= 1 || !(is_id_tok(st[1]) || upper(st[1].s) == "TOUT" ||
                                       upper(st[1].s) == "TOUTES");
-    // If peeling consumed the whole numeric run, hand the first one back as
-    // the node id.
     if (split == 1 && got > 2) {
       ++split;
       --got;
@@ -466,15 +477,15 @@ void St1Runtime::cmd_noeud(const Statement& st) {
       ++split;
       --got;
     }
-    require(got >= 2, "ST1: coordonnees de noeud incompletes");
+    require(got >= 2, "coordonnees de noeud incompletes");
     Statement listpart(st.begin(), st.begin() + static_cast<long>(split));
     std::size_t i = 1;
     ids = id_list(listpart, i, all_node_ids());
-    require(!ids.empty(), "ST1: NOEUD sans identifiant");
+    require(!ids.empty(), "NOEUD sans identifiant");
     std::vector<double> coords;
     for (std::size_t k = split; k < st.size(); ++k)
-      if (is_num_tok(st[k])) coords.push_back(num(st[k]));
-    require(coords.size() >= 2, "ST1: coordonnees de noeud incompletes");
+      if (is_num_tok(st[k])) coords.push_back(num(st, k));
+    require(coords.size() >= 2, "coordonnees de noeud incompletes");
     c = Vec3(coords[0], coords[1], coords.size() > 2 ? coords[2] : 0.0);
   }
   for (Id n : ids) {
@@ -484,19 +495,16 @@ void St1Runtime::cmd_noeud(const Statement& st) {
   invalidate();
 }
 
-void St1Runtime::cmd_gener(const Statement& st) {
-  require(st.size() >= 3 && is_num_tok(st[1]), "ST1: GENER invalide");
-  int n = static_cast<int>(num(st[1]));
+void LegacyRuntime::cmd_gener(const Statement& st) {
+  require(st.size() >= 3 && is_num_tok(st[1]), "GENER invalide");
+  int n = static_cast<int>(num(st, 1));
   std::string what = upper(st[2].s);
   std::size_t i = 3;
   auto grab = [&](double& v0, double& pas) {
-    require(i < st.size() && is_num_tok(st[i]), "ST1: GENER — valeur attendue");
-    v0 = num(st[i++]);
-    pas = (i < st.size() && is_num_tok(st[i])) ? num(st[i++]) : 0.0;
+    require(i < st.size() && is_num_tok(st[i]), "GENER — valeur attendue");
+    v0 = num(st, i++);
+    pas = (i < st.size() && is_num_tok(st[i])) ? num(st, i++) : 0.0;
   };
-  // The ID keyword is optional: numbers right after NOEUD / BARRE are the
-  // first id and its step (cable_et_phasage: `gener 10 barre 3 2 de 300 100 a
-  // 301 100` makes bars 3, 5, ..., 21).
   auto leading_id = [&](double& j, double& pas0) {
     if (i < st.size() && is_num_tok(st[i])) grab(j, pas0);
   };
@@ -509,7 +517,7 @@ void St1Runtime::cmd_gener(const Statement& st) {
       else if (key == "X") grab(x0, px);
       else if (key == "Y") grab(y0, py);
       else if (key == "Z") grab(z0, pz);
-      else warn("ST1: GENER NOEUD — mot '" + key + "' ignore");
+      else warn("GENER NOEUD — mot '" + key + "' ignore");
     }
     if (pas0 == 0) pas0 = 1;
     for (int k = 0; k < n; ++k) {
@@ -526,7 +534,7 @@ void St1Runtime::cmd_gener(const Statement& st) {
       if (key == "ID") grab(j, pas0);
       else if (key == "DE") grab(n1, p1);
       else if (key == "A") grab(n2, p2);
-      else warn("ST1: GENER BARRE — mot '" + key + "' ignore");
+      else warn("GENER BARRE — mot '" + key + "' ignore");
     }
     if (pas0 == 0) pas0 = 1;
     for (int k = 0; k < n; ++k) {
@@ -536,18 +544,16 @@ void St1Runtime::cmd_gener(const Statement& st) {
       bars_[id] = b;
     }
   } else {
-    warn("ST1: GENER '" + what + "' non reconnu");
+    warn("GENER '" + what + "' non reconnu");
   }
   invalidate();
 }
 
-void St1Runtime::cmd_barre(const Statement& st) {
+void LegacyRuntime::cmd_barre(const Statement& st) {
   if (st.size() == 1) {
     mode_ = Mode::Bars;
     return;
   }
-  // 'BARRE liste DE j1 A j2' is unambiguous; 'BARRE liste j1 j2' peels the
-  // trailing two integers as the node pair (the id list is greedy otherwise).
   bool has_de = false;
   for (std::size_t k = 1; k < st.size(); ++k)
     if (!st[k].str && upper(st[k].s) == "DE") has_de = true;
@@ -556,21 +562,21 @@ void St1Runtime::cmd_barre(const Statement& st) {
   if (has_de) {
     std::size_t i = 1;
     ids = id_list(st, i, all_bar_ids());
-    require(!ids.empty(), "ST1: BARRE sans identifiant");
+    require(!ids.empty(), "BARRE sans identifiant");
     require(i + 3 < st.size() && upper(st[i].s) == "DE" && upper(st[i + 2].s) == "A",
-            "ST1: BARRE DE j1 A j2");
-    n1 = static_cast<Id>(num(st[i + 1]));
-    n2 = static_cast<Id>(num(st[i + 3]));
+            "BARRE DE j1 A j2");
+    n1 = static_cast<Id>(num(st, i + 1));
+    n2 = static_cast<Id>(num(st, i + 3));
   } else {
     std::vector<std::size_t> numpos;
     for (std::size_t k = 1; k < st.size(); ++k)
       if (is_num_tok(st[k])) numpos.push_back(k);
-    require(numpos.size() >= 3, "ST1: BARRE — noeuds manquants");
+    require(numpos.size() >= 3, "BARRE — noeuds manquants");
     std::size_t split = numpos[numpos.size() - 2];
     Statement listpart(st.begin(), st.begin() + static_cast<long>(split));
     std::size_t i = 1;
     ids = id_list(listpart, i, all_bar_ids());
-    require(!ids.empty(), "ST1: BARRE sans identifiant");
+    require(!ids.empty(), "BARRE sans identifiant");
     n1 = static_cast<Id>(num(st[numpos[numpos.size() - 2]]));
     n2 = static_cast<Id>(num(st[numpos[numpos.size() - 1]]));
   }
@@ -581,22 +587,20 @@ void St1Runtime::cmd_barre(const Statement& st) {
   invalidate();
 }
 
-// ---------------------------------------------------------------- support --
-void St1Runtime::cmd_appui(const Statement& st) {
-  if (st.size() == 1) {  // block instruction (manual p.47, p.49)
+void LegacyRuntime::cmd_appui(const Statement& st) {
+  if (st.size() == 1) {
     mode_ = Mode::Appui;
     return;
   }
   std::size_t i = 1;
   std::vector<Id> ids = id_list(st, i, all_node_ids());
-  require(!ids.empty(), "ST1: APPUI sans liste");
-  // Optional NOEUD liste2 (support ids != node ids)
+  require(!ids.empty(), "APPUI sans liste");
   std::vector<Id> node_ids = ids;
   if (i < st.size() && upper(st[i].s) == "NOEUD") {
     ++i;
     node_ids = id_list(st, i, all_node_ids());
     require(node_ids.size() == ids.size(),
-            "ST1: APPUI — listes appuis/noeuds de longueurs differentes");
+            "APPUI — listes appuis/noeuds de longueurs differentes");
   }
   int decol = 0, decol_axis = -1;
   double rot = 0;
@@ -613,7 +617,6 @@ void St1Runtime::cmd_appui(const Statement& st) {
     else if (d == "RZ") fix[5] = true;
     else if (d == "DECOL") {
       decol = +1;
-      // DECOL <NON, <X,Y,Z> <POS,NEG>>
       if (i + 1 < st.size()) {
         std::string a = upper(st[i + 1].s);
         if (a == "NON") {
@@ -637,7 +640,7 @@ void St1Runtime::cmd_appui(const Statement& st) {
     } else if (d == "POS" && decol != 0 && decol != kDecolOff) decol = +1;
     else if (d == "NEG" && decol != 0 && decol != kDecolOff) decol = -1;
     else if (d == "ROT" && i + 1 < st.size() && is_num_tok(st[i + 1])) {
-      rot = num(st[i + 1]);
+      rot = num(st, i + 1);
       ++i;
     } else if (d == "EL") {
       has_el = true;
@@ -647,18 +650,15 @@ void St1Runtime::cmd_appui(const Statement& st) {
       }
       ++i;
       while (i < st.size() && (is_num_tok(st[i]) || st[i].s == ",")) {
-        if (st[i].s != ",") el.push_back(num(st[i]));
+        if (st[i].s != ",") el.push_back(num(st, i));
         ++i;
       }
-      continue;  // EL consumes to end of numeric run
+      continue;
     } else {
-      warn("ST1: APPUI — mot '" + st[i].s + "' ignore");
+      syntax_error(st);
     }
     ++i;
   }
-  // `EL` given over several statements: the real decks lay the 21-term (or
-  // 6-term) lower triangle out row by row. Hold the description until the
-  // count is complete; `appui_stmt` absorbs the all-numeric continuations.
   if (has_el) {
     bool plane = option_ != 2;
     std::size_t need = el_di ? (plane ? 3u : 6u) : (plane ? 6u : 21u);
@@ -680,38 +680,32 @@ void St1Runtime::cmd_appui(const Statement& st) {
   apply_appui(ids, node_ids, fix, decol, decol_axis, rot, el, el_di, has_el);
 }
 
-void St1Runtime::apply_appui(const std::vector<Id>& ids, const std::vector<Id>& node_ids,
+void LegacyRuntime::apply_appui(const std::vector<Id>& ids, const std::vector<Id>& node_ids,
                              const std::array<bool, 6>& fix, int decol, int decol_axis,
                              double rot, const std::vector<double>& el, bool el_di,
                              bool has_el) {
   for (std::size_t k = 0; k < ids.size(); ++k) {
     Id a = ids[k];
     if (!appui_.count(a)) appui_order_.push_back(a);
+    else warn("redefinition de l'appui : " + std::to_string(a));
     SupportDef& s = appui_[a];
     s.node = node_ids[k];
-    // A redescribed APPUI (manual p.42): the last description holds, the
-    // values it does not redefine keep their previous ones — a new set of
-    // blocked DOFs replaces the old one, a new EL the old springs.
     if (std::any_of(fix.begin(), fix.end(), [](bool f) { return f; })) s.fix = fix;
     s.rot = rot;
-    if (decol == kDecolOff) {  // DECOL NON
+    if (decol == kDecolOff) {
       s.decol = 0;
     } else if (decol != 0) {
       s.decol = decol;
       s.decol_axis = decol_axis;
     }
     if (has_el) {
-      // `EL DI` on the structure frame stays on the cheap per-DOF diagonal
-      // path (bit-identical); everything else — a full lower triangle, or any
-      // matrix given in a ROT alpha frame — becomes a `Support::spring6`
-      // built by springmass.h at model-build time (manual p.49-51).
       if (el_di && rot == 0) {
         std::array<double, 6> ks{};
-        if (option_ == 0) {  // PLANE order dx, dy, rz
+        if (option_ == 0) {
           if (el.size() > 0) ks[0] = el[0];
           if (el.size() > 1) ks[1] = el[1];
           if (el.size() > 2) ks[5] = el[2];
-        } else if (option_ == 1) {  // GRILL order rx, dz, ry (manual p.51)
+        } else if (option_ == 1) {
           if (el.size() > 0) ks[3] = el[0];
           if (el.size() > 1) ks[2] = el[1];
           if (el.size() > 2) ks[4] = el[2];
@@ -730,8 +724,8 @@ void St1Runtime::apply_appui(const std::vector<Id>& ids, const std::vector<Id>& 
   invalidate();
 }
 
-void St1Runtime::cmd_exc(const Statement& st) {
-  if (st.size() == 1) {  // block instruction: per-bar lines follow (exemple1/3)
+void LegacyRuntime::cmd_exc(const Statement& st) {
+  if (st.size() == 1) {
     mode_ = Mode::Exc;
     return;
   }
@@ -742,12 +736,9 @@ void St1Runtime::cmd_exc(const Statement& st) {
     std::string end = upper(st[i++].s);
     int slot = end == "OR" ? 0 : (end == "EX" ? 1 : -1);
     if (slot < 0) {
-      warn("ST1: EXC — mot '" + end + "' ignore");
+      syntax_error(st);
       continue;
     }
-    // `(X) x (Y) y (Z) z`: a label sends the next value to its component;
-    // unlabelled values fill x, y, z in order from the current one
-    // (`EX Y -1` is a pure y offset, `EX 0 -1` the same, positionally).
     Vec3 vv = Vec3::Zero();
     int comp = 0;
     while (i < st.size()) {
@@ -758,9 +749,9 @@ void St1Runtime::cmd_exc(const Statement& st) {
         continue;
       }
       if (!is_num_tok(st[i])) break;
-      const double x = num(st[i++]);
+      const double x = num(st, i++);
       if (comp < 3) vv(comp++) = x;
-      else warn("ST1: EXC — composante en trop ignoree");
+      else warn("EXC — composante en trop ignoree");
     }
     e[static_cast<std::size_t>(slot)] = vv;
   }
@@ -768,7 +759,7 @@ void St1Runtime::cmd_exc(const Statement& st) {
   invalidate();
 }
 
-void St1Runtime::cmd_art(const Statement& st) {
+void LegacyRuntime::cmd_art(const Statement& st) {
   std::size_t i = 1;
   std::vector<Id> ids = id_list(st, i, all_bar_ids());
   Releases rel{};
@@ -780,46 +771,42 @@ void St1Runtime::cmd_art(const Statement& st) {
     else if (t == "RX") rel[static_cast<std::size_t>(base + 3)] = true;
     else if (t == "RY") rel[static_cast<std::size_t>(base + 4)] = true;
     else if (t == "RZ") rel[static_cast<std::size_t>(base + 5)] = true;
-    else warn("ST1: ART — mot '" + t + "' ignore");
+    else syntax_error(st);
   }
-  // Redeclaring ART without a DOF re-blocks it (manual p.55): last wins.
   for (Id b : ids) art_[b] = rel;
   invalidate();
 }
 
-void St1Runtime::cmd_beta(const Statement& st) {
+void LegacyRuntime::cmd_beta(const Statement& st) {
   std::size_t i = 1;
   std::vector<Id> ids = id_list(st, i, all_bar_ids());
-  require(i < st.size() && is_num_tok(st[i]), "ST1: BETA attend un angle");
-  double b = num(st[i]);
+  require(i < st.size() && is_num_tok(st[i]), "BETA attend un angle");
+  double b = num(st, i);
   for (Id id : ids) beta_[id] = b;
   invalidate();
 }
 
-void St1Runtime::cmd_cara(const Statement& st) {
-  if (st.size() == 1) {  // block instruction (manual p.59)
+void LegacyRuntime::cmd_cara(const Statement& st) {
+  if (st.size() == 1) {
     cara_pending_bars_.clear();
     mode_ = Mode::Cara;
     return;
   }
-  // CARA VAR <LIN Y|LIN Z|PARA> / CARA PSE / CARA SPECIAL open their own
-  // FIN-less block modes (manual p.59-60 for the simple AND block forms,
-  // p.210 for SPECIAL).
   if (st.size() >= 2 && !st[1].str) {
     std::string w1 = upper(st[1].s);
     if (w1 == "VAR") {
       std::size_t i = 2;
-      require(i < st.size(), "ST1: CARA VAR <LIN Y, LIN Z, PARA>");
+      require(i < st.size(), "CARA VAR <LIN Y, LIN Z, PARA>");
       std::string k = upper(st[i++].s);
-      if (k == "LIN") {
-        require(i < st.size(), "ST1: CARA VAR LIN <Y, Z>");
+      if (same_keyword(k, "LIN")) {
+        require(i < st.size(), "CARA VAR LIN <Y, Z>");
         std::string ax = upper(st[i++].s);
-        require(ax == "Y" || ax == "Z", "ST1: CARA VAR LIN attend Y ou Z (manuel p.59)");
+        require(ax == "Y" || ax == "Z", "CARA VAR LIN attend Y ou Z (manuel p.59)");
         cara_block_law_ = ax == "Y" ? TaperLaw::LinY : TaperLaw::LinZ;
-      } else if (k == "PARA") {
+      } else if (same_keyword(k, "PARA")) {
         cara_block_law_ = TaperLaw::Para;
       } else {
-        fail("ST1: CARA VAR '" + k + "' — attendu LIN Y, LIN Z ou PARA (manuel p.59)");
+        fail("CARA VAR '" + k + "' — attendu LIN Y, LIN Z ou PARA (manuel p.59)");
       }
       cara_block_bars_ = id_list(st, i, all_bar_ids());
       for (Id b : cara_block_bars_) {
@@ -829,10 +816,11 @@ void St1Runtime::cmd_cara(const Statement& st) {
       }
       mode_ = Mode::CaraVar;
       invalidate();
+      if (i < st.size()) cara_var_stmt(Statement(st.begin() + static_cast<long>(i), st.end()));
       return;
     }
     if (w1 == "PSE") {
-      if (st.size() == 2) {  // block instruction: the bar lists follow
+      if (st.size() == 2) {
         cara_block_bars_.clear();
         mode_ = Mode::CaraPse;
         return;
@@ -843,8 +831,8 @@ void St1Runtime::cmd_cara(const Statement& st) {
       return;
     }
     if (w1 == "SPECIAL") {
-      require(st.size() >= 3 && is_id_tok(st[2]), "ST1: CARA SPECIAL j (manuel p.210)");
-      cara_special_bar_ = static_cast<Id>(num(st[2]));
+      require(st.size() >= 3 && is_id_tok(st[2]), "CARA SPECIAL j (manuel p.210)");
+      cara_special_bar_ = static_cast<Id>(num(st, 2));
       cara_special_[cara_special_bar_] = CaraSpecialDef{};
       cara_special_section_ = 0;
       cara_special_nums_.clear();
@@ -855,10 +843,6 @@ void St1Runtime::cmd_cara(const Statement& st) {
   }
   std::size_t i = 1;
   std::vector<Id> ids = id_list(st, i, all_bar_ids());
-  // `CARA liste` with NOTHING after the list: an ST1 command runs until the
-  // next keyword, so the characteristics arrive on the FOLLOWING line(s)
-  // (OA108 writes `cara 8001 a 8343` / `sx 1e-5 ix 1e-5 ...`). Open the
-  // block with the list pending instead of storing empty properties.
   if (i >= st.size() && !ids.empty()) {
     cara_pending_bars_ = ids;
     mode_ = Mode::Cara;
@@ -869,12 +853,12 @@ void St1Runtime::cmd_cara(const Statement& st) {
   while (i + 1 < st.size()) {
     std::string key = upper(st[i].s);
     if (!is_num_tok(st[i + 1])) {
-      warn("ST1: CARA — mot '" + st[i].s + "' ignore");
+      syntax_error(st);
       ++i;
       continue;
     }
-    if (!cara_keyword(key, num(st[i + 1]), base, set))
-      warn("ST1: CARA — cle '" + key + "' ignoree");
+    if (!cara_keyword(key, num(st, i + 1), base, set))
+      syntax_error(st);
     i += 2;
   }
   for (Id b : ids) {
@@ -885,11 +869,7 @@ void St1Runtime::cmd_cara(const Statement& st) {
   invalidate();
 }
 
-// Content lines of a bare `CARA` block (manual p.59, "INSTRUCTION DE BLOC"):
-//   liste SX sx (SY sy) … (EXTZ extz)
-// A line carrying ONLY keywords continues the previous line's bar list, which
-// is how the real decks wrap a long characteristic list over two lines.
-void St1Runtime::cara_stmt(const Statement& st) {
+void LegacyRuntime::cara_stmt(const Statement& st) {
   std::string head = st[0].str ? "" : upper(st[0].s);
   if (head == "FIN") {
     mode_ = Mode::Top;
@@ -898,23 +878,21 @@ void St1Runtime::cara_stmt(const Statement& st) {
   std::size_t i = 0;
   if (is_uid_tok(st[0]) || head == "TOUT" || head == "TOUTES") {
     cara_pending_bars_ = id_list(st, i, all_bar_ids());
-    require(!cara_pending_bars_.empty(), "ST1: CARA — liste de barres vide");
   } else {
     CaraProps probe;
     std::array<bool, 13> probe_set{};
     bool is_kw = st.size() >= 2 && is_num_tok(st[1]) &&
-                 cara_keyword(head, num(st[1]), probe, probe_set);
+                 cara_keyword(head, num(st, 1), probe, probe_set);
     if (!is_kw || cara_pending_bars_.empty()) {
-      mode_ = Mode::Top;
-      execute(st);
+      syntax_error(st);
       return;
     }
   }
   CaraProps base;
   std::array<bool, 13> set{};
   while (i + 1 < st.size()) {
-    if (!is_num_tok(st[i + 1]) || !cara_keyword(upper(st[i].s), num(st[i + 1]), base, set)) {
-      warn("ST1: CARA — mot '" + st[i].s + "' ignore");
+    if (!is_num_tok(st[i + 1]) || !cara_keyword(upper(st[i].s), num(st, i + 1), base, set)) {
+      syntax_error(st);
       ++i;
       continue;
     }
@@ -928,16 +906,14 @@ void St1Runtime::cara_stmt(const Statement& st) {
   invalidate();
 }
 
-// Content lines of a bare `CONS` block: `liste E e (NU nu) (RO ro) …`.
-void St1Runtime::cons_stmt(const Statement& st) {
+void LegacyRuntime::cons_stmt(const Statement& st) {
   std::string head = st[0].str ? "" : upper(st[0].s);
   if (head == "FIN") {
     mode_ = Mode::Top;
     return;
   }
-  if (!is_uid_tok(st[0]) && head != "TOUT" && head != "TOUTES") {
-    mode_ = Mode::Top;
-    execute(st);
+  if (!is_num_tok(st[0]) && head != "TOUT" && head != "TOUTES") {
+    syntax_error(st);
     return;
   }
   Statement full;
@@ -946,9 +922,7 @@ void St1Runtime::cons_stmt(const Statement& st) {
   cmd_cons(full);
 }
 
-// Content lines of a bare `APPUI` block, plus the all-numeric continuations of
-// an `EL` half-matrix spread over several statements (manual p.49-50).
-void St1Runtime::appui_stmt(const Statement& st) {
+void LegacyRuntime::appui_stmt(const Statement& st) {
   std::string head = st[0].str ? "" : upper(st[0].s);
   if (appui_el_open_) {
     bool all_num = true;
@@ -964,7 +938,7 @@ void St1Runtime::appui_stmt(const Statement& st) {
       }
       return;
     }
-    fail("ST1: APPUI EL — demi-matrice incomplete (" +
+    fail("APPUI EL — demi-matrice incomplete (" +
          std::to_string(appui_el_vals_.size()) + " termes sur " +
          std::to_string(appui_el_need_) + ", manuel p.49)");
   }
@@ -973,8 +947,7 @@ void St1Runtime::appui_stmt(const Statement& st) {
     return;
   }
   if (!is_uid_tok(st[0]) && head != "TOUT" && head != "TOUTES") {
-    mode_ = Mode::Top;
-    execute(st);
+    syntax_error(st);
     return;
   }
   Statement full;
@@ -983,14 +956,7 @@ void St1Runtime::appui_stmt(const Statement& st) {
   cmd_appui(full);
 }
 
-// MINIMAL FALLBACK material reader. `MAT` / `MATERIAU` is a DOMAIN family
-// (st1_domains.cpp gets first refusal on every statement, see `domain_handler`)
-// — this reader only runs when no domain extension is installed, and only
-// understands the elementary constants a `CONS liste MAT i` needs (E, NU, RO,
-// TEMP, G_DYN, AMORTISSEMENT). Every other line of the block is skipped with a
-// warning, so a deck whose material is a plain set of constants still solves
-// headless, and nothing is ever silently invented.
-void St1Runtime::mat_stmt(const Statement& st) {
+void LegacyRuntime::mat_stmt(const Statement& st) {
   std::string head = st[0].str ? "" : upper(st[0].s);
   if (head == "FIN") {
     mode_ = Mode::Top;
@@ -998,7 +964,7 @@ void St1Runtime::mat_stmt(const Statement& st) {
   }
   ConsProps& p = mat_props_[open_mat_];
   if (st.size() >= 2 && is_num_tok(st[1])) {
-    double v = num(st[1]);
+    double v = num(st, 1);
     if (head == "E") { p.E = v; return; }
     if (head == "NU") { p.nu = v; return; }
     if (head == "RO") { p.ro = v; return; }
@@ -1006,28 +972,24 @@ void St1Runtime::mat_stmt(const Statement& st) {
     if (head == "G_DYN") { p.g_dyn = v; return; }
     if (head == "AMORTISSEMENT") { p.amortissement = static_cast<int>(v); return; }
   }
-  warn("ST1: MAT " + std::to_string(open_mat_) + " — ligne '" + st[0].s +
+  warn("MAT " + std::to_string(open_mat_) + " — ligne '" + st[0].s +
        "' hors du lecteur de repli (extension domaine requise)");
 }
 
-// -------------------------------------------------------------- CARA VAR --
-// OR / MI / EX control lines of a `CARA VAR` block (manual p.59, p.61-64).
-// A leading identifier list retargets the block (block instruction form); any
-// other head closes the block and is re-dispatched.
-void St1Runtime::cara_var_stmt(const Statement& st) {
+void LegacyRuntime::cara_var_stmt(const Statement& st) {
   std::string head = st[0].str ? "" : upper(st[0].s);
   if (head == "FIN") {
     mode_ = Mode::Top;
     return;
   }
   if (head == "OR" || head == "MI" || head == "EX") {
-    require(!cara_block_bars_.empty(), "ST1: CARA VAR — ligne OR/MI/EX sans liste de barres");
+    require(!cara_block_bars_.empty(), "CARA VAR — ligne OR/MI/EX sans liste de barres");
     CaraProps base;
     std::array<bool, 13> set{};
     std::size_t i = 1;
     while (i + 1 < st.size()) {
-      if (!is_num_tok(st[i + 1]) || !cara_keyword(upper(st[i].s), num(st[i + 1]), base, set)) {
-        warn("ST1: CARA VAR — mot '" + st[i].s + "' ignore");
+      if (!is_num_tok(st[i + 1]) || !cara_keyword(upper(st[i].s), num(st, i + 1), base, set)) {
+        syntax_error(st);
         ++i;
         continue;
       }
@@ -1038,8 +1000,6 @@ void St1Runtime::cara_var_stmt(const Statement& st) {
       if (head == "OR") {
         cara_merge(d.orig, base, set);
         d.has_or = true;
-        // The OR station also serves as the bar's nominal CARA (fibres for the
-        // stress output, section used by mass / Kg — see model.h TaperedBar).
         CaraProps p = cara_.count(b) ? cara_.at(b) : CaraProps{};
         cara_merge(p, base, set);
         cara_[b] = p;
@@ -1065,13 +1025,10 @@ void St1Runtime::cara_var_stmt(const Statement& st) {
     invalidate();
     return;
   }
-  mode_ = Mode::Top;
-  execute(st);
+  syntax_error(st);
 }
 
-// -------------------------------------------------------------- CARA PSE --
-// ZONE / PLASTIQUE lines of a `CARA PSE` block (manual p.59-61, soilzones.h).
-void St1Runtime::cara_pse_stmt(const Statement& st) {
+void LegacyRuntime::cara_pse_stmt(const Statement& st) {
   std::string head = st[0].str ? "" : upper(st[0].s);
   if (head == "FIN") {
     mode_ = Mode::Top;
@@ -1082,35 +1039,35 @@ void St1Runtime::cara_pse_stmt(const Statement& st) {
     while (i < st.size()) {
       std::string k = upper(st[i].s);
       if (i + 1 >= st.size() || !is_num_tok(st[i + 1])) {
-        warn("ST1: CARA PSE — mot '" + st[i].s + "' ignore");
+        syntax_error(st);
         ++i;
         continue;
       }
-      double v = num(st[i + 1]);
+      double v = num(st, i + 1);
       if (k == "KFX") kfx = v;
       else if (k == "KFY") kfy = v;
       else if (k == "KFZ") kfz = v;
       else if (k == "KMX") kmx = v;
       else if (k == "XL") { xl = v; has_xl = true; }
-      else warn("ST1: CARA PSE — cle '" + k + "' ignoree");
+      else syntax_error(st);
       i += 2;
     }
   };
   if (head == "ZONE") {
-    require(!cara_block_bars_.empty(), "ST1: CARA PSE ZONE sans liste de barres");
+    require(!cara_block_bars_.empty(), "CARA PSE ZONE sans liste de barres");
     std::size_t i = 1;
-    if (i < st.size() && is_id_tok(st[i])) ++i;  // the zone number is positional
+    if (i < st.size() && is_id_tok(st[i])) ++i;
     SoilZone z;
     double xl = 0;
     bool has_xl = false;
     moduli(i, z.kfx, z.kfy, z.kfz, z.kmx, xl, has_xl);
-    z.xl_end = xl;  // ignored on the LAST zone (manual p.61)
+    z.xl_end = xl;
     for (Id b : cara_block_bars_) soil_zones_[b].zones.push_back(z);
     invalidate();
     return;
   }
   if (head == "PLASTIQUE") {
-    require(!cara_block_bars_.empty(), "ST1: CARA PSE PLASTIQUE sans liste de barres");
+    require(!cara_block_bars_.empty(), "CARA PSE PLASTIQUE sans liste de barres");
     SoilPlastic pl;
     std::size_t i = 1;
     while (i < st.size()) {
@@ -1127,17 +1084,13 @@ void St1Runtime::cara_pse_stmt(const Statement& st) {
     return;
   }
   if (is_uid_tok(st[0]) || head == "TOUT" || head == "TOUTES") {
-    // A bar list (+ its ordinary characteristics), optionally followed on the
-    // SAME statement by the first ZONE / PLASTIQUE line — both shapes appear
-    // in the real decks. Re-declaring a bar REPLACES its previous soil
-    // description entirely (manual p.42: the last description wins).
     std::size_t i = 0;
     cara_block_bars_ = id_list(st, i, all_bar_ids());
-    require(!cara_block_bars_.empty(), "ST1: CARA PSE — liste de barres vide");
+    require(!cara_block_bars_.empty(), "CARA PSE — liste de barres vide");
     CaraProps base;
     std::array<bool, 13> set{};
     while (i + 1 < st.size() && is_num_tok(st[i + 1])) {
-      if (!cara_keyword(upper(st[i].s), num(st[i + 1]), base, set)) break;
+      if (!cara_keyword(upper(st[i].s), num(st, i + 1), base, set)) break;
       i += 2;
     }
     for (Id b : cara_block_bars_) {
@@ -1153,16 +1106,10 @@ void St1Runtime::cara_pse_stmt(const Statement& st) {
     }
     return;
   }
-  mode_ = Mode::Top;
-  execute(st);
+  syntax_error(st);
 }
 
-// ---------------------------------------------------------- CARA SPECIAL --
-// `RIGIDITE CARA` / `EFFORT` sections of a `CARA SPECIAL j` block, both given
-// as bare positional numbers (manual p.210):
-//   OPTION PLANE    : sx sy iz          | fx fy mz
-//   OPTION SPATIALE : sx sy sz ix iy iz ip | fx fy fz mx my mz
-void St1Runtime::cara_special_stmt(const Statement& st) {
+void LegacyRuntime::cara_special_stmt(const Statement& st) {
   std::string head = st[0].str ? "" : upper(st[0].s);
   auto flush = [&]() {
     if (cara_special_section_ == 0) return;
@@ -1170,7 +1117,7 @@ void St1Runtime::cara_special_stmt(const Statement& st) {
     const std::vector<double>& v = cara_special_nums_;
     if (cara_special_section_ == 1) {
       if (option_ == 2) {
-        require(v.size() >= 6, "ST1: CARA SPECIAL RIGIDITE CARA — 6 ou 7 valeurs en SPATIALE");
+        require(v.size() >= 6, "CARA SPECIAL RIGIDITE CARA — 6 ou 7 valeurs en SPATIALE");
         d.cara.sx = v[0];
         d.cara.sy = v[1];
         d.cara.sz = v[2];
@@ -1179,7 +1126,7 @@ void St1Runtime::cara_special_stmt(const Statement& st) {
         d.cara.iz = v[5];
         if (v.size() > 6) d.cara.ipol = v[6];
       } else {
-        require(v.size() >= 3, "ST1: CARA SPECIAL RIGIDITE CARA — 3 valeurs en PLANE/GRILL");
+        require(v.size() >= 3, "CARA SPECIAL RIGIDITE CARA — 3 valeurs en PLANE/GRILL");
         d.cara.sx = v[0];
         d.cara.sy = v[1];
         d.cara.iz = v[2];
@@ -1189,10 +1136,10 @@ void St1Runtime::cara_special_stmt(const Statement& st) {
       cara_[cara_special_bar_] = p;
     } else {
       if (option_ == 2) {
-        require(v.size() >= 6, "ST1: CARA SPECIAL EFFORT — 6 valeurs en SPATIALE");
+        require(v.size() >= 6, "CARA SPECIAL EFFORT — 6 valeurs en SPATIALE");
         for (std::size_t c = 0; c < 6; ++c) d.lim.cap[c] = std::fabs(v[c]);
       } else {
-        require(v.size() >= 3, "ST1: CARA SPECIAL EFFORT — 3 valeurs en PLANE/GRILL");
+        require(v.size() >= 3, "CARA SPECIAL EFFORT — 3 valeurs en PLANE/GRILL");
         d.lim.cap[0] = std::fabs(v[0]);
         d.lim.cap[1] = std::fabs(v[1]);
         d.lim.cap[5] = std::fabs(v[2]);
@@ -1213,14 +1160,14 @@ void St1Runtime::cara_special_stmt(const Statement& st) {
     flush();
     cara_special_section_ = 1;
     for (std::size_t i = 1; i < st.size(); ++i)
-      if (is_num_tok(st[i])) cara_special_nums_.push_back(num(st[i]));
+      if (is_num_tok(st[i])) cara_special_nums_.push_back(num(st, i));
     return;
   }
   if (head == "EFFORT") {
     flush();
     cara_special_section_ = 2;
     for (std::size_t i = 1; i < st.size(); ++i)
-      if (is_num_tok(st[i])) cara_special_nums_.push_back(num(st[i]));
+      if (is_num_tok(st[i])) cara_special_nums_.push_back(num(st, i));
     return;
   }
   bool all_num = true;
@@ -1230,36 +1177,43 @@ void St1Runtime::cara_special_stmt(const Statement& st) {
     return;
   }
   flush();
-  mode_ = Mode::Top;
-  execute(st);
+  syntax_error(st);
 }
 
-void St1Runtime::cmd_cons(const Statement& st) {
-  if (st.size() == 1) {  // block instruction
+void LegacyRuntime::cmd_cons(const Statement& st) {
+  if (st.size() == 1) {
     mode_ = Mode::Cons;
     return;
   }
   std::size_t i = 1;
+  if (st.size() > 1 && is_num_tok(st[1]) && !is_id_tok(st[1])) {
+    const int at = line_;
+    line_ = read_line_;
+    error("barre : " + std::to_string(static_cast<long long>(num(st, 1))) + " non definie");
+    line_ = at;
+    return;
+  }
   std::vector<Id> ids = id_list(st, i, all_bar_ids());
-  // A redescribed bar (manual p.42) keeps the constants this line does not
-  // redefine; `CONS ... MAT i` starts the bar afresh on that material.
   std::vector<std::function<void(ConsProps&)>> sets;
   int mat = 0;
   bool any = false;
   while (i < st.size()) {
     std::string key = upper(st[i].s);
     if (key == "MAT" && i + 1 < st.size() && is_num_tok(st[i + 1])) {
-      mat = static_cast<int>(num(st[i + 1]));
+      mat = static_cast<int>(num(st, i + 1));
       i += 2;
       any = true;
       continue;
     }
     if (i + 1 >= st.size() || !is_num_tok(st[i + 1])) {
-      warn("ST1: CONS — mot '" + st[i].s + "' ignore");
+      if (key != "E" && key != "NU" && key != "RO" && key != "TEMP" && key != "G_DYN" &&
+          key != "AMORTISSEMENT")
+        syntax_error(st);
       ++i;
+      any = true;
       continue;
     }
-    double v = num(st[i + 1]);
+    double v = num(st, i + 1);
     if (key == "E") sets.push_back([v](ConsProps& c) { c.E = v; });
     else if (key == "NU") sets.push_back([v](ConsProps& c) { c.nu = v; });
     else if (key == "RO") sets.push_back([v](ConsProps& c) { c.ro = v; });
@@ -1267,11 +1221,25 @@ void St1Runtime::cmd_cons(const Statement& st) {
     else if (key == "G_DYN") sets.push_back([v](ConsProps& c) { c.g_dyn = v; });
     else if (key == "AMORTISSEMENT")
       sets.push_back([v](ConsProps& c) { c.amortissement = static_cast<int>(v); });
-    else warn("ST1: CONS — cle '" + key + "' ignoree");
+    else syntax_error(st);
     i += 2;
     any = true;
   }
-  require(any, "ST1: CONS sans constantes");
+  require(any, "CONS sans constantes");
+  for (Id b : ids)
+    if (!bars_.count(b)) {
+      const int at = line_;
+      line_ = read_line_;
+      error("barre : " + std::to_string(b) + " non definie");
+      line_ = at;
+    }
+  for (Id b : ids)
+    if (cons_.count(b) && bars_.count(b)) {
+      const int at = line_;
+      line_ = read_line_;
+      warn("redefinition du materiau de la barre : " + std::to_string(b));
+      line_ = at;
+    }
   for (Id b : ids) {
     ConsProps c;
     if (mat != 0) c.mat = mat;
@@ -1282,15 +1250,14 @@ void St1Runtime::cmd_cons(const Statement& st) {
   invalidate();
 }
 
-// ------------------------------------------------------------------ CHARG --
-void St1Runtime::cmd_charg_open(const Statement& st) {
+void LegacyRuntime::cmd_charg_open(const Statement& st) {
   ChargDef def;
   std::size_t i = 1;
   if (i < st.size() && is_id_tok(st[i])) {
-    def.id = static_cast<Id>(num(st[i]));
+    def.id = static_cast<Id>(num(st, i));
     ++i;
   } else {
-    def.id = 1;  // manual p.106: "numero du chargement (par defaut i=1)"
+    def.id = 1;
   }
   if (i < st.size() && !st[i].str && upper(st[i].s) == "COMB") {
     def.is_comb = true;
@@ -1304,7 +1271,7 @@ void St1Runtime::cmd_charg_open(const Statement& st) {
   mode_ = Mode::Charg;
 }
 
-void St1Runtime::charg_line(std::vector<Load>& loads, Mode& sub, const Statement& st) {
+void LegacyRuntime::charg_line(std::vector<Load>& loads, Mode& sub, const Statement& st) {
   ChargDef tmp;
   tmp.loads = std::move(loads);
   ChargDef* const save_open = open_charg_;
@@ -1319,7 +1286,6 @@ void St1Runtime::charg_line(std::vector<Load>& loads, Mode& sub, const Statement
   open_charg_ = &tmp;
   selective_activation_ = false;
   mode_ = sub == Mode::Top ? Mode::Charg : sub;
-  // a keyword line closes the open sub-list (as the top-level dispatcher)
   const std::string head = st[0].str ? "" : upper(st[0].s);
   if (mode_ != Mode::Charg && !is_uid_tok(st[0]) && head != "TOUT") mode_ = Mode::Charg;
   try {
@@ -1329,16 +1295,15 @@ void St1Runtime::charg_line(std::vector<Load>& loads, Mode& sub, const Statement
     throw;
   }
   if (!tmp.cable_actions.empty())
-    warn("ST1: PHASAGE CHARG CABLE — utiliser TENDRE / DETENDRE dans le phasage");
+    warn("PHASAGE CHARG CABLE — utiliser TENDRE / DETENDRE dans le phasage");
   sub = mode_;
   restore();
 }
 
-void St1Runtime::charg_stmt(const Statement& st) {
+void LegacyRuntime::charg_stmt(const Statement& st) {
   ChargDef& c = *open_charg_;
   std::string head = st[0].str ? "" : upper(st[0].s);
 
-  // Sub-mode switches
   if (head == "FIN") {
     open_charg_ = nullptr;
     mode_ = Mode::Top;
@@ -1352,7 +1317,6 @@ void St1Runtime::charg_stmt(const Statement& st) {
     mode_ = Mode::ChargBars;
     return;
   }
-  // Simple form on one statement: `BARRE liste <UNI,CON,LIN> …` (manual p.106).
   if (head == "BARRE") {
     Statement rest(st.begin() + 1, st.end());
     Mode save = mode_;
@@ -1363,20 +1327,18 @@ void St1Runtime::charg_stmt(const Statement& st) {
   }
 
   if (c.is_comb) {
-    // CHARG i COMB body: 'CHARG liste (coef)' lines.
-    require(head == "CHARG", "ST1: CHARG COMB attend des lignes 'CHARG liste coef'");
+    require(head == "CHARG", "CHARG COMB attend des lignes 'CHARG liste coef'");
     std::size_t i = 1;
     std::vector<Id> ids;
     for (Id cid : charg_order_) ids.push_back(cid);
     std::vector<Id> list = id_list(st, i, ids);
-    double coef = (i < st.size() && is_num_tok(st[i])) ? num(st[i]) : 1.0;
+    double coef = (i < st.size() && is_num_tok(st[i])) ? num(st, i) : 1.0;
     for (Id cid : list) c.parts.emplace_back(cid, coef);
     return;
   }
 
   if (head == "POIDS") {
-    // POIDS PROPRE (liste) | POIDS PROPRE <X,Y,Z> (POS,NEG) liste
-    require(option_ != 1, "ST1: POIDS PROPRE interdit en GRILL (manuel p.104)");
+    require(option_ != 1, "POIDS PROPRE interdit en GRILL (manuel p.104)");
     std::size_t i = 1;
     if (i < st.size() && upper(st[i].s) == "PROPRE") ++i;
     Vec3 dir = Vec3::Zero();
@@ -1416,7 +1378,7 @@ void St1Runtime::charg_stmt(const Statement& st) {
     while (i + 1 < st.size()) {
       std::string key = upper(st[i].s);
       if (!is_num_tok(st[i + 1])) break;
-      double v = num(st[i + 1]);
+      double v = num(st, i + 1);
       if (key == "FX") F.x() += v;
       else if (key == "FY") F.y() += v;
       else if (key == "FZ") F.z() += v;
@@ -1427,14 +1389,12 @@ void St1Runtime::charg_stmt(const Statement& st) {
       i += 2;
     }
     if (i < st.size())
-      warn("ST1: CHARG NOEUD — mot '" + st[i].s + "' ignore (avec la suite de la ligne)");
+      syntax_error(st);
     for (Id n : ids) c.loads.push_back(Load::nodal(n, F, M));
     return;
   }
 
   if (head == "APPUI" || mode_ == Mode::ChargAppui) {
-    // Imposed support displacements (global frame, rotations in radians);
-    // `APPUI` alone opens a block of `liste DX dx …` lines.
     if (head == "APPUI" && st.size() == 1) {
       mode_ = Mode::ChargAppui;
       return;
@@ -1445,7 +1405,7 @@ void St1Runtime::charg_stmt(const Statement& st) {
     while (i + 1 < st.size()) {
       std::string key = upper(st[i].s);
       if (!is_num_tok(st[i + 1])) break;
-      double v = num(st[i + 1]);
+      double v = num(st, i + 1);
       if (key == "DX") d[0] = v;
       else if (key == "DY") d[1] = v;
       else if (key == "DZ") d[2] = v;
@@ -1456,7 +1416,7 @@ void St1Runtime::charg_stmt(const Statement& st) {
       i += 2;
     }
     if (i < st.size())
-      warn("ST1: CHARG APPUI — mot '" + st[i].s + "' ignore (avec la suite de la ligne)");
+      syntax_error(st);
     for (Id a : ids) {
       Id n = appui_.count(a) ? appui_.at(a).node : a;
       c.loads.push_back(Load::support_disp(n, d));
@@ -1476,7 +1436,7 @@ void St1Runtime::charg_stmt(const Statement& st) {
     while (i + 1 < st.size()) {
       std::string key = upper(st[i].s);
       if (!is_num_tok(st[i + 1])) break;
-      double v = num(st[i + 1]);
+      double v = num(st, i + 1);
       if (key == "UNI") dt = v;
       else if (key == "GY") dty = v;
       else if (key == "GZ") dtz = v;
@@ -1484,27 +1444,24 @@ void St1Runtime::charg_stmt(const Statement& st) {
       i += 2;
     }
     if (i < st.size())
-      warn("ST1: CHARG TEMP — mot '" + st[i].s + "' ignore (avec la suite de la ligne)");
-    // Fibre height VY + WY (WY defaults to VY), from the given properties.
+      syntax_error(st);
+    for (Id b : ids)
+      if (!cons_.count(b) || cons_.at(b).alpha <= 0)
+        warn("barre : " + std::to_string(b) +
+             " valeur du coefficient de dilatation negatif ou nul");
     auto height = [](double v, double w) { return v + (w > 0 ? w : v); };
     for (Id b : ids) {
+      if (!cons_.count(b) || cons_.at(b).alpha <= 0) continue;
       double gy = 0, gz = 0;
       auto var = cara_var_.find(b);
       if ((dty != 0 || dtz != 0) && var != cara_var_.end() && var->second.has_or &&
           var->second.has_ex) {
-        // CARA VAR: the fibres follow the section from OR to EX (linearly),
-        // so the curvature alpha dT / h(x) varies along the bar. It is
-        // lowered as the LINEAR curvature with the same zeroth and first
-        // moments over the bar — exact end rotation and deflection of a
-        // statically determinate member; the hyperstatic block sees the
-        // projection of 1/h on linear fields.
         const CaraProps& o = var->second.orig;
         const CaraProps& e = var->second.ext;
         require(cons_.count(b) && cons_.at(b).alpha != 0,
-                "ST1: TEMP gradient — coefficient TEMP (CONS) requis barre " + std::to_string(b));
+                "TEMP gradient — coefficient TEMP (CONS) requis barre " + std::to_string(b));
         const double al = cons_.at(b).alpha;
         const CaraProps& ce = e.vy > 0 || e.vz > 0 ? e : o;
-        // Linear field a + b t (t = x / L) with the moments of 1 / h(t).
         auto inv_h_linear = [](double h0, double h1, double& k0, double& k1) {
           const double d = h1 - h0;
           if (std::fabs(d) < 1e-9 * h0) {
@@ -1519,14 +1476,14 @@ void St1Runtime::charg_stmt(const Statement& st) {
         double kz[2] = {0, 0}, ky[2] = {0, 0};
         if (dty != 0) {
           double h0 = height(o.vy, o.wy), h1 = height(ce.vy, ce.wy);
-          require(h0 > 0 && h1 > 0, "ST1: TEMP GY — VY/WY requis barre " + std::to_string(b));
+          require(h0 > 0 && h1 > 0, "TEMP GY — VY/WY requis barre " + std::to_string(b));
           inv_h_linear(h0, h1, kz[0], kz[1]);
           kz[0] *= al * dty;
           kz[1] *= al * dty;
         }
         if (dtz != 0) {
           double h0 = height(o.vz, o.wz), h1 = height(ce.vz, ce.wz);
-          require(h0 > 0 && h1 > 0, "ST1: TEMP GZ — VZ/WZ requis barre " + std::to_string(b));
+          require(h0 > 0 && h1 > 0, "TEMP GZ — VZ/WZ requis barre " + std::to_string(b));
           inv_h_linear(h0, h1, ky[0], ky[1]);
           ky[0] *= -al * dtz;
           ky[1] *= -al * dtz;
@@ -1537,16 +1494,16 @@ void St1Runtime::charg_stmt(const Statement& st) {
       }
       if (dty != 0 || dtz != 0) {
         require(cara_.count(b),
-                "ST1: TEMP gradient — fibres CARA manquantes barre " + std::to_string(b));
+                "TEMP gradient — fibres CARA manquantes barre " + std::to_string(b));
         const CaraProps& cp = cara_.at(b);
         if (dty != 0) {
           double h = height(cp.vy, cp.wy);
-          require(h > 0, "ST1: TEMP GY — VY/WY requis barre " + std::to_string(b));
+          require(h > 0, "TEMP GY — VY/WY requis barre " + std::to_string(b));
           gy = dty / h;
         }
         if (dtz != 0) {
           double h = height(cp.vz, cp.wz);
-          require(h > 0, "ST1: TEMP GZ — VZ/WZ requis barre " + std::to_string(b));
+          require(h > 0, "TEMP GZ — VZ/WZ requis barre " + std::to_string(b));
           gz = dtz / h;
         }
       }
@@ -1563,21 +1520,12 @@ void St1Runtime::charg_stmt(const Statement& st) {
     }
     std::vector<Id> ids = id_list(st, i, all_bar_ids());
     if (ids.empty()) ids = all_bar_ids();
-    require(i < st.size(), "ST1: DEFOR incomplet");
+    require(i < st.size(), "DEFOR incomplet");
     std::string kind = upper(st[i++].s);
-    // Local frame of a bar (GLO components are turned into it).
     auto frame_of = [&](Id b) {
       const RawBar& rb = bars_.at(b);
       return bar_rotation(nodes_.at(rb.n1), nodes_.at(rb.n2), beta_.count(b) ? beta_.at(b) : 0.0);
     };
-    // The distributed generalized strains keta's Prestrain does not carry —
-    // shear DY DZ (transverse displacement gradients), and every component
-    // over a part [x1, x2] of the bar (DEFOR LIN XL) — values ga -> gb:
-    // lowered as `kDeforPts` concentrated dislocations at the midpoints of
-    // equal sub-segments (a transverse slip or a twist jump sets the same end
-    // forces wherever it sits, so the bar forces are exact and the
-    // deflection converges with the count). The twist RX over the whole bar
-    // is the exact imposed twist rate kappa_x.
     constexpr int kDeforPts = 16;
     auto lumped = [&](Id b, double x1, double x2, const std::array<double, 6>& ga,
                       const std::array<double, 6>& gb, bool all) {
@@ -1586,7 +1534,6 @@ void St1Runtime::charg_stmt(const Statement& st) {
         const double f = (k + 0.5) / kDeforPts, x = x1 + (k + 0.5) * h;
         std::array<double, 6> g{};
         for (int c = 0; c < 6; ++c) g[c] = (ga[c] + f * (gb[c] - ga[c])) * h;
-        // rotation jumps are the opposite of keta's kinks (as DEFOR CON)
         Load l = Load::prestrain_point(b, x, all ? g[0] : 0.0, all ? -g[4] : 0.0,
                                        all ? -g[5] : 0.0);
         l.dvy = g[1];
@@ -1598,32 +1545,27 @@ void St1Runtime::charg_stmt(const Statement& st) {
       }
     };
     static const std::string comps[] = {"DX", "DY", "DZ", "RX", "RY", "RZ"};
-    // GLO: the displacement and rotation gradient vectors into the bar axes
     auto to_local = [&](Id b, std::array<double, 6> g) {
       const Mat3 R = frame_of(b);
       const Vec3 d = R * Vec3(g[0], g[1], g[2]), r = R * Vec3(g[3], g[4], g[5]);
       return std::array<double, 6>{d.x(), d.y(), d.z(), r.x(), r.y(), r.z()};
     };
     if (kind == "UNI") {
-      // `DEFOR liste UNI (DX dx) (DY dy) ... (RZ rz) (GLO,LOC)` (p.120):
-      // DX the axial strain, RY RZ the rotation gradients (the opposite of
-      // keta's curvatures), RX the twist rate (keta's kappa_x, same sign),
-      // DY DZ shear (lowered as dislocations)
       std::array<double, 6> g{};
       bool glo = false;
       if (i < st.size() && is_num_tok(st[i])) {
-        g[0] = num(st[i]);
+        g[0] = num(st, i);
       } else {
         while (i < st.size()) {
           const std::string key = st[i].str ? "" : upper(st[i].s);
           if (key == "GLO") glo = true;
-          else if (key == "LOC") glo = false;
+          else if (same_keyword(key, "LOC")) glo = false;
           else if (const auto* k = std::find(std::begin(comps), std::end(comps), key);
                    k != std::end(comps) && i + 1 < st.size() && is_num_tok(st[i + 1])) {
-            g[static_cast<std::size_t>(k - std::begin(comps))] = num(st[i + 1]);
+            g[static_cast<std::size_t>(k - std::begin(comps))] = num(st, i + 1);
             ++i;
           } else {
-            warn("ST1: DEFOR UNI — mot '" + st[i].s + "' ignore");
+            syntax_error(st);
           }
           ++i;
         }
@@ -1634,9 +1576,9 @@ void St1Runtime::charg_stmt(const Statement& st) {
         l.kind = Load::Kind::Prestrain;
         l.bar = b;
         l.strain = gl[0];
-        l.kappa_y = -gl[4];  // ST1: imposed rotation gradient,
-        l.kappa_z = -gl[5];  // the opposite of keta's kappa
-        l.kappa_x = gl[3];   // d(theta_x)/dx, the same measure
+        l.kappa_y = -gl[4];
+        l.kappa_z = -gl[5];
+        l.kappa_x = gl[3];
         if (l.strain != 0 || l.kappa_y != 0 || l.kappa_z != 0 || l.kappa_x != 0) c.loads.push_back(l);
         if (gl[1] != 0 || gl[2] != 0) {
           std::array<double, 6> shear = gl;
@@ -1645,13 +1587,6 @@ void St1Runtime::charg_stmt(const Statement& st) {
         }
       }
     } else if (kind == "CON") {
-      // `DEFOR liste CON (XL x0) (REL/ABS) DX dux RY thy RZ thz`: concentrated
-      // dislocation at abscissa x0 — DX an axial gap [m], RY/RZ rotation kinks
-      // [rad]. Documented hypothesis: the manual's DEFOR chapter gives no
-      // worked CON/LIN example, so the syntax mirrors the other BARRE loads
-      // (XL/REL/ABS abscissa markers, then component/value pairs).
-      // (manual p.119: DX DY DZ jumps of the displacement, RX RY RZ of the
-      // rotation, in the bar axes unless GLO; the markers may come anywhere)
       double x0 = 0;
       bool relative = false, glo = false;
       double d[6] = {0, 0, 0, 0, 0, 0};
@@ -1660,22 +1595,20 @@ void St1Runtime::charg_stmt(const Statement& st) {
         if (t == "REL") relative = true;
         else if (t == "ABS") relative = false;
         else if (t == "GLO") glo = true;
-        else if (t == "LOC") glo = false;
+        else if (same_keyword(t, "LOC")) glo = false;
         else if ((t == "XL" || t == "X") && i + 1 < st.size() && is_num_tok(st[i + 1])) {
-          x0 = num(st[i + 1]);
+          x0 = num(st, i + 1);
           ++i;
         } else if (const auto* k = std::find(std::begin(comps), std::end(comps), t);
                    k != std::end(comps) && i + 1 < st.size() && is_num_tok(st[i + 1])) {
-          d[k - std::begin(comps)] = num(st[i + 1]);
+          d[k - std::begin(comps)] = num(st, i + 1);
           ++i;
         } else {
-          warn("ST1: DEFOR CON — mot '" + st[i].s + "' ignore");
+          syntax_error(st);
         }
         ++i;
       }
       for (Id b : ids) {
-        // the rotation jumps are the opposite of keta's kinks (ST1's
-        // RZ 1 is the influence line of Mz)
         Load l = Load::prestrain_point(b, x0, d[0], -d[4], -d[5]);
         l.dvy = d[1];
         l.dvz = d[2];
@@ -1684,13 +1617,7 @@ void St1Runtime::charg_stmt(const Statement& st) {
         if (glo) l.frame = LoadFrame::Global;
         c.loads.push_back(l);
       }
-    } else if (kind == "LIN") {
-      // `DEFOR liste LIN DX e_i e_j RY ky_i ky_j RZ kz_i kz_j`: strain /
-      // curvature fields varying linearly from end i to end j (two values per
-      // component, mirroring `BARRE ... LIN FY va vb`; hypothesis documented
-      // as for CON above).
-      // (p.121: DX DY DZ RX RY RZ, two values each, GLO/LOC; an `XL x1 x2
-      // (REL,ABS)` range lowers every component as dislocations over it)
+    } else if (same_keyword(kind, "LIN")) {
       std::array<double, 6> ga{}, gb{};
       double r1 = 0, r2 = -1;
       bool rrel = false, glo = false;
@@ -1699,21 +1626,21 @@ void St1Runtime::charg_stmt(const Statement& st) {
         if (t == "REL") rrel = true;
         else if (t == "ABS") rrel = false;
         else if (t == "GLO") glo = true;
-        else if (t == "LOC") glo = false;
+        else if (same_keyword(t, "LOC")) glo = false;
         else if ((t == "XL" || t == "X") && i + 2 < st.size() && is_num_tok(st[i + 1]) &&
                  is_num_tok(st[i + 2])) {
-          r1 = num(st[i + 1]);
-          r2 = num(st[i + 2]);
+          r1 = num(st, i + 1);
+          r2 = num(st, i + 2);
           i += 2;
         } else if (const auto* k = std::find(std::begin(comps), std::end(comps), t);
                    k != std::end(comps) && i + 2 < st.size() && is_num_tok(st[i + 1]) &&
                    is_num_tok(st[i + 2])) {
           const std::size_t c6 = static_cast<std::size_t>(k - std::begin(comps));
-          ga[c6] = num(st[i + 1]);
-          gb[c6] = num(st[i + 2]);
+          ga[c6] = num(st, i + 1);
+          gb[c6] = num(st, i + 2);
           i += 2;
         } else {
-          warn("ST1: DEFOR LIN — mot '" + st[i].s + "' ignore");
+          syntax_error(st);
         }
         ++i;
       }
@@ -1741,7 +1668,7 @@ void St1Runtime::charg_stmt(const Statement& st) {
         }
       }
     } else {
-      warn("ST1: DEFOR " + kind + " — genre non reconnu (UNI/CON/LIN tenus)");
+      warn("DEFOR " + kind + " — genre non reconnu (UNI/CON/LIN tenus)");
     }
     return;
   }
@@ -1756,33 +1683,36 @@ void St1Runtime::charg_stmt(const Statement& st) {
       else if (k == "PERTE") a.perte = true;
       else if (k == "INST") a.perte_inst = true;
       else if (k == "RETRAIT" && i + 1 < st.size() && is_num_tok(st[i + 1])) {
-        a.retrait = num(st[++i]);
+        a.retrait = num(st, ++i);
       } else if (k == "UNI" && i + 1 < st.size() && is_num_tok(st[i + 1])) {
-        a.uni = num(st[++i]);
+        a.uni = num(st, ++i);
       } else if (k == "RELAX") {
         a.relax = true;
-        if (i + 1 < st.size() && is_num_tok(st[i + 1])) a.relax_cf = num(st[++i]);
+        if (i + 1 < st.size() && is_num_tok(st[i + 1])) a.relax_cf = num(st, ++i);
       } else {
-        warn("ST1: CHARG CABLE — mot '" + st[i].s + "' ignore");
+        syntax_error(st);
       }
       ++i;
     }
     if (!a.tension && !a.perte) a.tension = true;
     c.cable_actions.push_back(a);
-    // Lowered into equivalent loads by the prestress domain at EXEC CHARG.
     return;
   }
 
-  // ChargBars / ChargNodes content lines
   if (mode_ == Mode::ChargBars) {
     std::size_t i = 0;
     std::vector<Id> ids = id_list(st, i, all_bar_ids());
-    require(!ids.empty() && i < st.size(), "ST1: ligne de charge de barre invalide");
+    require(!ids.empty() && i < st.size(), "ligne de charge de barre invalide");
     std::string bad;
-    if (!st1_bar_load_line(st, i, ids, c.loads, &bad))
-      warn("ST1: charge de barre '" + st[i].s + "' non reconnue");
+    bool lin_no_xl = false;
+    if (!legacy_bar_load_line(st, i, ids, c.loads, &bad, &lin_no_xl))
+      syntax_error(st);
     else if (!bad.empty())
-      warn("ST1: charge de barre — mot '" + bad + "' ignore (avec la suite de la ligne)");
+      syntax_error(st);
+    if (lin_no_xl)
+      warn("CHARG " + std::to_string(c.id) +
+           " — charge LIN sans XL : keta la repartit sur toute la barre, l'original (v4.24) ne l'applique pas "
+           "(aucune charge, aucun message) ; ecrire XL 0. 1. REL");
     return;
   }
   if (mode_ == Mode::ChargNodes) {
@@ -1792,7 +1722,7 @@ void St1Runtime::charg_stmt(const Statement& st) {
     while (i + 1 < st.size()) {
       std::string key = upper(st[i].s);
       if (!is_num_tok(st[i + 1])) break;
-      double v = num(st[i + 1]);
+      double v = num(st, i + 1);
       if (key == "FX") F.x() += v;
       else if (key == "FY") F.y() += v;
       else if (key == "FZ") F.z() += v;
@@ -1803,19 +1733,19 @@ void St1Runtime::charg_stmt(const Statement& st) {
       i += 2;
     }
     if (i < st.size())
-      warn("ST1: CHARG NOEUD — mot '" + st[i].s + "' ignore (avec la suite de la ligne)");
+      syntax_error(st);
     for (Id n : ids) c.loads.push_back(Load::nodal(n, F, M));
     return;
   }
-  warn("ST1: instruction de chargement '" + st[0].s + "' non reconnue");
+  error("definition du chargement : " + std::to_string(c.id));
 }
 
-bool st1_bar_load_line(const Statement& st, std::size_t i, const std::vector<Id>& ids,
-                       std::vector<Load>& out, std::string* ignored) {
-  require(i < st.size(), "ST1: ligne de charge de barre invalide");
+bool legacy_bar_load_line(const Statement& st, std::size_t i, const std::vector<Id>& ids,
+                       std::vector<Load>& out, std::string* ignored, bool* lin_without_xl) {
+  require(i < st.size(), "ligne de charge de barre invalide");
   const std::string kind = upper(st[i++].s);
-  if (kind != "UNI" && kind != "CON" && kind != "LIN") return false;
-  const int nv = kind == "LIN" ? 2 : 1;
+  if (kind != "UNI" && kind != "CON" && !same_keyword(kind, "LIN")) return false;
+  const int nv = same_keyword(kind, "LIN") ? 2 : 1;
   LoadFrame frame = LoadFrame::Global;
   bool relative = false, has_x = false;
   double x1 = 0, x2 = -1;
@@ -1824,13 +1754,13 @@ bool st1_bar_load_line(const Statement& st, std::size_t i, const std::vector<Id>
   while (i < st.size()) {
     const std::string t = st[i].str ? "" : upper(st[i].s);
     if (t == "GLO") frame = LoadFrame::Global;
-    else if (t == "LOC") frame = LoadFrame::Local;
+    else if (same_keyword(t, "LOC")) frame = LoadFrame::Local;
     else if (t == "PRO") frame = LoadFrame::GlobalProjected;
     else if (t == "REL") relative = true;
     else if (t == "ABS") relative = false;
     else if ((t == "XL" || t == "X") && i + 1 < st.size() && is_num_tok(st[i + 1])) {
-      x1 = num(st[++i]);
-      if (i + 1 < st.size() && is_num_tok(st[i + 1])) x2 = num(st[++i]);
+      x1 = num(st, ++i);
+      if (i + 1 < st.size() && is_num_tok(st[i + 1])) x2 = num(st, ++i);
       has_x = true;
     } else {
       const auto* c = std::find(std::begin(comps), std::end(comps), t);
@@ -1840,18 +1770,19 @@ bool st1_bar_load_line(const Statement& st, std::size_t i, const std::vector<Id>
         break;
       }
       const int k = static_cast<int>(c - std::begin(comps));
-      const double va = num(st[i + 1]), vb = nv == 2 ? num(st[i + 2]) : va;
+      const double va = num(st, i + 1), vb = nv == 2 ? num(st, i + 2) : va;
       (k < 3 ? Fa : Ma)(k % 3) += va;
       (k < 3 ? Fb : Mb)(k % 3) += vb;
       i += nv;
     }
     ++i;
   }
+  if (lin_without_xl) *lin_without_xl = same_keyword(kind, "LIN") && !has_x;
   for (Id b : ids) {
     Load l;
     if (kind == "UNI") {
       l = Load::udl(b, Fa, frame);
-      l.M = Ma;  // distributed couple (no shear)
+      l.M = Ma;
     } else if (kind == "CON") {
       l = Load::point(b, has_x ? x1 : 0.0, Fa, Ma, frame);
     } else {
@@ -1865,78 +1796,151 @@ bool st1_bar_load_line(const Statement& st, std::size_t i, const std::vector<Id>
   return true;
 }
 
-// ------------------------------------------------------------------- COMB --
-void St1Runtime::cmd_comb(const Statement& st) {
-  require(st.size() >= 2 && is_id_tok(st[1]), "ST1: COMB invalide");
+void LegacyRuntime::cmd_comb(const Statement& st) {
+  require(st.size() >= 2 && is_id_tok(st[1]), "COMB invalide");
   CombDef cb;
-  cb.id = static_cast<Id>(num(st[1]));
+  cb.id = static_cast<Id>(num(st, 1));
   std::size_t i = 2;
   if (i < st.size() && st[i].str) cb.name = st[i++].s;
   if (cb.name.empty()) cb.name = "COMB " + std::to_string(cb.id);
-  // Inline compat form: c1 CHARG i1 c2 CHARG i2 ...
-  bool inline_terms = false;
-  while (i + 2 < st.size() + 0 && i < st.size() && is_num_tok(st[i])) {
-    double coef = num(st[i]);
-    if (i + 2 >= st.size() || upper(st[i + 1].s) != "CHARG") break;
-    cb.terms.push_back({"CHARG", static_cast<Id>(num(st[i + 2])), coef});
-    i += 3;
-    inline_terms = true;
-  }
-  if (inline_terms) {
-    combs_[cb.id] = cb;
-    compute_comb(cb);
-    return;
-  }
   open_comb_ = cb;
   comb_open_ = true;
   mode_ = Mode::Comb;
 }
 
-void St1Runtime::comb_stmt(const Statement& st) {
+void LegacyRuntime::comb_stmt(const Statement& st) {
   std::string head = upper(st[0].s);
   if (head == "FIN") {
-    combs_[open_comb_.id] = open_comb_;
-    compute_comb(open_comb_);
+    if (!block_failed_) {
+      combs_[open_comb_.id] = open_comb_;
+      compute_comb(open_comb_);
+    }
+    block_failed_ = false;
     comb_open_ = false;
     mode_ = Mode::Top;
     return;
   }
-  if (head == "CHARGE") head = "CHARG";  // attested truncation-style alias (OA108)
+  if (head == "CHARGE") head = "CHARG";
   static const std::set<std::string> kinds = {"CHARG",   "COMB",     "ETAT",
                                              "PHASAGE", "SPECTRE",  "INCENDIE"};
-  require(kinds.count(head), "ST1: COMB — source '" + st[0].s + "' inconnue");
+  require(kinds.count(head), "COMB — source '" + st[0].s + "' inconnue");
   std::size_t i = 1;
   std::vector<Id> ids = id_list(st, i, {});
-  double coef = (i < st.size() && is_num_tok(st[i])) ? num(st[i]) : 1.0;
+  double coef = 1.0;
+  if (i < st.size() && is_num_tok(st[i])) coef = num(st, i++);
+  if (i < st.size()) {
+    syntax_error(st);
+    block_failed_ = true;
+    return;
+  }
   for (Id id : ids) open_comb_.terms.push_back({head, id, coef});
 }
 
-void St1Runtime::compute_comb(const CombDef& cb) {
-  // Immediately calculated and stored (manual p.230) — sources must exist.
+std::vector<CaseResult> LegacyRuntime::align_for_comb(const std::vector<const CaseResult*>& srcs, Id cid) {
+  std::vector<CaseResult> out;
+  if (srcs.empty()) return out;
+  std::vector<Id> bars, nodes;
+  std::map<Id, const BarResult*> bar_shape;
+  std::map<Id, const Reaction*> reac_shape;
+  for (const CaseResult* c : srcs) {
+    for (const BarResult& b : c->bars)
+      if (!bar_shape.count(b.bar)) {
+        bar_shape[b.bar] = &b;
+        bars.push_back(b.bar);
+      }
+    for (const Reaction& re : c->reactions)
+      if (!reac_shape.count(re.node)) {
+        reac_shape[re.node] = &re;
+        nodes.push_back(re.node);
+      }
+  }
+  std::set<Id> dropped;
+  for (Id b : bars) {
+    std::size_t n = 0;
+    const BarResult* first = nullptr;
+    bool moved = false;
+    for (const CaseResult* c : srcs)
+      for (const BarResult& br : c->bars) {
+        if (br.bar != b) continue;
+        if (!first) {
+          first = &br;
+          n = br.stations.size();
+        } else if (br.stations.size() != n) {
+          dropped.insert(b);
+        } else {
+          for (std::size_t q = 0; q < n; ++q)
+            moved = moved || std::fabs(br.stations[q].x - first->stations[q].x) > 1e-9;
+        }
+      }
+    if (dropped.count(b))
+      warn("COMB " + std::to_string(cid) + " — le nombre de section d'etude de la barre " +
+           std::to_string(b) + " n'est pas le meme dans tous les chargements : barre non combinee");
+    else if (moved)
+      warn("COMB " + std::to_string(cid) + " — les abscisses d'etude de la barre " + std::to_string(b) +
+           " ne sont pas les memes dans tous les chargements (abscisses du dernier terme)");
+  }
+  for (const CaseResult* c : srcs) {
+    CaseResult a = *c;
+    a.bars.clear();
+    a.reactions.clear();
+    for (Id b : bars) {
+      if (dropped.count(b)) continue;
+      const BarResult* own = nullptr;
+      for (const BarResult& br : c->bars)
+        if (br.bar == b) own = &br;
+      if (own) {
+        a.bars.push_back(*own);
+        continue;
+      }
+      BarResult z = *bar_shape.at(b);
+      z.end_forces_local.setZero();
+      for (Station& q : z.stations) {
+        q.N = q.Vy = q.Vz = q.T = q.My = q.Mz = 0;
+        q.defl.setZero();
+        q.rot.setZero();
+      }
+      for (auto& p : z.soil_p) p.setZero();
+      for (auto& m : z.soil_m) m = 0;
+      a.bars.push_back(std::move(z));
+    }
+    for (Id n : nodes) {
+      const Reaction* own = nullptr;
+      for (const Reaction& re : c->reactions)
+        if (re.node == n) own = &re;
+      Reaction re = own ? *own : *reac_shape.at(n);
+      if (!own) re.R.setZero();
+      a.reactions.push_back(re);
+    }
+    a.skew_reactions.clear();
+    a.constraint_forces.clear();
+    out.push_back(std::move(a));
+  }
+  return out;
+}
+
+void LegacyRuntime::compute_comb(const CombDef& cb) {
   std::vector<const CaseResult*> srcs;
   std::vector<double> coefs;
+  std::vector<std::string> kinds;
   for (const auto& t : cb.terms) {
     const CaseResult* r = store_.find(t.kind, t.id);
-    require(r, "ST1: COMB " + std::to_string(cb.id) + " — " + t.kind + " " +
-                   std::to_string(t.id) + " non calcule (EXEC prealable requis)");
+    if (!r) {
+      warn("COMB " + std::to_string(cb.id) + " — les resultats " + t.kind + " " +
+           std::to_string(t.id) + " ne sont pas en base de donnees : terme ignore");
+      continue;
+    }
     srcs.push_back(r);
     coefs.push_back(t.coef);
+    kinds.push_back(t.kind);
   }
   if (srcs.empty()) {
-    warn("ST1: COMB " + std::to_string(cb.id) + " vide");
+    warn("COMB " + std::to_string(cb.id) + " vide");
     return;
   }
-  // A COMB adds stored RESULTS (p.230), nonlinear ones too: ST1 combines an
-  // INCENDIE with a loading — the sum is ST1's, not a
-  // nonlinear solve of the summed loads.
   std::vector<CaseResult> lin;
   lin.reserve(srcs.size());
-  // A spectral response holds magnitudes; ST1 adds them as PRINTED, i.e.
-  // positive in its edition of the efforts (N, T, M printed as -station
-  // value): e.g. a COMB = G + |S| (N 183.17 = 77 + 107). Reactions are
-  // printed as they are stored.
   for (std::size_t k = 0; k < srcs.size(); ++k)
-    if (cb.terms[k].kind == "SPECTRE") {
+    if (kinds[k] == "SPECTRE") {
       lin.push_back(*srcs[k]);
       for (BarResult& b : lin.back().bars)
         for (Station& st : b.stations) {
@@ -1956,61 +1960,37 @@ void St1Runtime::compute_comb(const CombDef& cb) {
       r = &lin.back();
     }
   if (!lin.empty())
-    warn("ST1: COMB " + std::to_string(cb.id) +
-         " — resultats non lineaires superposes tels quels (comme ST1)");
-  CaseResult r = combine_results(srcs, coefs, cb.id, cb.name);
+    warn("COMB " + std::to_string(cb.id) +
+         " — resultats non lineaires superposes tels quels (comme l'original)");
+  std::vector<CaseResult> aligned = align_for_comb(srcs, cb.id);
+  std::vector<const CaseResult*> asrc;
+  for (const CaseResult& c : aligned) asrc.push_back(&c);
+  CaseResult r = combine_results(asrc, coefs, cb.id, cb.name);
+  if (!aligned.empty())
+    for (std::size_t e = 0; e < r.bars.size() && e < aligned.back().bars.size(); ++e)
+      for (std::size_t q = 0; q < r.bars[e].stations.size() && q < aligned.back().bars[e].stations.size(); ++q)
+        r.bars[e].stations[q].x = aligned.back().bars[e].stations[q].x;
   store_.comb[cb.id] = std::move(r);
   stamp_cara("COMB", cb.id);
+  for (auto t = cb.terms.rbegin(); t != cb.terms.rend(); ++t)
+    if (auto fi = result_families_.find({t->kind, t->id}); fi != result_families_.end()) {
+      result_families_[{"COMB", cb.id}] = fi->second;
+      break;
+    }
 }
-
-// ------------------------------------------------- ENV evaluation (p.231) --
 
 namespace {
 
-// Merge of `CaseResult`s taken ENTITY BY ENTITY (bar id, reaction node id)
-// instead of by position — the ENV counterpart of `combine_results`.
-//
-// WHY. A staged deck (`ACTIVER` / `DESACTIVER`, e.g. pseudo.st1: the
-// launching of a bridge) envelopes results computed under DIFFERENT activation
-// states. Two `CaseResult`s of the same ST1 description are then NOT
-// positionally comparable:
-//   * `bars` holds only the ACTIVE bars, so its length changes when the nose
-//     is dismantled (`DESACTIVER BARRE bec`) — `combine_results` rejects that
-//     outright ("combine: shape mismatch");
-//   * `reactions` follows `build_model`'s support order, i.e. the ACTIVE
-//     `APPUI` nodes first and the option-auto-blocked nodes after, so the same
-//     node sits at a different index from one phase to the next — a positional
-//     merge would silently mix the reaction of one node with another's;
-//   * `node_disp` is the only array that keeps its layout (the node set does
-//     not depend on the activation).
-//
-// WHAT. ST1 envelopes the STRUCTURE, not one phase's layout (manual p.231):
-// a phase in which an entity does not exist simply carries no term for it. The
-// merge therefore runs over the UNION of the entities, and a source that does
-// not carry an entity is SKIPPED — never zero-filled, which would drag a real
-// extremum towards 0 and claim the phase held a null force there.
-//
-// `how` selects the two ST1 readings of an ENV block:
-//   Sum       — `ENV i COMB` (§13.4, p.234): the sources are ADDITIVE terms;
-//   Min / Max — plain `ENV i` (§13.2, p.231): the sources are ALTERNATIVES and
-//               the envelope is their pointwise extreme.
-//
-// Each entity is templated from the FIRST source that carries it (station
-// abscissae, soil-vector lengths). When the number of study sections of one bar
-// differs between sources (an `ETUDE` re-declared between phases) the common
-// leading grid is used and the bar id is reported in `clipped` so the caller
-// can warn.
 enum class EntityMerge { Sum, Min, Max };
 
 CaseResult merge_by_entity(const std::vector<const CaseResult*>& srcs,
                            const std::vector<double>& factors, EntityMerge how, Id id,
                            const std::string& name, std::vector<Id>* clipped) {
-  require(!srcs.empty() && srcs.size() == factors.size(), "ST1: ENV — sources incoherentes");
+  require(!srcs.empty() && srcs.size() == factors.size(), "ENV — sources incoherentes");
   for (const CaseResult* s : srcs)
     require(!s->non_superposable,
-            "ST1: ENV — source '" + s->name + "' non superposable (elements speciaux / PSE)");
+            "ENV — source '" + s->name + "' non superposable (elements speciaux / PSE)");
 
-  // the bars already reported clipped (membership in O(1), the list keeps its order)
   std::unordered_set<Id> clipped_set;
   if (clipped) clipped_set.insert(clipped->begin(), clipped->end());
   CaseResult out;
@@ -2022,7 +2002,6 @@ CaseResult merge_by_entity(const std::vector<const CaseResult*>& srcs,
   out.node_disp.assign(nn, Vec6::Zero());
   std::vector<char> node_seen(nn, 0);
 
-  // Union layouts, in first-seen order: deterministic run to run.
   std::map<Id, std::size_t> rindex, bindex;
   for (const CaseResult* s : srcs) {
     for (const Reaction& re : s->reactions)
@@ -2036,7 +2015,7 @@ CaseResult merge_by_entity(const std::vector<const CaseResult*>& srcs,
       auto it = bindex.find(b.bar);
       if (it == bindex.end()) {
         bindex[b.bar] = out.bars.size();
-        BarResult t = b;  // template: abscissae + soil-vector lengths
+        BarResult t = b;
         t.end_forces_local.setZero();
         for (Station& st : t.stations) {
           st.N = st.Vy = st.Vz = st.T = st.My = st.Mz = 0;
@@ -2061,10 +2040,8 @@ CaseResult merge_by_entity(const std::vector<const CaseResult*>& srcs,
   }
   std::vector<char> reac_seen(out.reactions.size(), 0), bar_seen(out.bars.size(), 0);
 
-  // One scalar step of the merge. `first` = this source is the first one that
-  // carries the entity, so it SETS the value instead of merging into it.
   auto acc = [&](double& dst, double v, bool first) {
-    require(finite(v), "ST1: ENV — valeur non finie dans une source");
+    require(finite(v), "ENV — valeur non finie dans une source");
     if (how == EntityMerge::Sum) dst += v;
     else if (first) dst = v;
     else if (how == EntityMerge::Max) dst = std::max(dst, v);
@@ -2113,23 +2090,11 @@ CaseResult merge_by_entity(const std::vector<const CaseResult*>& srcs,
   return out;
 }
 
-}  // namespace
+}
 
-// Field-by-field lo/hi bounds of a SURCH: `run_surch` stores, per studied
-// section, the two governing CONCOMITANT states (surch.h `SurchExtreme::state`).
-// A SURCH is a SET of possible states, not an additive action, so it cannot be
-// handed to `env_run` as a single CaseResult: keta envelopes ALL its stored
-// states into two pseudo-cases and feeds them as the alternative set of one
-// `EnvSource` (etude.h's documented ENV-of-ENV mechanism). DEVIATION, documented:
-// the pair is GLOBAL (one lo/hi for the whole SURCH) while ST1 keeps a governing
-// placement per section, so the companion state of a section other than the
-// governing one is the envelope of the stored states, not a replayed placement.
-const Envelope& St1Runtime::surch_bounds(Id id) {
+const Envelope& LegacyRuntime::surch_bounds(Id id) {
   auto cached = surch_bounds_.find(id);
   if (cached != surch_bounds_.end()) return cached->second;
-  // ST1 edition (p.137): the per-section extremes of `run_surch_envelope`,
-  // laid on a result of the EXEC CHARG shape (same stations, same reactions)
-  // so ENV / ENV COMB fold them field by field with the loadings.
   auto ev = surch_envelopes.find(id);
   if (ev != surch_envelopes.end()) {
     build_model();
@@ -2173,7 +2138,6 @@ const Envelope& St1Runtime::surch_bounds(Id id) {
         Mat3 R = bar_rotation(mm.node(b.ni).x, mm.node(b.nj).x, b.roll);
         st->defl = R * Vec3(v[0], v[1], v[2]);
         st->rot = R * Vec3(v[3], v[4], v[5]);
-        // PRESS: the soil pressures of the row (SurchEnvSpec::depla_fibres)
         const std::vector<double>& pf = side == 0 ? r.fibre_lo : r.fibre_hi;
         BarResult& br = cr.bars[static_cast<std::size_t>(mm.bar_index(r.id))];
         const std::size_t k = static_cast<std::size_t>(st - br.stations.data());
@@ -2203,7 +2167,7 @@ const Envelope& St1Runtime::surch_bounds(Id id) {
   }
   auto it = surch_results.find(id);
   require(it != surch_results.end(),
-          "ST1: SURCH " + std::to_string(id) + " non calculee (EXEC SURCH prealable requis)");
+          "SURCH " + std::to_string(id) + " non calculee (EXEC SURCH prealable requis)");
   std::vector<const CaseResult*> states;
   for (const SurchTargetResult& t : it->second.sections) {
     if (t.lo.has_state) states.push_back(&t.lo.state);
@@ -2213,78 +2177,65 @@ const Envelope& St1Runtime::surch_bounds(Id id) {
     if (t.lo.has_state) states.push_back(&t.lo.state);
     if (t.hi.has_state) states.push_back(&t.hi.state);
   }
-  require(!states.empty(), "ST1: SURCH " + std::to_string(id) +
+  require(!states.empty(), "SURCH " + std::to_string(id) +
                                " — aucun etat concomitant stocke (option concomitance requise)");
   surch_bounds_[id] = envelope(states);
   return surch_bounds_.at(id);
 }
 
-void St1Runtime::compute_env(const EnvDef& def) {
+void LegacyRuntime::compute_env(const EnvDef& declared) {
+  EnvDef def = declared;
+  if (!def.has_priv) {
+    const EnvResult* first = nullptr;
+    bool mixed = false;
+    for (const EnvDef::Source& s : def.sources) {
+      if (s.kind != "ENV") continue;
+      auto it = env_full.find(s.id);
+      if (it == env_full.end() || !it->second.has_priv) continue;
+      if (!first) first = &it->second;
+      else if (it->second.what != first->what || it->second.comp != first->comp) mixed = true;
+    }
+    if (mixed)
+      warn("ENV " + std::to_string(def.id) +
+           " — ==> ATTENTION : Resultats comportant des incoherences sur les concomitances");
+    else if (first && first->has_depla) {
+      def.has_priv = true;
+      def.what = EnvWhat::Depla;
+      def.comp = first->comp;
+    }
+  }
+  const bool priv_depla = def.has_priv && def.what == EnvWhat::Depla;
+  std::vector<DeplaTerm> depla_terms(def.comb ? 0 : 1);
   if (def.sources.empty()) {
-    warn("ST1: ENV " + std::to_string(def.id) + " sans source, ignoree");
+    warn("ENV " + std::to_string(def.id) + " sans source, ignoree");
     return;
   }
   build_model();
+  std::deque<CaseResult> as_is;
+  bool warned_as_is = false;
 
-  // ST1 has TWO envelope commands and they do NOT compose their sources the
-  // same way:
-  //
-  //   * plain `ENV i` (§13.2, p.231) — the sources are ALTERNATIVES. The
-  //     manual's own decks say so unambiguously: exemple2.st1 writes
-  //     `ENV 1 'enveloppe de la poussee des terres : coef. : 0.25 et 0.50'`
-  //     over `CHARG 2 .25` + `CHARG 2 .50` (one earth-pressure case taken at
-  //     its two extreme coefficients, NOT 0.75x it), exemple6.st1 envelopes
-  //     four ULS combinations under `ENV 1000`, and pseudo.st1 accumulates the
-  //     launching phases by re-declaring `ENV 1` with itself plus the current
-  //     phase. Consistently, p.231 states an envelope "contient donc deux fois
-  //     plus de resultats qu'un cas de charge" — a fixed-coefficient SUM would
-  //     hold a single state.
-  //   * `ENV i COMB` (§13.4, p.234, "COMBINAISONS ENVELOPPES") — the sources
-  //     are ADDITIVE terms, each carrying a [cfmin, cfmax] box; the extremes
-  //     are taken at the corners of that box.
-  //
-  // Resolution is shared: a plain result contributes its own CaseResult, a
-  // SURCH or a nested ENV contributes its two bounds as ALTERNATIVES (an
-  // envelope is a set of states, never a sum — etude.h `EnvSource::alts`).
   std::vector<EnvSource> sources;
-  // Corner sets used for the plain field-by-field bounds (see below).
   std::vector<std::vector<std::pair<const CaseResult*, double>>> corners;
-  // Plain ENV only: the flat alternative set and the coefficient-scaled copies
-  // it points at (they must outlive `sources`, hence the reserve — no
-  // reallocation may move them).
   std::vector<std::pair<const CaseResult*, double>> plain_alts;
   std::vector<CaseResult> plain_scaled;
-  // CONTR envelope (see EnvResult::contr): every alternative with the sections
-  // it was computed with; a nested ENV brings its own stress bounds. One group
-  // per source under ENV COMB (its corners), a single group otherwise.
   struct ContrAlt {
     const CaseResult* r = nullptr;
     const std::map<Id, CaraProps>* cara = nullptr;
-    const std::map<Id, std::vector<EnvResult::ContrBound>>* bounds = nullptr;  // ENV / SURCH
-    // CONTRG bounds of an ENV / SURCH source (CONTRG id -> bar -> bounds)
+    const std::map<Id, std::vector<EnvResult::ContrBound>>* bounds = nullptr;
     const std::map<Id, std::map<Id, std::vector<EnvResult::ContrBound>>>* gbounds = nullptr;
-    bool cst = true;  // the CONTRG constant applies (loadings, not surcharges: p.99)
+    bool cst = true;
     double c = 1.0;
   };
   std::vector<std::vector<ContrAlt>> contr_groups(def.comb ? 0 : 1);
-  // Reactions per APPUI, likewise: every alternative with the APPUI its
-  // source was computed with.
   using AppuiMap = std::map<Id, Vec6>;
   std::vector<std::vector<std::pair<AppuiMap, double>>> appui_groups(def.comb ? 0 : 1);
   for (const EnvDef::Source& s : def.sources) {
-    // Plain ENV: one coefficient (cmin == cmax). ENV COMB: the [cfmin, cfmax]
-    // box, extremes taken at its corners (p.234).
     double cmin = s.cmin, cmax = s.cmax;
     std::vector<const CaseResult*> alts;
     std::vector<ContrAlt> calts;
-    // A source whose result is not in the database is DROPPED with a loud
-    // warning rather than aborting the session: an envelope routinely mixes
-    // families the core does not own (SURCH, SPECTRE, HISTORIQUE…), and a deck
-    // must stay runnable while their engine is wired. COMB stays strict
-    // (manual p.230) — only ENV is lenient, and never silently.
     if (s.kind == "SURCH") {
       if (!surch_results.count(s.id)) {
-        warn("ST1: ENV " + std::to_string(def.id) + " — SURCH " + std::to_string(s.id) +
+        warn("ENV " + std::to_string(def.id) + " — SURCH " + std::to_string(s.id) +
              " non calculee, source ignoree");
         continue;
       }
@@ -2305,14 +2256,19 @@ void St1Runtime::compute_env(const EnvDef& def) {
     } else if (s.kind == "HISTORIQUE") {
       auto it = historique_env.find(s.id);
       if (it == historique_env.end()) {
-        warn("ST1: ENV " + std::to_string(def.id) + " — HISTORIQUE " + std::to_string(s.id) +
+        warn("ENV " + std::to_string(def.id) + " — HISTORIQUE " + std::to_string(s.id) +
              " non calcule, source ignoree");
         continue;
       }
-      // the time series when kept: every step is a concomitant state (the
-      // field bounds mix components of different instants)
       if (auto ser = historique_series.find(s.id);
           ser != historique_series.end() && !ser->second.states.empty()) {
+        std::vector<Id> order;
+        for (const BarResult& br : ser->second.states.front().bars) order.push_back(br.bar);
+        if (history_short_bar(ser->second, order))
+          warn("ENV " + std::to_string(def.id) + " — HISTORIQUE " + std::to_string(s.id) +
+               " : ses barres n'ont pas toutes le meme nombre de sections d'etude ; l'original (v2.24) "
+               "laisse alors les barres de l'enveloppe a +-0.1E+21 (anomalie de l'original) ; keta "
+               "enveloppe les extremites des barres");
         alts.clear();
         calts.clear();
         for (const CaseResult& st : ser->second.states) {
@@ -2326,7 +2282,7 @@ void St1Runtime::compute_env(const EnvDef& def) {
     } else if (s.kind == "ENV") {
       auto it = env_full.find(s.id);
       if (it == env_full.end()) {
-        warn("ST1: ENV " + std::to_string(def.id) + " — ENV " + std::to_string(s.id) +
+        warn("ENV " + std::to_string(def.id) + " — ENV " + std::to_string(s.id) +
              " non calculee, source ignoree");
         continue;
       }
@@ -2338,12 +2294,38 @@ void St1Runtime::compute_env(const EnvDef& def) {
     } else {
       const CaseResult* r = store_.find(s.kind, s.id);
       if (!r) {
-        warn("ST1: ENV " + std::to_string(def.id) + " — " + s.kind + " " +
+        warn("ENV " + std::to_string(def.id) + " — " + s.kind + " " +
              std::to_string(s.id) + " non calcule, source ignoree");
         continue;
       }
+      if (r->non_superposable) {
+        as_is.push_back(*r);
+        as_is.back().non_superposable = false;
+        r = &as_is.back();
+        if (!warned_as_is)
+          warn("ENV " + std::to_string(def.id) +
+               " — resultats non lineaires enveloppes tels quels (comme l'original)");
+        warned_as_is = true;
+      }
       alts = {r};
       calts = {{r, &cara_of(s.kind, s.id)}};
+    }
+    if (priv_depla) {
+      DeplaTerm& t = def.comb ? depla_terms.emplace_back() : depla_terms.front();
+      const EnvResult* inner = s.kind == "ENV" ? &env_full.at(s.id) : nullptr;
+      const bool concom = inner && inner->has_depla && inner->comp == def.comp;
+      if (inner && inner->has_priv && !concom)
+        warn("ENV " + std::to_string(def.id) + " — ENV " + std::to_string(s.id) +
+             " ==> ATTENTION : Resultats comportant des incoherences sur les concomitances");
+      for (double c : {cmax, cmin}) {
+        if (concom) {
+          t.push_back({nullptr, &inner->depla, false, c});
+          t.push_back({nullptr, &inner->depla, true, c});
+        } else {
+          for (const CaseResult* a : alts) t.push_back({a, nullptr, false, c});
+        }
+        if (cmin == cmax) break;
+      }
     }
     {
       std::vector<AppuiMap> amaps;
@@ -2392,10 +2374,6 @@ void St1Runtime::compute_env(const EnvDef& def) {
       }
       corners.push_back(std::move(cs));
     } else {
-      // Plain ENV: every alternative of every source joins ONE alternative set,
-      // already scaled by the source's coefficient. §13.2 gives ONE coefficient
-      // per source; a deck that writes two anyway gets both as alternatives
-      // rather than a silently dropped one.
       for (const CaseResult* a : alts) {
         plain_alts.emplace_back(a, cmax);
         if (cmin != cmax) plain_alts.emplace_back(a, cmin);
@@ -2403,23 +2381,19 @@ void St1Runtime::compute_env(const EnvDef& def) {
     }
   }
   if (!def.comb) {
-    // One `EnvSource` holding the whole alternative set: `pick_corner`
-    // (etude.h) then returns the single most favourable alternative for the
-    // privileged run, which is exactly ST1's plain envelope.
     plain_scaled.reserve(plain_alts.size());
     for (const auto& [r, c] : plain_alts)
       plain_scaled.push_back(combine_results({r}, {c}, 0, "alternative"));
-    if (!plain_scaled.empty()) {  // every source dropped: the guard below warns
+    if (!plain_scaled.empty()) {
       EnvSource es;
       es.cmin = es.cmax = 1.0;
       es.skip_null = true;
       for (const CaseResult& r : plain_scaled) es.alts.push_back(&r);
-      for (const auto& [r, c] : plain_alts) es.raw.push_back(r);
       sources.push_back(es);
     }
   }
   if (sources.empty()) {
-    warn("ST1: ENV " + std::to_string(def.id) + " — aucune source calculee, enveloppe ignoree");
+    warn("ENV " + std::to_string(def.id) + " — aucune source calculee, enveloppe ignoree");
     return;
   }
 
@@ -2430,19 +2404,14 @@ void St1Runtime::compute_env(const EnvDef& def) {
   out.what = def.what;
   out.comp = def.comp;
   out.contrg = def.contrg;
+  for (const auto& src : def.sources)
+    if (src.kind == "SURCH" ||
+        (src.kind == "ENV" && env_full.count(src.id) && env_full.at(src.id).contains_surch))
+      out.contains_surch = true;
   out.fiber = def.fiber;
 
-  // --- field-by-field bounds -------------------------------------------
-  // Sources may come from DIFFERENT activation states (a launching deck
-  // re-envelopes phase after phase), so every merge below runs by entity id
-  // rather than by position — see `merge_by_entity`.
-  //
-  // Section deformations are enveloped component by component in GLOBAL
-  // axes, as ST1 lists them (and as the SURCH editions already are): the
-  // merged copies are rotated to global first, the bounds back to the local
-  // frame of the CaseResult convention afterwards (RESU rotates them again).
   std::map<Id, Mat3> rot_cache;
-  const std::unordered_map<Id, const Bar*> model_bar = bars_by_id(model_);  // model_ is fixed from here
+  const std::unordered_map<Id, const Bar*> model_bar = bars_by_id(model_);
   auto bar_rot = [&](Id bar, Mat3& R) {
     auto c = rot_cache.find(bar);
     if (c != rot_cache.end()) {
@@ -2473,9 +2442,6 @@ void St1Runtime::compute_env(const EnvDef& def) {
   };
   std::vector<Id> clipped;
   if (def.comb) {
-    // ENV COMB: the extremes of a SUM of independent terms are the sum of the
-    // per-term extremes, so each source is first reduced to its own (lo, hi)
-    // pseudo-case over its corner set and the reduced cases are then added.
     std::vector<CaseResult> per_lo, per_hi;
     for (const auto& cs : corners) {
       std::vector<CaseResult> scaled;
@@ -2499,7 +2465,6 @@ void St1Runtime::compute_env(const EnvDef& def) {
     out.bounds.hi.value =
         merge_by_entity(hi_ptr, ones, EntityMerge::Sum, def.id, def.name + " max", &clipped);
   } else {
-    // Plain ENV: the pointwise extremes of the alternative set.
     std::vector<CaseResult> glob = plain_scaled;
     for (CaseResult& r : glob) deform_frame(r, true);
     std::vector<const CaseResult*> ptrs;
@@ -2512,10 +2477,6 @@ void St1Runtime::compute_env(const EnvDef& def) {
   }
   deform_frame(out.bounds.lo.value, false);
   deform_frame(out.bounds.hi.value, false);
-  // An ENV lists every DECLARED support, a loading only its active ones: a
-  // support no source carries reads 0 (pushing deck `pseudo`: the bearings
-  // inactive in the first enveloped phase keep a 0 minimum, those active in
-  // it their true one, since later inactive phases add nothing).
   for (CaseResult* cr : {&out.bounds.lo.value, &out.bounds.hi.value}) {
     std::set<Id> have;
     for (const Reaction& re : cr->reactions) have.insert(re.node);
@@ -2524,13 +2485,6 @@ void St1Runtime::compute_env(const EnvDef& def) {
       if (have.insert(ad.node).second) cr->reactions.push_back({ad.node, Vec6::Zero()});
     }
   }
-  // --- reactions per APPUI ------------------------------------------------
-  // Per group the componentwise extremes over the alternatives that carry
-  // the APPUI (one inactive in a loading is skipped), the groups summed (ENV
-  // COMB; a group without it adds nothing). An ENV holds every declared
-  // APPUI, 0 where no source had it active, and a nested ENV passes those 0
-  // on — ST1's pseudo: appui 15 Min 993.51 (skipped while inactive), appui
-  // 16 Min 0 (inactive in every source of the ENV it extends).
   {
     std::set<Id> keys(appui_order_.begin(), appui_order_.end());
     for (const auto& g : appui_groups)
@@ -2554,16 +2508,11 @@ void St1Runtime::compute_env(const EnvDef& def) {
         lo += glo;
         hi += ghi;
       }
-      out.appui_bounds[aid] = {lo, hi};  // never active: 0
+      out.appui_bounds[aid] = {lo, hi};
     }
   }
-  // --- CONTR bounds -----------------------------------------------------
-  // On the grid of the effort bounds: per group the fibre-wise extremes over
-  // its alternatives, the groups summed (ENV COMB) — a source without the
-  // station adds nothing.
   {
     auto near = [](double a, double b) { return std::fabs(a - b) <= 1e-6 * (1.0 + std::fabs(a)); };
-    // the fibre rows of one alternative at (bar, x): one row, or two (nested ENV)
     auto rows_of = [&](const ContrAlt& ca, Id bar, double x) {
       std::vector<std::vector<double>> rows;
       auto scaled = [&](std::vector<double> v) {
@@ -2627,10 +2576,6 @@ void St1Runtime::compute_env(const EnvDef& def) {
       }
     }
   }
-  // --- CONTRG bounds ----------------------------------------------------
-  // Each CONTRG on the grid of the effort bounds, as the CONTR above: per
-  // group the extremes over the alternatives (a loading with its constant, a
-  // nested ENV / SURCH with its own bounds), the groups summed.
   for (const auto& [cid, cd] : contrgs) {
     auto near = [](double a, double b) { return std::fabs(a - b) <= 1e-6 * (1.0 + std::fabs(a)); };
     auto values_of = [&](const ContrAlt& ca, Id bar, double x, double L) {
@@ -2686,33 +2631,29 @@ void St1Runtime::compute_env(const EnvDef& def) {
   if (!clipped.empty()) {
     std::string list;
     for (Id b : clipped) list += (list.empty() ? "" : ",") + std::to_string(b);
-    warn("ST1: ENV " + std::to_string(def.id) +
+    warn("ENV " + std::to_string(def.id) +
          " — sections d'etude differentes entre sources sur la/les barre(s) " + list +
          "; enveloppe sur la grille commune la plus courte");
   }
 
-  // --- privileged run ---------------------------------------------------
   if (def.has_priv) {
     EnvSpec spec;
     spec.what = def.what;
     spec.comp = def.comp;
     spec.fiber = def.fiber;
-    spec.sigma_st1_sign = true;  // ST1 lists normal stresses compression-positive (p.66)
+    spec.sigma_legacy_sign = true;
     if (def.what == EnvWhat::Contrg) {
       auto it = contrgs.find(def.contrg);
       require(it != contrgs.end(),
-              "ST1: ENV CONTRG " + std::to_string(def.contrg) + " non definie");
+              "ENV CONTRG " + std::to_string(def.contrg) + " non definie");
       spec.contrg = &it->second;
     }
     if (def.what == EnvWhat::Depla) {
-      // A DEPLA envelope has no section: its extremes ARE the field-by-field
-      // bounds above (exact, per node), only the cross-component concomitance
-      // is lost — documented deviation from ST1 §13.3.1.
-      warn("ST1: ENV " + std::to_string(def.id) +
-           " DEPLA — extremes nodaux exacts, concomitance inter-composantes non tenue");
+      out.depla = env_run_depla(model_, def.comp, depla_terms);
+      out.has_depla = true;
+      out.points = out.depla.points;
     } else {
       out.points = env_run_sections(model_, spec, sources);
-      // One representative full run for the `env_results` seam store.
       if (!out.points.empty()) {
         spec.bar = out.points.front().bar;
         spec.station = out.points.front().station;
@@ -2720,7 +2661,6 @@ void St1Runtime::compute_env(const EnvDef& def) {
           spec.has_reac = true;
           spec.reac_comp = def.reac_comp;
           out.reac_comp = def.reac_comp;
-          // the APPUI named, else every APPUI carrying a reaction
           std::vector<Id> aps;
           if (def.reac_appui != 0) aps.push_back(def.reac_appui);
           else
@@ -2752,21 +2692,20 @@ void St1Runtime::compute_env(const EnvDef& def) {
   if (out.has_run) env_results[def.id] = out.run;
   env_full[def.id] = std::move(out);
   stamp_cara("ENV", def.id);
-  out_.line("ENV " + std::to_string(def.id) + " : " + std::to_string(def.sources.size()) +
+  for (auto src = def.sources.rbegin(); src != def.sources.rend(); ++src)
+    if (auto fi = result_families_.find({src->kind, src->id}); fi != result_families_.end()) {
+      result_families_[{"ENV", def.id}] = fi->second;
+      break;
+    }
+  out_.note("ENV " + std::to_string(def.id) + " : " + std::to_string(def.sources.size()) +
             " source(s) enveloppees");
 }
 
-// ------------------------------------------------------------------ ETUDE --
-// `ETUDE (SUP, SEUL) (EFFORT) (DEPLA)` + `liste1 SE liste2 (PAS lpas) (ABS,REL)`
-// lines (manual p.97-98). The block is stored as an `EtudeSpec` (etude.h) and
-// replayed onto an `EtudePlan`, so ST1's accumulation rules live in the module
-// that documents them.
-void St1Runtime::cmd_etude(const Statement& st) {
-  // Compat: `ETUDE PAS n` alone is the old global station-count hint.
+void LegacyRuntime::cmd_etude(const Statement& st) {
   if (st.size() <= 3)
     for (std::size_t i = 1; i + 1 < st.size(); ++i)
       if (upper(st[i].s) == "PAS" && is_num_tok(st[i + 1])) {
-        etude_pas_hint = num(st[i + 1]);
+        etude_pas_hint = num(st, i + 1);
         return;
       }
   open_etude_ = EtudeSpec{};
@@ -2777,37 +2716,49 @@ void St1Runtime::cmd_etude(const Statement& st) {
     else if (k == "SEUL") open_etude_.mode = EtudeMode::Seul;
     else if (k == "EFFORT") open_etude_.effort = true;
     else if (k == "DEPLA") open_etude_.depla = true;
-    else break;  // the header stops at the first content token
+    else break;
   }
   etude_open_ = true;
   mode_ = Mode::Etude;
-  // Single-statement form: header AND content line on the same statement
-  // (`ETUDE EFFORT DEPLA TOUT SE 0 A 1 PAS 0.1`).
   if (i < st.size()) {
     Statement rest(st.begin() + static_cast<long>(i), st.end());
     etude_stmt(rest);
   }
 }
 
-void St1Runtime::etude_stmt(const Statement& st) {
+void LegacyRuntime::etude_stmt(const Statement& st) {
   std::string head = st[0].str ? "" : upper(st[0].s);
   if (head == "FIN") {
     if (etude_open_ && !open_etude_.lines.empty()) etude_.blocks.push_back(open_etude_);
     etude_open_ = false;
     etude_cache_valid_ = false;
+    etude_family_valid_ = false;
+    families_snap_.reset();
     mode_ = Mode::Top;
+    return;
+  }
+  if (head == "EFFORT" || head == "DEPLA") {
+    if (!open_etude_.lines.empty()) {
+      etude_.blocks.push_back(open_etude_);
+      const EtudeMode m = open_etude_.mode;
+      open_etude_ = EtudeSpec{};
+      open_etude_.mode = m;
+    }
+    std::size_t k = 0;
+    for (; k < st.size(); ++k) {
+      const std::string w = st[k].str ? "" : upper(st[k].s);
+      if (w == "EFFORT") open_etude_.effort = true;
+      else if (w == "DEPLA") open_etude_.depla = true;
+      else break;
+    }
+    if (k < st.size()) etude_stmt(Statement(st.begin() + static_cast<long>(k), st.end()));
     return;
   }
   std::size_t i = 0;
   bool all = head == "TOUT" || head == "TOUTES";
   std::vector<Id> bars = id_list(st, i, all_bar_ids());
   if (bars.empty() && !all) {
-    // Not an ETUDE line: close the block and re-dispatch.
-    if (etude_open_ && !open_etude_.lines.empty()) etude_.blocks.push_back(open_etude_);
-    etude_open_ = false;
-    etude_cache_valid_ = false;
-    mode_ = Mode::Top;
-    execute(st);
+    syntax_error(st);
     return;
   }
   EtudeLine line;
@@ -2815,58 +2766,62 @@ void St1Runtime::etude_stmt(const Statement& st) {
   if (!all) line.bars = bars;
   while (i < st.size()) {
     std::string k = st[i].str ? "" : upper(st[i].s);
-    if (k == "SE") {
+    if (same_keyword(k, "SE")) {
       ++i;
-      // `SE v1 (A v2) (, v3 …)`: the manual's own `SE 0. a 1. PAS .1` form is a
-      // RANGE, which etude.h reads as the two-value abscissa list + step.
+      bool sep = true;
       while (i < st.size()) {
-        if (st[i].s == "," || (!st[i].str && upper(st[i].s) == "A")) { ++i; continue; }
+        if (st[i].s == "," || (!st[i].str && upper(st[i].s) == "A")) { ++i; sep = true; continue; }
         if (!is_num_tok(st[i])) break;
-        line.abscissas.push_back(num(st[i++]));
+        if (!sep) {
+          syntax_error(st);
+          return;
+        }
+        line.abscissas.push_back(num(st, i++));
+        sep = false;
       }
       continue;
     }
     if (k == "PAS" && i + 1 < st.size() && is_num_tok(st[i + 1])) {
-      line.step = num(st[i + 1]);
+      line.step = num(st, i + 1);
       i += 2;
       continue;
     }
     if (k == "REL") { line.absolute = false; ++i; continue; }
     if (k == "ABS") { line.absolute = true; ++i; continue; }
-    warn("ST1: ETUDE — mot '" + st[i].s + "' ignore");
+    syntax_error(st);
     ++i;
   }
-  require(!line.abscissas.empty() || line.step > 0, "ST1: ETUDE — 'SE liste2' requis");
+  require(!line.abscissas.empty() || line.step > 0, "ETUDE — 'SE liste2' requis");
   open_etude_.lines.push_back(std::move(line));
   etude_cache_valid_ = false;
+    etude_family_valid_ = false;
+    families_snap_.reset();
 }
 
-// Lowering of the whole ETUDE declaration to per-bar abscissas [m].
-std::map<Id, std::vector<double>> St1Runtime::etude_stations(StudyFamily which) {
+std::map<Id, std::vector<double>> LegacyRuntime::etude_stations(StudyFamily which) {
   if (!etude_.any() && which == StudyFamily::Any) return {};
   build_model();
   return etude_stations_for(model_, which);
 }
 
-std::map<Id, std::vector<double>> St1Runtime::etude_stations_for(const Model& m,
+std::map<Id, std::vector<double>> LegacyRuntime::etude_stations_for(const Model& m,
                                                                  StudyFamily which) const {
   if (!etude_.any() && which == StudyFamily::Any) return {};
   EtudePlan plan;
-  // ST1 default: an EFFORT section at each end of every bar (p.97). A first
-  // block in SUP mode adds to it; a Default block re-installs it; SEUL drops it.
   plan.add_default(m);
   for (const EtudeSpec& spec : etude_.blocks) plan.add(m, spec);
   return plan.stations_abs(which);
 }
 
-StaticOptions St1Runtime::recovery_options() {
+StaticOptions LegacyRuntime::recovery_options() {
   StaticOptions sopt;
   if (etude_pas_hint > 0) sopt.stations_per_bar = std::max(2, static_cast<int>(etude_pas_hint) + 1);
+  if (!etude_.any()) sopt.stations_per_bar = 2;
   sopt.stations_abs = etude_stations_ref();
   return sopt;
 }
 
-const std::map<Id, std::vector<double>>* St1Runtime::etude_stations_ref() {
+const std::map<Id, std::vector<double>>* LegacyRuntime::etude_stations_ref() {
   if (!etude_.any()) return nullptr;
   if (!etude_cache_valid_) {
     etude_cache_ = etude_stations();
@@ -2875,11 +2830,7 @@ const std::map<Id, std::vector<double>>* St1Runtime::etude_stations_ref() {
   return &etude_cache_;
 }
 
-// ----------------------------------------------------------- MASSE PROPRE --
-// `MASSE PROPRE (…) FIN` (manual p.69-71). Both the simple form (everything on
-// the MASSE PROPRE line) and the block form are accepted; the content lines are
-// handled by `masse_stmt`.
-void St1Runtime::cmd_masse(const Statement& st) {
+void LegacyRuntime::cmd_masse(const Statement& st) {
   masse_pending_nodes_.clear();
   masse_pending_bars_.clear();
   masse_exc_or_ = Vec3::Zero();
@@ -2893,7 +2844,7 @@ void St1Runtime::cmd_masse(const Statement& st) {
   }
 }
 
-void St1Runtime::masse_stmt(const Statement& st) {
+void LegacyRuntime::masse_stmt(const Statement& st) {
   std::string head = st[0].str ? "" : upper(st[0].s);
   if (head == "FIN") {
     mode_ = Mode::Top;
@@ -2905,15 +2856,14 @@ void St1Runtime::masse_stmt(const Statement& st) {
     i = 1;
     masse_pending_nodes_ = id_list(st, i, all_node_ids());
     masse_pending_bars_.clear();
-    require(!masse_pending_nodes_.empty(), "ST1: MASSE PROPRE NOEUD sans liste");
+    require(!masse_pending_nodes_.empty(), "MASSE PROPRE NOEUD sans liste");
   } else if (head == "BARRE") {
     i = 1;
     masse_pending_bars_ = id_list(st, i, all_bar_ids());
     masse_pending_nodes_.clear();
     masse_exc_or_ = Vec3::Zero();
     masse_exc_ex_ = Vec3::Zero();
-    require(!masse_pending_bars_.empty(), "ST1: MASSE PROPRE BARRE sans liste");
-    // Optional `EXC (OR (X) x (Y) y (Z) z) (EX …)` — global-frame offsets.
+    require(!masse_pending_bars_.empty(), "MASSE PROPRE BARRE sans liste");
     if (i < st.size() && upper(st[i].s) == "EXC") {
       ++i;
       while (i < st.size()) {
@@ -2925,7 +2875,7 @@ void St1Runtime::masse_stmt(const Statement& st) {
           std::string k = st[i].str ? "" : upper(st[i].s);
           if (k == "X" || k == "Y" || k == "Z") { ++i; continue; }
           if (!is_num_tok(st[i])) break;
-          v.push_back(num(st[i++]));
+          v.push_back(num(st, i++));
         }
         Vec3 e = Vec3::Zero();
         for (std::size_t c = 0; c < 3 && c < v.size(); ++c) e(static_cast<int>(c)) = v[c];
@@ -2934,7 +2884,6 @@ void St1Runtime::masse_stmt(const Statement& st) {
     }
   }
   masse_.selective = true;
-  // `BARRE listeb (MASSE (DI))`: these bars carry their automatic rho*A mass
   auto mark_auto = [&]() {
     for (Id b : masse_pending_bars_) {
       if (std::any_of(masse_.bars.begin(), masse_.bars.end(), [&](const BarMass& x) {
@@ -2948,7 +2897,6 @@ void St1Runtime::masse_stmt(const Statement& st) {
     }
   };
   if (i >= st.size()) {
-    // list-only line: the default diagonal masses unless a MASSE line follows
     if (!masse_pending_bars_.empty()) {
       masse_.lumped_default = true;
       mark_auto();
@@ -2956,19 +2904,12 @@ void St1Runtime::masse_stmt(const Statement& st) {
     }
     return;
   }
-  // `MASSE` is the manual's keyword on every form (p.69-71:
-  // `NOEUD liste MASSE (SUP) (DI) …`, `BARRE listeb <MASSE (DI), MASSE NUL>`,
-  // `BARRE listeb (EXC …) MASSE (SUP) <UNI, LIN, PARABOL> …`) and SUP and DI
-  // may both follow it, in that order. Real decks also elide it and write the
-  // form keyword straight after the list (`NOEUD 2 DI 1000 1000 1000`,
-  // `BARRE 1 NUL`); that elision is accepted here because the word can then
-  // only be a mass form. Anything else stays the typed error it was.
-  static const std::set<std::string> kMasseForms = {"SUP", "DI",  "NUL",
-                                                    "UNI", "LIN", "PARABOL"};
+  static const std::set<std::string> kMasseForms = {"SUP", "DI",       "NUL",  "UNI",
+                                                    "LIN", "LINEAIRE", "PARA", "PARABOL"};
   if (upper(st[i].s) == "MASSE") ++i;
   else
     require(kMasseForms.count(upper(st[i].s)) > 0,
-            "ST1: MASSE PROPRE — mot '" + st[i].s + "' inattendu (MASSE attendu)");
+            "MASSE PROPRE — mot '" + st[i].s + "' inattendu (MASSE attendu)");
   bool sup = false, di = false, nul = false;
   BarMassKind line_kind = BarMassKind::Auto;
   while (i < st.size()) {
@@ -2977,24 +2918,18 @@ void St1Runtime::masse_stmt(const Statement& st) {
     if (k == "DI") { di = true; ++i; continue; }
     if (k == "NUL") { nul = true; ++i; continue; }
     if (k == "UNI") { line_kind = BarMassKind::Uni; ++i; continue; }
-    if (k == "LIN") { line_kind = BarMassKind::Lin; ++i; continue; }
-    if (k == "PARABOL") { line_kind = BarMassKind::Parabol; ++i; continue; }
+    if (same_keyword(k, "LIN")) { line_kind = BarMassKind::Lin; ++i; continue; }
+    if (same_keyword(k, "PARABOL")) { line_kind = BarMassKind::Parabol; ++i; continue; }
     break;
   }
   std::vector<double> vals;
   for (; i < st.size(); ++i)
-    if (is_num_tok(st[i])) vals.push_back(num(st[i]));
+    if (is_num_tok(st[i])) vals.push_back(num(st, i));
 
   if (!masse_pending_nodes_.empty()) {
     bool plane = option_ != 2;
-    // `MASSE DI` takes 3 diagonal terms in PLANE / GRILL and 6 in SPATIALE,
-    // the last three being the ROTARY inertias (p.70-71, whose own SPATIALE
-    // example writes `1. 2. 3. 0. 0. 0.`). A deck that stops after the
-    // translational masses means exactly that state — no rotary inertia — so
-    // the tail is completed with zeros instead of rejecting the line. The
-    // lower-triangle form is NOT padded: a partial triangle is ambiguous.
     if (di && !vals.empty() && vals.size() < (plane ? 3u : 6u)) {
-      warn("ST1: MASSE PROPRE NOEUD — " + std::to_string(vals.size()) +
+      warn("MASSE PROPRE NOEUD — " + std::to_string(vals.size()) +
            " termes diagonaux au lieu de " + std::to_string(plane ? 3 : 6) +
            "; termes d'inertie de rotation completes a zero (manuel p.70-71)");
       vals.resize(plane ? 3u : 6u, 0.0);
@@ -3005,13 +2940,13 @@ void St1Runtime::masse_stmt(const Statement& st) {
       NodalMass nm;
       nm.node = n;
       nm.m = mm;
-      nm.add = sup;  // ST1 SUP: accumulate instead of replacing (p.69)
+      nm.add = sup;
       masse_.nodal.push_back(nm);
     }
     invalidate();
     return;
   }
-  require(!masse_pending_bars_.empty(), "ST1: MASSE PROPRE — ni NOEUD ni BARRE");
+  require(!masse_pending_bars_.empty(), "MASSE PROPRE — ni NOEUD ni BARRE");
   for (Id b : masse_pending_bars_) {
     if (nul) {
       BarMass bm;
@@ -3021,9 +2956,6 @@ void St1Runtime::masse_stmt(const Statement& st) {
       continue;
     }
     if (line_kind == BarMassKind::Auto) {
-      // `BARRE liste MASSE (DI)`: keep the automatic rho*A mass; DI selects the
-      // diagonal form, MASSE alone the consistent one, bar by bar (both may
-      // be mixed in one structure).
       if (di) masse_.lumped = true;
       else masse_.consistent = true;
       auto it = std::find_if(masse_.bars.begin(), masse_.bars.end(), [&](const BarMass& x) {
@@ -3040,9 +2972,7 @@ void St1Runtime::masse_stmt(const Statement& st) {
       continue;
     }
     std::size_t need = line_kind == BarMassKind::Uni ? 1 : (line_kind == BarMassKind::Lin ? 2 : 3);
-    require(vals.size() >= need, "ST1: MASSE PROPRE — masses lineiques manquantes");
-    // Without SUP the entry REPLACES the line masses already declared on the
-    // bar (manual p.69); SUP accumulates.
+    require(vals.size() >= need, "MASSE PROPRE — masses lineiques manquantes");
     if (!sup)
       std::erase_if(masse_.bars, [&](const BarMass& x) {
         return x.bar == b && x.kind != BarMassKind::Nul;
@@ -3060,16 +2990,13 @@ void St1Runtime::masse_stmt(const Statement& st) {
   invalidate();
 }
 
-// ----------------------------------------------------------------- CONTRG --
 namespace {
 
-// `(N cfn) (TY cfty) (TZ cftz) (MX cfmx) (MY cfmy) (MZ cfmz) (CST cst)` —
-// manual p.99. Returns the index just past the coefficient run.
 std::size_t parse_contrg_coeffs(const Statement& st, std::size_t i, ContrgCoeffs& c,
                                 std::vector<std::string>& unknown) {
-  while (i + 1 < st.size() && is_st1_number(st[i + 1].s) && !st[i + 1].str) {
+  while (i + 1 < st.size() && is_legacy_number(st[i + 1].s) && !st[i + 1].str) {
     std::string k = upper(st[i].s);
-    double v = st1_num(st[i + 1].s);
+    double v = legacy_num(st[i + 1].s);
     if (k == "N") c.cfn = v;
     else if (k == "TY") c.cfty = v;
     else if (k == "TZ") c.cftz = v;
@@ -3086,16 +3013,13 @@ std::size_t parse_contrg_coeffs(const Statement& st, std::size_t i, ContrgCoeffs
   return i;
 }
 
-}  // namespace
+}
 
-// `CONTRG i ('Titre') … FIN` (manual p.99-101). The coefficients are authored in
-// ST1's listing convention (N/MY/MZ compression-positive, p.66), which is what
-// `ForceConvention::St1` means in etude.h.
-void St1Runtime::cmd_contrg(const Statement& st) {
-  require(st.size() >= 2 && is_id_tok(st[1]), "ST1: CONTRG i (manuel p.99)");
+void LegacyRuntime::cmd_contrg(const Statement& st) {
+  require(st.size() >= 2 && is_id_tok(st[1]), "CONTRG i (manuel p.99)");
   open_contrg_ = ContrgDef{};
-  open_contrg_.id = static_cast<Id>(num(st[1]));
-  open_contrg_.convention = ForceConvention::St1;
+  open_contrg_.id = static_cast<Id>(num(st, 1));
+  open_contrg_.convention = ForceConvention::Legacy;
   for (std::size_t i = 2; i < st.size(); ++i)
     if (st[i].str) open_contrg_.title = st[i].s;
   contrg_kind_ = ContrgKind::Cte;
@@ -3105,7 +3029,7 @@ void St1Runtime::cmd_contrg(const Statement& st) {
   mode_ = Mode::Contrg;
 }
 
-void St1Runtime::contrg_stmt(const Statement& st) {
+void LegacyRuntime::contrg_stmt(const Statement& st) {
   std::string head = st[0].str ? "" : upper(st[0].s);
   auto flush = [&]() {
     if (contrg_pending_bars_.empty()) return;
@@ -3137,26 +3061,25 @@ void St1Runtime::contrg_stmt(const Statement& st) {
   }
   if (head == "VAR") {
     flush();
-    require(st.size() >= 2, "ST1: CONTRG VAR <LIN, PARA>");
+    require(st.size() >= 2, "CONTRG VAR <LIN, PARA>");
     std::string k = upper(st[1].s);
-    require(k == "LIN" || k == "PARA", "ST1: CONTRG VAR attend LIN ou PARA (manuel p.99)");
-    contrg_kind_ = k == "LIN" ? ContrgKind::VarLin : ContrgKind::VarPara;
+    require(same_keyword(k, "LIN") || same_keyword(k, "PARA"), "CONTRG VAR attend LIN ou PARA (manuel p.99)");
+    contrg_kind_ = same_keyword(k, "LIN") ? ContrgKind::VarLin : ContrgKind::VarPara;
     return;
   }
   std::vector<std::string> unknown;
   if (head == "OR" || head == "MI" || head == "EX") {
-    require(!contrg_pending_bars_.empty(), "ST1: CONTRG — ligne OR/MI/EX sans liste de barres");
+    require(!contrg_pending_bars_.empty(), "CONTRG — ligne OR/MI/EX sans liste de barres");
     ContrgCoeffs& slot = head == "OR" ? contrg_or_ : (head == "MI" ? contrg_mi_ : contrg_ex_);
     parse_contrg_coeffs(st, 1, slot, unknown);
-    for (const std::string& u : unknown) warn("ST1: CONTRG — cle '" + u + "' ignoree");
+    if (!unknown.empty()) syntax_error(st);
     return;
   }
   if (is_id_tok(st[0]) || head == "TOUT" || head == "TOUTES") {
     flush();
     std::size_t i = 0;
     contrg_pending_bars_ = id_list(st, i, all_bar_ids());
-    require(!contrg_pending_bars_.empty(), "ST1: CONTRG — liste de barres vide");
-    // `liste OR …` (VAR forms) or `liste N cfn …` (CTE form) on the same line.
+    require(!contrg_pending_bars_.empty(), "CONTRG — liste de barres vide");
     if (i < st.size() && !st[i].str) {
       std::string k = upper(st[i].s);
       if (k == "OR" || k == "MI" || k == "EX") {
@@ -3166,22 +3089,16 @@ void St1Runtime::contrg_stmt(const Statement& st) {
         parse_contrg_coeffs(st, i, contrg_or_, unknown);
       }
     }
-    for (const std::string& u : unknown) warn("ST1: CONTRG — cle '" + u + "' ignoree");
+    if (!unknown.empty()) syntax_error(st);
     return;
   }
-  flush();
-  contrgs[open_contrg_.id] = open_contrg_;
-  contrg_open_ = false;
-  mode_ = Mode::Top;
-  execute(st);
+  syntax_error(st);
 }
 
-// -------------------------------------------------------------------- ENV --
-// `ENV i (COMB) ('Titre') … FIN` (manual p.231 / p.234).
-void St1Runtime::cmd_env(const Statement& st) {
-  require(st.size() >= 2 && is_id_tok(st[1]), "ST1: ENV i (manuel p.231)");
+void LegacyRuntime::cmd_env(const Statement& st) {
+  require(st.size() >= 2 && is_id_tok(st[1]), "ENV i (manuel p.231)");
   open_env_ = EnvDef{};
-  open_env_.id = static_cast<Id>(num(st[1]));
+  open_env_.id = static_cast<Id>(num(st, 1));
   std::size_t i = 2;
   if (i < st.size() && !st[i].str && upper(st[i].s) == "COMB") {
     open_env_.comb = true;
@@ -3195,16 +3112,19 @@ void St1Runtime::cmd_env(const Statement& st) {
   mode_ = Mode::Env;
 }
 
-void St1Runtime::env_stmt(const Statement& st) {
+void LegacyRuntime::env_stmt(const Statement& st) {
   std::string head = st[0].str ? "" : upper(st[0].s);
   if (head == "FIN") {
-    envs[open_env_.id] = open_env_;
     env_open_ = false;
     mode_ = Mode::Top;
+    if (block_failed_) {
+      block_failed_ = false;
+      return;
+    }
+    envs[open_env_.id] = open_env_;
     compute_env(envs.at(open_env_.id));
     return;
   }
-  // --- privileged component (p.231) ---
   static const std::vector<std::string> kEffort = {"N", "TY", "TZ", "MX", "MY", "MZ"};
   static const std::vector<std::string> kDepla = {"DX", "DY", "DZ", "RX", "RY", "RZ"};
   static const std::vector<std::string> kPress = {"PX", "PY", "PZ", "MX"};
@@ -3217,7 +3137,7 @@ void St1Runtime::env_stmt(const Statement& st) {
   };
   if (head == "EFFORT" || head == "DEPLA" || head == "PRESS" || head == "CONTR" ||
       head == "CONTRG") {
-    require(st.size() >= 2, "ST1: ENV " + head + " — composante attendue");
+    require(st.size() >= 2, "ENV " + head + " — composante attendue");
     std::string c = upper(st[1].s);
     open_env_.has_priv = true;
     if (head == "EFFORT") {
@@ -3232,26 +3152,26 @@ void St1Runtime::env_stmt(const Statement& st) {
     } else if (head == "CONTR") {
       open_env_.what = EnvWhat::Contr;
       int f = index_of(kFiber, c);
-      require(f >= 0, "ST1: ENV CONTR — fibre '" + c + "' inconnue (manuel p.231)");
+      require(f >= 0, "ENV CONTR — fibre '" + c + "' inconnue (manuel p.231)");
       open_env_.fiber = static_cast<ContrFiber>(f);
       open_env_.comp = 0;
     } else {
       open_env_.what = EnvWhat::Contrg;
-      require(is_id_tok(st[1]), "ST1: ENV CONTRG ic — numero attendu");
-      open_env_.contrg = static_cast<Id>(num(st[1]));
+      require(is_id_tok(st[1]), "ENV CONTRG ic — numero attendu");
+      open_env_.contrg = static_cast<Id>(num(st, 1));
       open_env_.comp = 0;
     }
     require(open_env_.what == EnvWhat::Contr || open_env_.what == EnvWhat::Contrg ||
                 open_env_.comp >= 0,
-            "ST1: ENV " + head + " — composante '" + c + "' inconnue (manuel p.231)");
+            "ENV " + head + " — composante '" + c + "' inconnue (manuel p.231)");
     return;
   }
   if (head == "REAC") {
-    require(st.size() >= 2, "ST1: ENV REAC — composante attendue");
+    require(st.size() >= 2, "ENV REAC — composante attendue");
     static const std::vector<std::string> kReac = {"FX", "FY", "FZ", "MX", "MY", "MZ"};
     std::string c = upper(st[1].s);
     int k = index_of(kReac, c);
-    require(k >= 0, "ST1: ENV REAC — composante '" + c + "' inconnue");
+    require(k >= 0, "ENV REAC — composante '" + c + "' inconnue");
     open_env_.has_reac = true;
     open_env_.reac_comp = k;
     std::size_t i = 2;
@@ -3259,31 +3179,43 @@ void St1Runtime::env_stmt(const Statement& st) {
     if (!ids.empty()) open_env_.reac_appui = ids.front();
     return;
   }
-  // --- source lines ---
   static const std::set<std::string> kKinds = {"CHARG",   "SURCH",   "COMB",       "ETAT",
                                                "PHASAGE", "SPECTRE", "HISTORIQUE", "INCENDIE",
                                                "ENV"};
   std::size_t i = 1;
   if (!kKinds.count(head)) {
-    // Sub-list form: `CHARG` alone opens a run of `id (coef)` lines.
     require(!env_cur_kind_.empty() && (is_uid_tok(st[0]) || head == "TOUT"),
-            "ST1: ENV — source '" + st[0].s + "' inconnue (manuel p.231)");
+            "ENV — source '" + st[0].s + "' inconnue (manuel p.231)");
     head = env_cur_kind_;
     i = 0;
   } else {
     env_cur_kind_ = head;
   }
-  std::vector<Id> ids = id_list(st, i, {}, /*comma_only=*/true);
-  if (ids.empty()) return;  // `CHARG` alone: the ids come on the following lines
+  std::vector<Id> ids = id_list(st, i, {}, true);
+  if (ids.empty()) return;
   double c1 = 1.0, c2 = 1.0;
   bool has1 = false;
   if (i < st.size() && is_num_tok(st[i])) {
-    c1 = num(st[i++]);
+    c1 = num(st, i++);
     has1 = true;
   }
-  if (i < st.size() && is_num_tok(st[i])) c2 = num(st[i++]);
-  else c2 = c1;  // "cfmax = cfmin par defaut" (p.234)
+  if (i < st.size() && is_num_tok(st[i])) {
+    c2 = num(st, i++);
+    if (!open_env_.comb) {
+      warn("ENV " + std::to_string(open_env_.id) +
+           " — definition d'une combinaison ou d'une enveloppe, erreur de syntaxe (second "
+           "coefficient ignore, seul le premier sert)");
+      c2 = c1;
+    }
+  } else {
+    c2 = c1;
+  }
   if (!has1) c1 = c2 = 1.0;
+  if (i < st.size()) {
+    syntax_error(st);
+    block_failed_ = true;
+    return;
+  }
   for (Id id : ids) {
     EnvDef::Source s;
     s.kind = head;
@@ -3294,14 +3226,13 @@ void St1Runtime::env_stmt(const Statement& st) {
   }
 }
 
-// ---------------------------------------------------------------- ACTIVER --
-void St1Runtime::cmd_activer(const Statement& st, bool activate) {
+void LegacyRuntime::cmd_activer(const Statement& st, bool activate) {
   std::size_t i = 1;
   if (i < st.size() && (upper(st[i].s) == "TOUT" || upper(st[i].s) == "TOUTES")) {
     if (activate) {
       for (Id b : bar_order_) active_bars_.insert(b);
       for (Id a : appui_order_) active_appuis_.insert(a);
-      selective_activation_ = true;  // explicit full activation
+      selective_activation_ = true;
     } else {
       active_bars_.clear();
       active_appuis_.clear();
@@ -3310,11 +3241,6 @@ void St1Runtime::cmd_activer(const Statement& st, bool activate) {
     invalidate();
     return;
   }
-  // Leaving the default state (everything active): "L'utilisation des mots
-  // cles ACTIVER ou DESACTIVER supprime toute activation par defaut" (p.99-
-  // 100) — the selective state starts EMPTY: `ACTIVER BARRE 1 a 5` alone
-  // keeps those bars only (and no support), a first DESACTIVER leaves
-  // nothing active.
   auto go_selective = [&] {
     if (selective_activation_) return;
     active_bars_.clear();
@@ -3344,15 +3270,14 @@ void St1Runtime::cmd_activer(const Statement& st, bool activate) {
         if (activate) active_appuis_.insert(a);
         else active_appuis_.erase(a);
     } else {
-      warn("ST1: ACTIVER/DESACTIVER — mot '" + st[i].s + "' ignore");
+      syntax_error(st);
       ++i;
     }
   }
   invalidate();
 }
 
-// ------------------------------------------------------------------- EXEC --
-void St1Runtime::cmd_exec(const Statement& st) {
+void LegacyRuntime::cmd_exec(const Statement& st) {
   std::string what = st.size() > 1 ? upper(st[1].s) : "CHARG";
   if (what == "CHARG") {
     exec_charg(st);
@@ -3361,14 +3286,13 @@ void St1Runtime::cmd_exec(const Statement& st) {
   } else if (what == "FLAMBEMENT") {
     exec_flambement(st);
   } else if (domain_handler && domain_handler(st)) {
-    // EXEC SURCH / PHASAGE / SPECTRE REPONSE / HISTORIQUE / INCENDIE.
   } else {
-    warn("ST1: EXEC " + what + " — integration moteur en cours");
+    warn("EXEC " + what + " — integration moteur en cours");
   }
   mode_ = Mode::Top;
 }
 
-void St1Runtime::exec_charg(const Statement& st) {
+void LegacyRuntime::exec_charg(const Statement& st) {
   exec_charg_requested = true;
   std::size_t i = 2;
   bool pse = false;
@@ -3380,19 +3304,17 @@ void St1Runtime::exec_charg(const Statement& st) {
   for (Id c : charg_order_)
     if (!chargs_.at(c).is_comb) all.push_back(c);
   std::vector<Id> requested = id_list(st, i, all);
+  if (i < st.size()) {
+    error("execution des chargements, erreur de syntaxe");
+    return;
+  }
   if (requested.empty()) requested = all;
-  // A combined loading (CHARG i COMB, p.125) is the superposition of its
-  // parts: `EXEC CHARG i` solves the parts too, as auxiliary cases that are
-  // dropped from the store afterwards unless they were already there.
   std::vector<Id> list;
   std::set<Id> aux;
-  // Under PSE the soil makes the response nonlinear: a combined loading is
-  // then ONE loading, the weighted sum of its parts' loads,
-  // solved as such rather than superposed.
   std::vector<Id> pse_combs;
   std::function<void(Id, bool)> want = [&](Id cid, bool asked) {
     require(chargs_.count(cid),
-            "ST1: EXEC CHARG — chargement " + std::to_string(cid) + " inconnu");
+            "EXEC CHARG — chargement " + std::to_string(cid) + " inconnu");
     const ChargDef& c = chargs_.at(cid);
     if (c.is_comb && pse && asked) {
       if (std::find(pse_combs.begin(), pse_combs.end(), cid) == pse_combs.end())
@@ -3413,12 +3335,10 @@ void St1Runtime::exec_charg(const Statement& st) {
   for (Id cid : requested) want(cid, true);
 
   build_model();
-  // Assemble the requested cases into the snapshot and solve them together
-  // (multi-RHS on one factorization).
   model_.cases.clear();
   for (Id cid : list) {
     require(chargs_.count(cid),
-            "ST1: EXEC CHARG — chargement " + std::to_string(cid) + " inconnu");
+            "EXEC CHARG — chargement " + std::to_string(cid) + " inconnu");
     const ChargDef& c = chargs_.at(cid);
     LoadCase lc;
     lc.id = c.id;
@@ -3432,7 +3352,7 @@ void St1Runtime::exec_charg(const Statement& st) {
     lc.id = c.id;
     lc.name = c.name;
     std::function<void(Id, double)> gather = [&](Id pid, double coef) {
-      require(chargs_.count(pid), "ST1: CHARG COMB " + std::to_string(cid) + " — chargement " +
+      require(chargs_.count(pid), "CHARG COMB " + std::to_string(cid) + " — chargement " +
                                       std::to_string(pid) + " inconnu");
       const ChargDef& p = chargs_.at(pid);
       if (p.is_comb) {
@@ -3445,18 +3365,12 @@ void St1Runtime::exec_charg(const Statement& st) {
     model_.cases.push_back(lc);
   }
   model_.combos.clear();
-  // ST1 ETUDE (manual p.97-98): the study sections drive the recovery grid.
   StaticOptions sopt = recovery_options();
   std::string how;
   if (!cara_special_.empty()) {
     exec_charg_special(list);
-    how = " (elements speciaux, secante)";
+    how = " (elements speciaux, rotules plastiques)";
   } else if (!soil_zones_.empty()) {
-    // `CARA PSE` bars carry the exact bedded block in model_ (bef.h). `EXEC
-    // CHARG PSE` on a model with a unilateral / capped law runs the
-    // pseudo-plastic active set (manual p.121) on the Hermite zoned bed
-    // instead (the exact blocks removed so the soil is counted once); bars
-    // that could not take the exact block always use the zoned bed.
     auto nonlinear = [](const BarSoil& bs) {
       if (!bs.plastic) return false;
       const SoilPlastic& p = *bs.plastic;
@@ -3468,18 +3382,14 @@ void St1Runtime::exec_charg(const Statement& st) {
       if (nonlinear(bs)) any_nl = true;
       if (!bef_bars_.count(bid)) fallback[bid] = bs;
     }
-    // ST1 2.24 stops under EXEC CHARG PSE on a bar bedded on more than one
-    // soil layer ("barre avec ressort non lineaire et plus d une couche de sol
-    // non autorise"; the CARA PSE notes: one layer per bar on a
-    // pseudo-plastic soil). keta computes it; say that ST1 would not.
     if (pse)
       for (const auto& [bid, bs] : soil_zones_)
         if (bs.zones.size() > 1)
-          warn("ST1: EXEC CHARG PSE — barre " + std::to_string(bid) + " sur " +
-               std::to_string(bs.zones.size()) + " couches de sol : ST1 2.24 refuse ce cas "
+          warn("EXEC CHARG PSE — barre " + std::to_string(bid) + " sur " +
+               std::to_string(bs.zones.size()) + " couches de sol : l'original (v2.24) refuse ce cas "
                "(une seule couche par barre en pseudo-plastique), keta le calcule");
     PseOptions po;
-    po.sub_per_zone = 1;  // ST1 decides on the mean pressure of the bar (p.60)
+    po.sub_per_zone = 1;
     if (pse && any_nl) {
       Model mm = model_;
       for (Id b : bef_bars_) mm.tapered.erase(b);
@@ -3509,7 +3419,7 @@ void St1Runtime::exec_charg(const Statement& st) {
     }
   } else {
     if (pse)
-      warn("ST1: EXEC CHARG PSE — aucune barre CARA PSE definie, calcul elastique classique");
+      warn("EXEC CHARG PSE — aucune barre CARA PSE definie, calcul elastique classique");
     StaticResults r = solve_static(model_, sopt);
     for (const CaseResult& cr : r.cases) {
       store_.charg[cr.id] = cr;
@@ -3517,13 +3427,10 @@ void St1Runtime::exec_charg(const Statement& st) {
     }
   }
 
-  // Combined loadings (CHARG COMB): linear superposition of the parts —
-  // identical to a joint solve in linear statics (documented; the PSE
-  // nonlinear path re-solves as one case at integration).
   for (Id cid : charg_order_) {
     const ChargDef& c = chargs_.at(cid);
     if (!c.is_comb) continue;
-    if (std::count(pse_combs.begin(), pse_combs.end(), cid)) continue;  // solved as one
+    if (std::count(pse_combs.begin(), pse_combs.end(), cid)) continue;
     std::vector<const CaseResult*> srcs;
     std::vector<double> coefs;
     bool ok = true;
@@ -3537,7 +3444,7 @@ void St1Runtime::exec_charg(const Statement& st) {
       coefs.push_back(coef);
     }
     if (!ok) {
-      warn("ST1: CHARG COMB " + std::to_string(cid) + " — composantes non calculees");
+      warn("CHARG COMB " + std::to_string(cid) + " — composantes non calculees");
       continue;
     }
     store_.charg[cid] = combine_results(srcs, coefs, cid, c.name);
@@ -3547,81 +3454,119 @@ void St1Runtime::exec_charg(const Statement& st) {
     store_.charg.erase(cid);
     pse_soil.erase(cid);
   }
-  out_.line("EXEC CHARG : " + std::to_string(requested.size()) + " chargement(s) calcules" + how);
+  out_.note("EXEC CHARG : " + std::to_string(requested.size()) + " chargement(s) calcules" + how);
 }
 
-// ST1 `CARA SPECIAL` (manual p.210): a classic R.D.M. bar whose force
-// components are capped. The pure per-element pieces live in tapered.h
-// (`special_ratios` / `special_dof_scales` / `special_secant_stiffness`); the
-// ITERATION is the runtime's job, and it is a SECANT fixed point: the member
-// stiffness of a capped bar is replaced by S k S (S diagonal, a congruence, so
-// symmetry and positive semi-definiteness survive) and the scales are
-// accumulated until every capped component is within its threshold.
-//
-// Convergence is monitored on `special_overshoot`; a run that has not settled
-// after `kMaxSweeps` is a loud warning with the residual overshoot, never a
-// silently unconverged result. Loads stay elastic (the `TaperedBar::f0`
-// callback is left empty on purpose — the prismatic span-load lowering is used).
-void St1Runtime::exec_charg_special(const std::vector<Id>& cases) {
-  constexpr int kMaxSweeps = 40;
-  constexpr double kTol = 1e-6;
-  std::map<Id, std::array<double, 12>> scales;
-  std::map<Id, Mat12> elastic;
+void LegacyRuntime::exec_charg_special(const std::vector<Id>& cases) {
   std::unordered_set<Id> bar_ids;
   for (const Bar& b : model_.bars) bar_ids.insert(b.id);
+  {
+    std::string ids;
+    for (const auto& [bid, d] : cara_special_)
+      if (bar_ids.count(bid)) ids += (ids.empty() ? "" : ",") + std::to_string(bid);
+    if (!ids.empty())
+      warn("EXEC CHARG — barre(s) CARA SPECIAL " + ids +
+           " : l'original (v2.24) s'arrete sur ce calcul statique (seul le temporel les prend en compte), "
+           "keta le calcule");
+  }
   for (const auto& [bid, d] : cara_special_) {
-    const bool present = bar_ids.count(bid) > 0;
-    if (!present) continue;
-    require(d.has_effort, "ST1: CARA SPECIAL " + std::to_string(bid) + " sans bloc EFFORT");
-    const Bar& bar = model_.bar(bid);
-    elastic[bid] = BarElement(model_, bar).k_local();
-    scales[bid].fill(1.0);
+    if (!bar_ids.count(bid)) continue;
+    require(d.has_effort, "CARA SPECIAL " + std::to_string(bid) + " sans bloc EFFORT");
+    if (d.lim.cap[1] > 0 || d.lim.cap[2] > 0)
+      warn("CARA SPECIAL " + std::to_string(bid) +
+           " — plafond d'effort tranchant non modelise (composante elastique)");
   }
   StaticOptions sopt;
   sopt.stations_abs = etude_stations_ref();
   if (etude_pas_hint > 0) sopt.stations_per_bar = std::max(2, static_cast<int>(etude_pas_hint) + 1);
+  if (!etude_.any()) sopt.stations_per_bar = 2;
 
-  double worst = 0;
+  struct Hinge {
+    Id bar;
+    int end;
+    int comp;
+    double value;
+  };
+  const std::vector<LoadCase> all_cases = model_.cases;
+  const std::vector<Bar> elastic_bars = model_.bars;
   StaticResults r;
-  for (int sweep = 0; sweep < kMaxSweeps; ++sweep) {
-    model_.tapered.clear();
-    for (const auto& [bid, s] : scales) {
-      TaperedBar tb;
-      tb.ke = special_secant_stiffness(elastic.at(bid), s);
-      model_.tapered[bid] = std::move(tb);
-    }
-    r = solve_static(model_, sopt);
-    worst = 0;
-    bool changed = false;
-    for (auto& [bid, s] : scales) {
-      const SpecialLimits& lim = cara_special_.at(bid).lim;
-      if (!lim.any()) continue;
-      for (const CaseResult& cr : r.cases)
-        for (const BarResult& br : cr.bars) {
-          if (br.bar != bid) continue;
-          worst = std::max(worst, special_overshoot(lim, br.end_forces_local));
-          std::array<double, 12> sc = special_dof_scales(lim, br.end_forces_local);
-          for (std::size_t d = 0; d < 12; ++d)
-            if (sc[d] < 1.0 - 1e-15) {
-              s[d] *= sc[d];
-              changed = true;
+  for (const LoadCase& lc : all_cases) {
+    std::vector<Hinge> hinges;
+    StaticResults rc;
+    const int max_events = 1 + 8 * static_cast<int>(cara_special_.size());
+    bool settled = false;
+    for (int ev = 0; ev <= max_events; ++ev) {
+      model_.bars = elastic_bars;
+      LoadCase c = lc;
+      for (const Hinge& h : hinges) {
+        const int bx = model_has_bar(model_, h.bar);
+        Bar& b = model_.bars[static_cast<std::size_t>(bx)];
+        b.releases[static_cast<std::size_t>(h.comp + 6 * h.end)] = true;
+        const Mat3 R = bar_rotation(model_.node(b.ni).x, model_.node(b.nj).x, b.roll);
+        Vec3 e = Vec3::Zero();
+        e(h.comp % 3) = h.value;
+        Load onbar;
+        onbar.kind = Load::Kind::BarPoint;
+        onbar.bar = h.bar;
+        onbar.frame = LoadFrame::Local;
+        onbar.relative = true;
+        onbar.a = h.end == 0 ? 0.0 : 1.0;
+        (h.comp < 3 ? onbar.F : onbar.M) = e;
+        Load onnode;
+        onnode.kind = Load::Kind::NodalForce;
+        onnode.node = h.end == 0 ? b.ni : b.nj;
+        (h.comp < 3 ? onnode.F : onnode.M) = -(R.transpose() * e);
+        c.loads.push_back(onbar);
+        c.loads.push_back(onnode);
+      }
+      model_.cases = {c};
+      rc = solve_static(model_, sopt);
+      double worst = 0;
+      Hinge next{0, 0, 0, 0};
+      for (const auto& [bid, d] : cara_special_) {
+        if (!bar_ids.count(bid) || !d.lim.any()) continue;
+        for (const CaseResult& cr : rc.cases)
+          for (const BarResult& br : cr.bars) {
+            if (br.bar != bid) continue;
+            for (int comp : {0, 3, 4, 5}) {
+              const double cap = d.lim.cap[static_cast<std::size_t>(comp)];
+              if (!(cap > 0)) continue;
+              const bool uniform = comp == 0 || comp == 3;
+              for (int end : uniform ? std::vector<int>{1} : std::vector<int>{0, 1}) {
+                bool held = false;
+                for (const Hinge& h : hinges)
+                  held = held || (h.bar == bid && h.comp == comp && (uniform || h.end == end));
+                if (held) continue;
+                const double f = br.end_forces_local(end == 0 ? comp : comp + 6);
+                const double over = std::fabs(f) / cap - 1.0;
+                if (over > 1e-9 && over > worst) {
+                  worst = over;
+                  next = Hinge{bid, end, comp, f > 0 ? cap : -cap};
+                }
+              }
             }
-        }
+          }
+      }
+      if (!(worst > 0)) {
+        settled = true;
+        break;
+      }
+      hinges.push_back(next);
     }
-    if (worst <= kTol || !changed) break;
+    if (!settled)
+      warn("CARA SPECIAL — CHARG " + std::to_string(lc.id) +
+           " : ensemble actif non converge (manuel p.210)");
+    for (CaseResult& cr : rc.cases) {
+      cr.id = lc.id;
+      cr.name = lc.name;
+      r.cases.push_back(std::move(cr));
+    }
   }
-  if (worst > kTol)
-    warn("ST1: CARA SPECIAL — iteration secante non convergee (depassement relatif " +
-         fmt(worst) + ", manuel p.210)");
+  model_.bars = elastic_bars;
+  model_.cases = all_cases;
   for (const CaseResult& cr : r.cases) {
     CaseResult out = cr;
-    // Report the member end forces clamped onto their thresholds (p.210).
-    for (BarResult& br : out.bars) {
-      auto it = cara_special_.find(br.bar);
-      if (it == cara_special_.end() || !it->second.lim.any()) continue;
-      br.end_forces_local = special_clamp(it->second.lim, br.end_forces_local);
-    }
-    out.non_superposable = true;  // a capped element is not a linear system
+    out.non_superposable = true;
     const Id oid = out.id;
     store_.charg[oid] = std::move(out);
     stamp_cara("CHARG", oid);
@@ -3631,41 +3576,48 @@ void St1Runtime::exec_charg_special(const std::vector<Id>& cases) {
   invalidate();
 }
 
-// `EXEC MODE (nb) (METHODE <1,2>) (<FREQUENCE fq, RATIO rt>) (AVANCE nm)`
-// (manual p.194-195), driven through eig_ext.h: METHODE 1 is the deflated
-// inverse iteration, METHODE 2 (the default) the subspace machinery, and the
-// FREQUENCE / RATIO stopping criteria are the module's own — Sturm-counted for
-// the cutoff, participation-cumulated for the ratio, both reporting a loud
-// warning instead of silently returning an incomplete mode set.
-void St1Runtime::exec_mode(const Statement& st) {
+void LegacyRuntime::exec_mode(const Statement& st) {
   exec_modal_requested = true;
   build_model();
+  for (const Support& sp : model_.supports)
+    require(sp.decol_axis < 0, "EXEC MODE — appui avec decollement non autorise (noeud " +
+                                   std::to_string(sp.node) + ", DECOL)");
   ModalExtOptions mo;
-  mo.lumped_mass = masse_.diagonal();  // ST1 MASSE DI or the default form (p.69)
-  mo.n_modes = 100;  // "par defaut au maximum 100 modes seront calcules" (p.198)
+  mo.lumped_mass = masse_.diagonal();
+  mo.support_coupling = false;
+  mo.n_modes = 100;
   std::size_t i = 2;
   double freq_cut = 0, ratio = 0;
   int avance = 10;
   while (i < st.size()) {
     std::string k = st[i].str ? "" : upper(st[i].s);
-    if (is_num_tok(st[i]) && i == 2) mo.n_modes = static_cast<int>(num(st[i]));
+    if (is_num_tok(st[i]) && i == 2) mo.n_modes = static_cast<int>(num(st, i));
     else if (k == "METHODE" && i + 1 < st.size() && is_num_tok(st[i + 1])) {
-      mo.method = static_cast<int>(num(st[i + 1])) == 1 ? EigMethod::InverseIteration
+      mo.method = static_cast<int>(num(st, i + 1)) == 1 ? EigMethod::InverseIteration
                                                         : EigMethod::Subspace;
       ++i;
-    } else if (k == "FREQUENCE" && i + 1 < st.size() && is_num_tok(st[i + 1])) freq_cut = num(st[++i]);
-    else if (k == "RATIO" && i + 1 < st.size() && is_num_tok(st[i + 1])) ratio = num(st[++i]);
+    } else if (k == "FREQUENCE" && i + 1 < st.size() && is_num_tok(st[i + 1])) freq_cut = num(st, ++i);
+    else if (k == "RATIO" && i + 1 < st.size() && is_num_tok(st[i + 1])) ratio = num(st, ++i);
     else if (k == "AVANCE" && i + 1 < st.size() && is_num_tok(st[i + 1]))
-      avance = static_cast<int>(num(st[++i]));
+      avance = static_cast<int>(num(st, ++i));
     ++i;
   }
   if (freq_cut > 0) {
     ModalFrequencyResults fr = solve_modal_frequency(model_, freq_cut, mo);
-    if (!fr.warning.empty()) warn("ST1: EXEC MODE FREQUENCE — " + fr.warning);
-    store_.modal = std::move(fr.modal);
+    if (!fr.warning.empty()) warn("EXEC MODE FREQUENCE — " + fr.warning);
+    const int a = std::max(1, avance);
+    const int m = static_cast<int>(fr.modal.frequencies_hz.size());
+    const int p = std::min(mo.n_modes, (m / a + 1) * a);
+    if (p > m) {
+      ModalExtOptions mp = mo;
+      mp.n_modes = p;
+      store_.modal = solve_modal_method(model_, mp);
+    } else {
+      store_.modal = std::move(fr.modal);
+    }
   } else if (ratio > 0) {
     ModalRatioResults rr = solve_modal_ratio(model_, ratio, avance, mo);
-    if (!rr.warning.empty()) warn("ST1: EXEC MODE RATIO — " + rr.warning);
+    if (!rr.warning.empty()) warn("EXEC MODE RATIO — " + rr.warning);
     store_.modal = std::move(rr.modal);
   } else {
     store_.modal = solve_modal_method(model_, mo);
@@ -3675,29 +3627,19 @@ void St1Runtime::exec_mode(const Statement& st) {
             " mode(s) calcules");
 }
 
-// `EXEC FLAMBEMENT (nb) (METHODE <1,2>) (CTE <CHARG,COMB,ETAT,PHASAGE> i)
-//                  (VAR <CHARG,COMB,ETAT,PHASAGE> j)` (manual p.211-212).
-//
-// ST1 amplifies the VARIABLE axial state on top of a FIXED one:
-//     [K - KG(Ni)] x = c [KG(Nj)] x                                   (p.212)
-// which is exactly `solve_buckling_cte_var_fields` (eig_ext.h) on keta's
-// tension-positive convention. Both states are read from the STORED results —
-// the manual is explicit that they must have been computed beforehand — so any
-// result kind (CHARG / COMB / ETAT / PHASAGE) works, not just a load case.
-// Default mode count: 2 (p.211).
-void St1Runtime::exec_flambement(const Statement& st) {
+void LegacyRuntime::exec_flambement(const Statement& st) {
   exec_buckling_requested = true;
   build_model();
-  int n_modes = 2;  // "par defaut 2 modes seront calcules" (p.211)
+  int n_modes = 2;
   BucklingCteVarOptions bo;
   std::size_t i = 2;
   Id var_case = 0, cte_case = 0;
   std::string var_kind = "CHARG", cte_kind = "CHARG";
   while (i < st.size()) {
     std::string k = st[i].str ? "" : upper(st[i].s);
-    if (is_num_tok(st[i]) && i == 2) n_modes = std::max(1, static_cast<int>(num(st[i])));
+    if (is_num_tok(st[i]) && i == 2) n_modes = std::max(1, static_cast<int>(num(st, i)));
     else if (k == "METHODE" && i + 1 < st.size() && is_num_tok(st[i + 1])) {
-      bo.method = static_cast<int>(num(st[i + 1])) == 1 ? EigMethod::InverseIteration
+      bo.method = static_cast<int>(num(st, i + 1)) == 1 ? EigMethod::InverseIteration
                                                         : EigMethod::Subspace;
       ++i;
     } else if ((k == "CTE" || k == "VAR") && i + 1 < st.size()) {
@@ -3705,8 +3647,8 @@ void St1Runtime::exec_flambement(const Statement& st) {
       std::size_t j = i + 1;
       if (!is_num_tok(st[j])) kind = upper(st[j++].s);
       require(j < st.size() && is_num_tok(st[j]),
-              "ST1: EXEC FLAMBEMENT " + k + " — numero de resultat attendu");
-      Id id = static_cast<Id>(num(st[j]));
+              "EXEC FLAMBEMENT " + k + " — numero de resultat attendu");
+      Id id = static_cast<Id>(num(st, j));
       if (k == "CTE") { cte_kind = kind; cte_case = id; }
       else { var_kind = kind; var_case = id; }
       i = j;
@@ -3714,27 +3656,23 @@ void St1Runtime::exec_flambement(const Statement& st) {
     ++i;
   }
   auto field_of = [&](const std::string& kind, Id id) -> std::vector<double> {
-    if (id == 0) return {};  // "il suffit d'appliquer une charge 0" (p.212)
+    if (id == 0) return {};
     const CaseResult* r = store_.find(kind, id);
-    require(r, "ST1: EXEC FLAMBEMENT — " + kind + " " + std::to_string(id) +
+    require(r, "EXEC FLAMBEMENT — " + kind + " " + std::to_string(id) +
                    " non calcule (les cas doivent avoir ete calcules au prealable, p.211)");
     return axial_field(*r);
   };
   std::vector<double> N_cte = field_of(cte_kind, cte_case);
   std::vector<double> N_var = field_of(var_kind, var_case);
   if (N_var.empty()) {
-    // "Si on met une charge 0 sur la composante variable, ST1 considere un
-    // effort normal uniforme de compression des barres" (p.212).
     bo.uniform_var_if_zero = true;
     N_var.assign(model_.bars.size(), 0.0);
   }
-  // a VAR loading producing no axial force amplifies nothing: ST1 says
-  // nothing and keeps the previous critical modes
   bool any_var = bo.uniform_var_if_zero;
   for (double v : N_var) any_var = any_var || v != 0.0;
   if (!any_var && store_.has_buckling) {
-    warn("ST1: EXEC FLAMBEMENT — effort normal VAR nul : rien a amplifier, les modes "
-         "critiques precedents sont conserves (comme ST1)");
+    warn("EXEC FLAMBEMENT — effort normal VAR nul : rien a amplifier, les modes "
+         "critiques precedents sont conserves (comme l'original)");
     return;
   }
   BucklingCteVar b = solve_buckling_cte_var_fields(model_, N_cte, N_var, n_modes, bo);
@@ -3749,22 +3687,18 @@ void St1Runtime::exec_flambement(const Statement& st) {
             " mode(s) critiques");
 }
 
-// -------------------------------------------------------------------- GET --
-// `GET <what> (MAX,MIN) …` (manual p.270-276). Every failure sets `$err = 1`
-// and warns instead of aborting the run (p.270), which is what the ST1
-// pseudo-programming layer tests with `SI ($err …)`.
-void St1Runtime::cmd_get(const Statement& st) {
+void LegacyRuntime::cmd_get(const Statement& st) {
   env_.scalars["$err"] = 0.0;
   try {
     std::size_t i = 1;
-    require(st.size() >= 3, "ST1: GET incomplet");
+    require(st.size() >= 3, "GET incomplet");
     std::string what = upper(st[i++].s);
     Id contrg_id = 0;
     if (what == "CONTRG") {
-      require(i < st.size() && is_uid_tok(st[i]), "ST1: GET CONTRG k BARRE …");
-      contrg_id = static_cast<Id>(num(st[i++]));
+      require(i < st.size() && is_uid_tok(st[i]), "GET CONTRG k BARRE …");
+      contrg_id = static_cast<Id>(num(st, i++));
     }
-    int side = 0;  // 0 = a single stored state, +1 = MAX, -1 = MIN
+    int side = 0;
     if (i < st.size() && !st[i].str) {
       std::string k = upper(st[i].s);
       if (k == "MAX") { side = +1; ++i; }
@@ -3777,53 +3711,76 @@ void St1Runtime::cmd_get(const Statement& st) {
     static const char* kD[6] = {"$dx", "$dy", "$dz", "$rx", "$ry", "$rz"};
     static const char* kF[6] = {"$fx", "$fy", "$fz", "$mx", "$my", "$mz"};
 
-    // The stored state a `<kind> j` reference denotes. An ENV or a SURCH is a
-    // PAIR of states: MAX / MIN selects one of its two bounds (p.271-274).
     auto pick = [&](const std::string& kind, Id id) -> const CaseResult* {
       if (kind == "ENV") {
         auto it = env_full.find(id);
-        require(it != env_full.end(), "ST1: GET — ENV " + std::to_string(id) + " non calculee");
-        require(side != 0, "ST1: GET … ENV j — MAX ou MIN requis (manuel p.271)");
+        require(it != env_full.end(), "GET — ENV " + std::to_string(id) + " non calculee");
+        require(side != 0, "GET … ENV j — MAX ou MIN requis (manuel p.271)");
         return side < 0 ? &it->second.bounds.lo.value : &it->second.bounds.hi.value;
       }
       if (kind == "SURCH") {
         const Envelope& e = surch_bounds(id);
-        require(side != 0, "ST1: GET … SURCH j — MAX ou MIN requis (manuel p.272)");
+        require(side != 0, "GET … SURCH j — MAX ou MIN requis (manuel p.272)");
         return side < 0 ? &e.lo.value : &e.hi.value;
       }
+      const bool single = kind == "CHARG" || kind == "COMB" || kind == "ETAT" || kind == "PHASAGE";
+      require(side == 0 || !single, "GET … " + kind + " " + std::to_string(id) +
+                             " — MAX / MIN reserves a ENV, SURCH (erreur de syntaxe "
+                             "extraction des resultats)");
+      require(kind != "HISTORIQUE",
+              "GET … HISTORIQUE " + std::to_string(id) +
+                  " — forme reservee a GET ACCELERATION / VITESSE (p.279) ; l'original s'arrete sur "
+                  "« erreur de syntaxe extraction des resultats »");
       const CaseResult* r = store_.find(kind, id);
-      require(r, "ST1: GET — resultat " + kind + " " + std::to_string(id) + " absent");
+      require(r, "GET — resultat " + kind + " " + std::to_string(id) + " absent");
       return r;
     };
 
+    if (what == "COORD") {
+      require(i + 1 < st.size() && upper(st[i].s) == "NOEUD" && is_uid_tok(st[i + 1]),
+              "GET COORD NOEUD i");
+      const Id nid = static_cast<Id>(num(st, i + 1));
+      auto it = nodes_.find(nid);
+      require(it != nodes_.end(), "GET COORD — noeud " + std::to_string(nid) + " inconnu");
+      env_.scalars["$x"] = it->second.x();
+      env_.scalars["$y"] = it->second.y();
+      env_.scalars["$z"] = it->second.z();
+      return;
+    }
+    if (what == "LONG") {
+      require(i + 1 < st.size() && upper(st[i].s) == "BARRE" && is_uid_tok(st[i + 1]),
+              "GET LONGUEUR BARRE i");
+      const Id bid = static_cast<Id>(num(st, i + 1));
+      build_model();
+      const int bx = model_has_bar(model_, bid);
+      require(bx >= 0, "GET LONGUEUR — barre " + std::to_string(bid) + " inconnue");
+      env_.scalars["$long"] = bar_axis_length(model_, model_.bars[static_cast<std::size_t>(bx)]);
+      return;
+    }
     if (what == "ALPHA") {
-      require(i < st.size() && upper(st[i].s) == "FLAMBEMENT", "ST1: GET ALPHA FLAMBEMENT i");
+      require(i < st.size() && upper(st[i].s) == "FLAMBEMENT", "GET ALPHA FLAMBEMENT i");
       ++i;
       std::size_t idx = 1;
-      if (i < st.size() && is_uid_tok(st[i])) idx = static_cast<std::size_t>(num(st[i]));
+      if (i < st.size() && is_uid_tok(st[i])) idx = static_cast<std::size_t>(num(st, i));
       require(store_.has_buckling && idx >= 1 && idx <= store_.buckling.load_factors.size(),
-              "ST1: GET ALPHA — mode critique absent");
+              "GET ALPHA — mode critique absent");
       env_.scalars["$alpha"] = store_.buckling.load_factors[idx - 1];
       return;
     }
 
     if (what == "TENSION") {
-      // `GET TENSION CABLE i SEC n <CHARG,ETAT,PHASAGE> j` (manual p.276). GET
-      // is a core command but the tendon results belong to the prestress
-      // domain: the runtime only reads `cable_tension_store`, which the domain
-      // extension fills. An empty store is a typed $err, never a silent zero.
-      require(i < st.size() && upper(st[i].s) == "CABLE", "ST1: GET TENSION CABLE i SEC n …");
+      require(i < st.size() && upper(st[i].s) == "CABLE", "GET TENSION CABLE i SEC n …");
       ++i;
-      require(i < st.size() && is_uid_tok(st[i]), "ST1: GET TENSION CABLE — numero attendu");
-      Id cid = static_cast<Id>(num(st[i++]));
-      require(i + 1 < st.size() && upper(st[i].s) == "SEC", "ST1: GET TENSION — SEC n requis");
+      require(i < st.size() && is_uid_tok(st[i]), "GET TENSION CABLE — numero attendu");
+      Id cid = static_cast<Id>(num(st, i++));
+      require(i + 1 < st.size() && same_keyword(upper(st[i].s), "SEC"), "GET TENSION — SEC n requis");
       ++i;
-      std::size_t sec = static_cast<std::size_t>(num(st[i++]));
+      std::size_t sec = static_cast<std::size_t>(num(st, i++));
       auto it = cable_tension_store.find(cid);
       require(it != cable_tension_store.end() && !it->second.empty(),
-              "ST1: GET TENSION CABLE " + std::to_string(cid) +
+              "GET TENSION CABLE " + std::to_string(cid) +
                   " — aucune tension stockee (module precontrainte requis)");
-      require(sec >= 1 && sec <= it->second.size(), "ST1: GET TENSION — section hors bornes");
+      require(sec >= 1 && sec <= it->second.size(), "GET TENSION — section hors bornes");
       const std::array<double, 7>& row = it->second[sec - 1];
       env_.scalars["$nsec"] = static_cast<double>(it->second.size());
       env_.scalars["$xl"] = row[1];
@@ -3837,21 +3794,36 @@ void St1Runtime::cmd_get(const Statement& st) {
 
     if (what == "DEPLA" && i < st.size() && upper(st[i].s) == "NOEUD") {
       ++i;
-      Id nid = static_cast<Id>(num(st[i++]));
+      Id nid = static_cast<Id>(num(st, i++));
       std::string kind = upper(st[i++].s);
-      Id cid = static_cast<Id>(num(st[i++]));
+      Id cid = static_cast<Id>(num(st, i++));
+      if (kind == "FLAMBEMENT") {
+        const BucklingResults& bk = store_.buckling;
+        require(store_.has_buckling && cid >= 1 && cid <= bk.modes.size(),
+                "GET DEPLA NOEUD — mode critique " + std::to_string(cid) + " absent (EXEC FLAMBEMENT)");
+        const std::size_t k = cid - 1;
+        const double gk = k < bk.gen_stiffness.size() ? bk.gen_stiffness[k] : 0.0;
+        std::size_t ni = model_node_index(nid);
+        require(ni < bk.modes[k].size(), "GET DEPLA — noeud hors du mode");
+        set6(kD, bk.modes[k][ni] * (gk > 0 ? 1.0 / std::sqrt(gk) : 1.0));
+        return;
+      }
+      require(kind != "SURCH" &&
+                  !(kind == "ENV" && env_full.count(cid) && env_full.at(cid).contains_surch),
+              "GET DEPLA NOEUD — deplacements des noeuds non etudies (" + kind + " " +
+                  std::to_string(cid) + " : surcharge)");
       const CaseResult* r = pick(kind, cid);
       std::size_t ni = model_node_index(nid);
-      require(ni < r->node_disp.size(), "ST1: GET DEPLA — noeud hors du resultat");
+      require(ni < r->node_disp.size(), "GET DEPLA — noeud hors du resultat");
       set6(kD, r->node_disp[ni]);
       return;
     }
     if (what == "REAC") {
-      require(i < st.size() && upper(st[i].s) == "APPUI", "ST1: GET REAC APPUI i ...");
+      require(i < st.size() && upper(st[i].s) == "APPUI", "GET REAC APPUI i ...");
       ++i;
-      Id aid = static_cast<Id>(num(st[i++]));
+      Id aid = static_cast<Id>(num(st, i++));
       std::string kind = upper(st[i++].s);
-      Id cid = static_cast<Id>(num(st[i++]));
+      Id cid = static_cast<Id>(num(st, i++));
       const CaseResult* r = pick(kind, cid);
       Id nid = appui_.count(aid) ? appui_.at(aid).node : aid;
       for (const Reaction& re : r->reactions)
@@ -3859,21 +3831,25 @@ void St1Runtime::cmd_get(const Statement& st) {
           set6(kF, re.R);
           return;
         }
-      fail("ST1: GET REAC — appui " + std::to_string(aid) + " sans reaction");
+      fail("GET REAC — appui " + std::to_string(aid) + " sans reaction");
     }
     if (what == "EFFORT" || what == "DEPLA" || what == "CONTR" || what == "PRESS" ||
         what == "CONTRG") {
-      require(i < st.size() && upper(st[i].s) == "BARRE", "ST1: GET ... BARRE i SEC n ...");
+      require(i < st.size() && upper(st[i].s) == "BARRE", "GET ... BARRE i SEC n ...");
       ++i;
-      Id bid = static_cast<Id>(num(st[i++]));
-      require(i + 1 < st.size() && upper(st[i].s) == "SEC", "ST1: GET — SEC n requis");
+      Id bid = static_cast<Id>(num(st, i++));
+      require(i + 1 < st.size() && same_keyword(upper(st[i].s), "SEC"), "GET — SEC n requis");
       ++i;
-      std::size_t sec = static_cast<std::size_t>(num(st[i++]));
+      std::size_t sec = static_cast<std::size_t>(num(st, i++));
       std::string kind = upper(st[i++].s);
-      Id cid = static_cast<Id>(num(st[i++]));
+      Id cid = static_cast<Id>(num(st, i++));
+      const EnvResult* envp = kind == "ENV" && env_full.count(cid) ? &env_full.at(cid) : nullptr;
+      const bool concomitant = (envp && envp->has_priv) || kind == "SURCH";
+      const bool effort_priv = envp ? envp->what == EnvWhat::Effort
+                                    : surch_effort_priv.count(cid) && surch_effort_priv.at(cid);
+      const int asked = side;
+      if (concomitant ? effort_priv : what == "EFFORT") side = -side;
       const CaseResult* r = pick(kind, cid);
-      // the result lists the bars in model order: read the bar's own slot
-      // when it holds that bar, else the scan (the last match)
       const BarResult* br = nullptr;
       if (const int bx = model_has_bar(model_, bid); bx >= 0 && static_cast<std::size_t>(bx) < r->bars.size() &&
                                                    r->bars[static_cast<std::size_t>(bx)].bar == bid)
@@ -3881,12 +3857,19 @@ void St1Runtime::cmd_get(const Statement& st) {
       else
         for (const BarResult& b : r->bars)
           if (b.bar == bid) br = &b;
-      require(br, "ST1: GET — barre " + std::to_string(bid) + " absente du resultat");
-      require(sec >= 1 && sec <= br->stations.size(), "ST1: GET — section hors bornes");
+      require(br, "GET — barre " + std::to_string(bid) + " absente du resultat");
+      require(sec >= 1 && sec <= br->stations.size(), "GET — section hors bornes");
       Station s = br->stations[sec - 1];
-      // An ENV declaring a privileged component carries the CONCOMITANT state
-      // of its extreme at every study section (p.232): prefer it over the
-      // field-by-field bound.
+      env_.scalars["$xl"] = s.x;
+      env_.scalars["$nsec"] = static_cast<double>(br->stations.size());
+      edit_families_ = families_of(kind, cid);
+      const bool computed =
+          in_study_family(bid, s.x, what == "DEPLA" ? StudyFamily::Depla : StudyFamily::Effort);
+      edit_families_ = nullptr;
+      require(computed,
+              "GET — barre " + std::to_string(bid) + " section " + std::to_string(sec) +
+                  " : les resultats demandes n'ont pas ete calcules (section d'etude " +
+                  (what == "DEPLA" ? "des efforts" : "des deplacements") + ")");
       if (kind == "ENV") {
         auto it = env_full.find(cid);
         if (it != env_full.end() && it->second.has_priv)
@@ -3896,29 +3879,44 @@ void St1Runtime::cmd_get(const Statement& st) {
       env_.scalars["$xl"] = s.x;
       env_.scalars["$nsec"] = static_cast<double>(br->stations.size());
       if (what == "EFFORT") {
-        // ST1 lists N positive in compression (manual p.60): flip keta's
-        // tension-positive N at this boundary only.
         env_.scalars["$n"] = -s.N;
-        env_.scalars["$ty"] = s.Vy;
-        env_.scalars["$tz"] = s.Vz;
-        env_.scalars["$mx"] = s.T;
-        env_.scalars["$my"] = s.My;
-        env_.scalars["$mz"] = s.Mz;
+        env_.scalars["$ty"] = -s.Vy;
+        env_.scalars["$tz"] = -s.Vz;
+        env_.scalars["$mx"] = -s.T;
+        env_.scalars["$my"] = -s.My;
+        env_.scalars["$mz"] = -s.Mz;
       } else if (what == "DEPLA") {
-        env_.scalars["$dx"] = s.defl.x();
-        env_.scalars["$dy"] = s.defl.y();
-        env_.scalars["$dz"] = s.defl.z();
-        env_.scalars["$rx"] = s.rot.x();
-        env_.scalars["$ry"] = s.rot.y();
-        env_.scalars["$rz"] = s.rot.z();
+        Mat3 Rt = Mat3::Identity();
+        if (const int bx = model_has_bar(model_, bid); bx >= 0) {
+          const Bar& mb = model_.bars[static_cast<std::size_t>(bx)];
+          Rt = bar_rotation(model_.node(mb.ni).x, model_.node(mb.nj).x, mb.roll).transpose();
+        } else if (auto rb = bars_.find(bid); rb != bars_.end()) {
+          Rt = bar_rotation(nodes_.at(rb->second.n1), nodes_.at(rb->second.n2), 0.0).transpose();
+        }
+        Vec6 g;
+        g << Rt * s.defl, Rt * s.rot;
+        if ((kind == "ENV" || kind == "SURCH") && !concomitant) {
+          side = -asked;
+          const CaseResult* o = pick(kind, cid);
+          side = asked;
+          const BarResult* ob = nullptr;
+          for (const BarResult& b : o->bars)
+            if (b.bar == bid) ob = &b;
+          if (ob && sec <= ob->stations.size()) {
+            const Station& t = ob->stations[sec - 1];
+            Vec6 h;
+            h << Rt * t.defl, Rt * t.rot;
+            for (int c = 0; c < 6; ++c) g(c) = asked > 0 ? std::max(g(c), h(c)) : std::min(g(c), h(c));
+          }
+        }
+        set6(kD, g);
       } else if (what == "CONTR") {
-        // Fibre stresses via the section fibre ordinates (compression > 0).
-        require(cara_.count(bid), "ST1: GET CONTR — CARA absent");
+        require(cara_.count(bid), "GET CONTR — CARA absent");
         const CaraProps& cp = cara_.at(bid);
         double A = cp.sx, iy = cp.iy, iz = cp.iz;
-        require(A > 0, "ST1: GET CONTR — SX nul");
+        require(A > 0, "GET CONTR — SX nul");
         auto sigma = [&](double y, double z) {
-          double sg = -s.N / A;  // compression-positive
+          double sg = -s.N / A;
           if (iy > 0) sg += -s.My * z / iy;
           if (iz > 0) sg += s.Mz * y / iz;
           return sg;
@@ -3934,15 +3932,14 @@ void St1Runtime::cmd_get(const Statement& st) {
       } else if (what == "CONTRG") {
         auto it = contrgs.find(contrg_id);
         require(it != contrgs.end(),
-                "ST1: GET CONTRG " + std::to_string(contrg_id) + " — non definie");
+                "GET CONTRG " + std::to_string(contrg_id) + " — non definie");
         require(it->second.defined_for(bid),
-                "ST1: GET CONTRG — non definie sur la barre " + std::to_string(bid) +
+                "GET CONTRG — non definie sur la barre " + std::to_string(bid) +
                     " (manuel p.101)");
         double L = bar_axis_length(model_, model_.bar(bid));
-        // The constant term applies to loadings, not to surcharges (p.99).
         bool cst = kind != "SURCH";
         env_.scalars["$contrg"] = contrg_at(it->second, bid, L > 0 ? s.x / L : 0.0, s, cst);
-      } else {  // PRESS — soil pressures of a bar on elastic ground (p.274)
+      } else {
         Vec3 p = Vec3::Zero();
         double mx = 0;
         bool found = false;
@@ -3960,7 +3957,7 @@ void St1Runtime::cmd_get(const Statement& st) {
                 found = true;
               }
         }
-        require(found, "ST1: GET PRESS — barre " + std::to_string(bid) +
+        require(found, "GET PRESS — barre " + std::to_string(bid) +
                            " sans sol elastique (CARA PSE requis)");
         env_.scalars["$px"] = p.x();
         env_.scalars["$py"] = p.y();
@@ -3969,81 +3966,86 @@ void St1Runtime::cmd_get(const Statement& st) {
       }
       return;
     }
-    fail("ST1: GET '" + what + "' non reconnu");
+    fail("GET '" + what + "' non reconnu");
   } catch (const Error& e) {
     env_.scalars["$err"] = 1.0;
-    warn(std::string("ST1: GET en erreur — ") + e.what());
+    warn(std::string("GET en erreur — ") + e.what());
   }
 }
 
-std::size_t St1Runtime::model_node_index(Id nid) const {
+std::size_t LegacyRuntime::model_node_index(Id nid) const {
   for (std::size_t k = 0; k < model_.nodes.size(); ++k)
     if (model_.nodes[k].id == nid) return k;
-  fail("ST1: noeud " + std::to_string(nid) + " inconnu");
+  fail("noeud " + std::to_string(nid) + " inconnu");
 }
 
-// ----------------------------------------------------------------- output --
-void St1Runtime::cmd_sortie(const Statement& st) {
-  require(st.size() >= 2, "ST1: SORTIE incomplet");
+void LegacyRuntime::cmd_sortie(const Statement& st) {
+  require(st.size() >= 2, "SORTIE incomplet");
   if (st[1].str) {
     bool suite = false;
     for (std::size_t i = 2; i < st.size(); ++i) {
-      std::string k = upper(st[i].s);
+      std::string k = st[i].str ? "" : upper(st[i].s);
       if (k == "SUITE") suite = true;
-      // NON PAGINE: pagination is a print-layout concern — recorded, no-op.
+      else if (k != "NON" && k != "PAGINATION" && k != "PAGINE") {
+        error("erreur de syntaxe definition fichier de sortie");
+        return;
+      }
     }
-    out_.file = std::make_unique<std::ofstream>(
-        st[1].s, suite ? std::ios::app : std::ios::trunc);
-    require(out_.file->good(), "ST1: SORTIE — impossible d'ouvrir '" + st[1].s + "'");
-    out_.last_file_path = st[1].s;
+    if (!opt_.write_files) {
+      out_.file.reset();
+      out_.to_file = false;
+      return;
+    }
+    const std::string path = legacy_path(st[1].s);
+    out_.file = std::make_unique<std::ofstream>(path, suite ? std::ios::app : std::ios::trunc);
+    require(out_.file->good(), "SORTIE — impossible d'ouvrir '" + st[1].s + "'");
+    out_.last_file_path = path;
     out_.to_file = true;
     return;
   }
   std::string k = upper(st[1].s);
   if (k == "CONSOLE") out_.to_file = false;
   else if (k == "FICHIER") {
-    require(!out_.last_file_path.empty(), "ST1: SORTIE FICHIER sans fichier prealable");
+    if (!opt_.write_files) return;
+    require(!out_.last_file_path.empty(), "SORTIE FICHIER sans fichier prealable");
     out_.file = std::make_unique<std::ofstream>(out_.last_file_path, std::ios::app);
     out_.to_file = true;
-  } else warn("ST1: SORTIE — forme non reconnue");
+  } else warn("SORTIE — forme non reconnue");
 }
 
-void St1Runtime::cmd_projet(const Statement& st, bool save) {
-  // ENREGISTRER (PROJET) 'nom' — writes a summary of the model (see
-  // save_model_json), not a base that PROJET could read back.
+void LegacyRuntime::cmd_projet(const Statement& st, bool save) {
   std::string name;
   for (std::size_t i = 1; i < st.size(); ++i)
     if (st[i].str) name = st[i].s;
   if (save) {
-    require(!name.empty(), "ST1: ENREGISTRER — nom de projet requis");
+    require(!name.empty(), "ENREGISTRER — nom de projet requis");
     build_model();
-    save_model_json(name);
-    out_.line("PROJET '" + name + "' enregistre (" + name + ".json)");
+    if (!opt_.write_files) {
+      out_.line("PROJET '" + name + "' (fichier non ecrit)");
+    } else {
+      save_model_json(name);
+      out_.line("PROJET '" + name + "' enregistre (" + name + ".json)");
+    }
   } else {
     if (name.empty()) {
       out_.line("PROJET COURANT : " + (project_.empty() ? "(aucun)" : project_));
       return;
     }
-    warn("ST1: PROJET '" + name + "' — relecture de base non tenue (recharger le .st1)");
+    warn("PROJET '" + name + "' — relecture de base non tenue (recharger le jeu de donnees)");
   }
   project_ = name;
 }
 
-void St1Runtime::save_model_json(const std::string& name) {
-  // A summary only (project name, node and bar counts). The model JSON of
-  // keta/io.h does not carry what a deck can build — bars with their own
-  // kernel (variable sections, capped elements), soil zones, the phasing —
-  // so writing it here would save a model that differs from the deck.
+void LegacyRuntime::save_model_json(const std::string& name) {
   std::ofstream f(name + ".json");
-  require(f.good(), "ST1: ENREGISTRER — impossible d'ecrire '" + name + ".json'");
+  require(f.good(), "ENREGISTRER — impossible d'ecrire '" + name + ".json'");
   f << "{ \"projet\": \"" << name << "\", \"noeuds\": " << nodes_.size()
     << ", \"barres\": " << bars_.size() << " }\n";
 }
 
-void St1Runtime::cmd_lister(const Statement& st) {
+void LegacyRuntime::cmd_lister(const Statement& st) {
   std::string what = st.size() > 1 && !st[1].str ? upper(st[1].s) : "GEOM";
   auto& o = out_;
-  // Optional id list after the family keyword (manual p.236).
   std::size_t li = 2;
   std::vector<Id> want = st.size() > 2 ? id_list(st, li, {}) : std::vector<Id>{};
   auto wanted = [&](Id id) { return want.empty() || std::count(want.begin(), want.end(), id); };
@@ -4215,28 +4217,31 @@ void St1Runtime::cmd_lister(const Statement& st) {
     o.line(al);
     return;
   }
-  warn("ST1: LISTER " + what + " — famille listee a l'integration");
+  warn("LISTER " + what + " — famille listee a l'integration");
 }
 
-// ------------------------------------------------------------------- RESU --
-void St1Runtime::cmd_resu_line(const Statement& st) {
+void LegacyRuntime::cmd_resu_line(const Statement& st) {
   std::string head = upper(st[0].s);
   if (head == "FIN") {
-    // ST1 edition: a line naming a result kind opens a NEW request once the
-    // current one carries table options of its own (Exemple6: `spectre appui`
-    // then `spectre barre effort depla` print the support blocks, then the
-    // bar blocks); kind lines without options (`comb tout` / `charg tout` /
-    // ... / `barre tout effort`) keep sharing the options that follow.
     static const std::set<std::string> kKinds = {"CHARG", "CHARGE", "COMB", "ENV", "SURCH",
                                                  "ETAT", "PHASAGE", "SPECTRE", "INCENDIE",
                                                  "HISTORIQUE", "MODE", "FLAMBEMENT"};
     static const std::set<std::string> kTables = {"NOEUD", "APPUI", "BARRE", "EFFORT", "DEPLA",
                                                   "CONTR", "CONTRG", "PRESS", "CABLE", "FREQUENCE"};
+    bool any_kind = false;
+    for (const auto& line : resu_req_)
+      for (const std::string& w : line)
+        any_kind = any_kind || kKinds.count(w) > 0 || w == "FEU" || w == "DUREE";
+    if (!any_kind) {
+      resu_req_.clear();
+      mode_ = Mode::Top;
+      return;
+    }
     std::vector<std::vector<std::vector<std::string>>> groups(1);
     bool tables = false;
     for (const auto& line : resu_req_) {
       const bool kind_line = !line.empty() && kKinds.count(line[0]);
-      if (opt_.st1_edition && kind_line && tables && !groups.back().empty()) {
+      if (opt_.legacy_edition && kind_line && tables && !groups.back().empty()) {
         groups.emplace_back();
         tables = false;
       }
@@ -4254,13 +4259,10 @@ void St1Runtime::cmd_resu_line(const Statement& st) {
     mode_ = Mode::Top;
     return;
   }
-  // A `LISTER …` line inside a RESU block is executed on the spot (the real
-  // decks do exactly that to interleave data recalls with the result edition).
   if (head == "LISTER") {
     cmd_lister(st);
     return;
   }
-  // Accumulate request tokens (kinds, lists, component filters).
   std::vector<std::string> toks;
   for (const Tok& t : st) toks.push_back(t.str ? t.s : upper(t.s));
   resu_req_.push_back(toks);
@@ -4268,20 +4270,15 @@ void St1Runtime::cmd_resu_line(const Statement& st) {
 
 namespace {
 
-// A parsed RESU request: which stored results to edit, narrowed by the
-// NOEUD / APPUI / BARRE lists and the component filters (manual p.240-241).
-// The whole block is one request: ST1 explicitly allows every keyword on a
-// single line, so the tokens are scanned as ONE keyword-driven stream.
 struct ResuReq {
-  std::map<std::string, std::vector<Id>> kinds;  // CHARG/COMB/ENV/SURCH/... -> ids (empty = all)
+  std::map<std::string, std::vector<Id>> kinds;
   std::vector<Id> nodes, appuis, bars;
   bool has_nodes = false, has_appuis = false, has_bars = false;
-  bool appui_loc = false;  // APPUI LOC: reactions in each support's ROT frame
-  // CABLE … XS (REL,ABS) listexs: the cable rows at these curvilinear
-  // abscissae (REL: fractions of the cable length) instead of every point
+  bool appui_loc = false;
   std::vector<double> xs;
   bool has_xs = false, xs_rel = false;
   bool effort = false, depla = false, contr = false, press = false;
+  bool vitesse = false, acceleration = false;
   std::vector<Id> contrg;
   bool contrg_all = false;
   bool mode_freq = false, mode_depla = false;
@@ -4289,16 +4286,38 @@ struct ResuReq {
   bool any_comp() const { return effort || depla || contr || press || contrg_all || !contrg.empty(); }
 };
 
-}  // namespace
+}
 
-void St1Runtime::render_resu() {
-  // model_ is not rebuilt while the results are edited: one id -> bar table
-  // for the per-bar (and per-station) lookups of the editions
+bool LegacyRuntime::in_study_family(Id bid, double x, StudyFamily fam) {
+  if (fam == StudyFamily::Any) return true;
+  const StudyFamilies* f = edit_families_;
+  if (f ? !f->any : !etude_.any()) return true;
+  if (!f && !etude_family_valid_) {
+    etude_family_[0] = etude_stations_for(model_, StudyFamily::Effort);
+    etude_family_[1] = etude_stations_for(model_, StudyFamily::Depla);
+    etude_family_valid_ = true;
+  }
+  const auto& m = (f ? f->fam : etude_family_)[fam == StudyFamily::Effort ? 0 : 1];
+  const auto& other = (f ? f->fam : etude_family_)[fam == StudyFamily::Effort ? 1 : 0];
+  auto it = m.find(bid);
+  if (it == m.end()) return !other.count(bid);
+  const double L = it->second.empty() ? 1.0 : std::max(1.0, std::fabs(it->second.back()));
+  for (double xi : it->second)
+    if (std::fabs(xi - x) <= 1e-5 * L) return true;
+  return false;
+}
+
+void LegacyRuntime::render_resu() {
+  for (const auto& line : resu_req_)
+    if (!line.empty() && line[0] == "FEU" && domain_resu && domain_resu(resu_req_)) return;
+  struct FamReset {
+    const StudyFamilies*& p;
+    ~FamReset() { p = nullptr; }
+  } fam_reset{edit_families_};
   const std::unordered_map<Id, const Bar*> model_bar = bars_by_id(model_);
   auto& o = out_;
-  // ---- one keyword-driven pass over every token of the block ----
   ResuReq req;
-  std::string cur;  // the keyword the following integers belong to
+  std::string cur;
   static const std::set<std::string> kResultKinds = {
       "CHARG", "CHARGE", "COMB", "ENV", "SURCH", "ETAT", "PHASAGE", "SPECTRE",
       "INCENDIE", "HISTORIQUE", "MODE", "FLAMBEMENT", "CABLE"};
@@ -4307,26 +4326,51 @@ void St1Runtime::render_resu() {
     for (std::size_t k = 0; k < line.size(); ++k) {
       const std::string& t = line[k];
       if (t == "," ) continue;
-      if (cur == "XS") {  // REL / ABS, reals, `a A b PAS p` ranges, commas
+      if (cur == "XS") {
         if (t == "REL" || t == "ABS") {
           req.xs_rel = t == "REL";
           continue;
         }
-        if (is_st1_number(t)) {
-          req.xs.push_back(st1_num(t));
+        if (is_legacy_number(t)) {
+          req.xs.push_back(legacy_num(t));
           continue;
         }
-        if (t == "A" && k + 1 < line.size() && is_st1_number(line[k + 1]) && !req.xs.empty()) {
-          const double a = req.xs.back(), b = st1_num(line[k + 1]);
+        if (t == "A" && k + 1 < line.size() && is_legacy_number(line[k + 1]) && !req.xs.empty()) {
+          const double a = req.xs.back(), b = legacy_num(line[k + 1]);
           double step = b > a ? b - a : 0;
           std::size_t k2 = k + 1;
-          if (k + 3 < line.size() && line[k + 2] == "PAS" && is_st1_number(line[k + 3])) {
-            step = st1_num(line[k + 3]);
+          if (k + 3 < line.size() && line[k + 2] == "PAS" && is_legacy_number(line[k + 3])) {
+            step = legacy_num(line[k + 3]);
             k2 = k + 3;
           }
           if (step > 0)
             for (double x = a + step; x <= b + 1e-9 * (1 + std::fabs(b)); x += step)
               req.xs.push_back(x);
+          k = k2;
+          continue;
+        }
+      }
+      auto target = [&]() -> std::vector<Id>* {
+        if (cur == "NOEUD") return &req.nodes;
+        if (cur == "APPUI") return &req.appuis;
+        if (cur == "BARRE") return &req.bars;
+        if (cur == "CONTRG") return &req.contrg;
+        if (cur == "MODE" || cur == "FLAMBEMENT") return &req.modes;
+        if (!cur.empty() && kResultKinds.count(cur)) return &req.kinds[canonical(cur)];
+        return nullptr;
+      };
+      if (t == "A" && k + 1 < line.size() && is_integer(line[k + 1]) && line[k + 1][0] != '-') {
+        std::vector<Id>* v = target();
+        if (v && !v->empty()) {
+          const long long a = v->back(), b = std::stoll(line[k + 1]);
+          long long step = 1;
+          std::size_t k2 = k + 1;
+          if (k + 3 < line.size() && line[k + 2] == "PAS" && is_integer(line[k + 3]) &&
+              std::stoll(line[k + 3]) > 0) {
+            step = std::stoll(line[k + 3]);
+            k2 = k + 3;
+          }
+          for (long long x = a + step; x <= b; x += step) v->push_back(static_cast<Id>(x));
           k = k2;
           continue;
         }
@@ -4341,32 +4385,22 @@ void St1Runtime::render_resu() {
         else if (!cur.empty() && kResultKinds.count(cur)) req.kinds[canonical(cur)].push_back(id);
         continue;
       }
-      if (t == "LOC" && cur == "APPUI") { req.appui_loc = true; continue; }
+      if (same_keyword(t, "LOC") && cur == "APPUI") { req.appui_loc = true; continue; }
       if (t == "XS" && cur == "CABLE") {
         cur = t;
         req.has_xs = true;
         continue;
       }
-      if (t == "A" || t == "TOUT" || t == "TOUTES" || t == "PAS" || t == "LOC" ||
+      if (t == "A" || t == "TOUT" || t == "TOUTES" || t == "PAS" || same_keyword(t, "LOC") ||
           t == "REL" || t == "ABS" || t == "XS")
-        continue;  // range / scope words: the default is already "everything"
+        continue;
       if (kResultKinds.count(t)) {
-        // `MODE` is NOT always a request for the modal edition: the RESU
-        // grammar (manual p.240) nests it inside two other families —
-        // `(FLAMBEMENT (listem) (MODE) (DEPLA))` and
-        // `(SPECTRE (liste) (MODE (listem)) …)` — where it is a SUBOPTION of
-        // the family already being read (p.241: "La commande FLAMBEMENT MODE
-        // fournit les facteurs d'amplification critiques des modes de
-        // flambement élastiques calculés"). Reading it as a new kind there
-        // asked for modal results the deck never computed (`RESU MODE — EXEC
-        // MODE prealable requis` on exemple8.st1). Keep routing the following
-        // mode numbers to `req.modes`, but do not materialize a MODE request.
         if (t == "MODE" && (cur == "FLAMBEMENT" || cur == "SPECTRE")) {
           cur = t;
           continue;
         }
         cur = t;
-        req.kinds[canonical(t)];  // materialize with an empty (= all) id list
+        req.kinds[canonical(t)];
         continue;
       }
       if (t == "NOEUD") { cur = t; req.has_nodes = true; continue; }
@@ -4382,8 +4416,9 @@ void St1Runtime::render_resu() {
       if (t == "PRESS") { req.press = true; continue; }
       if (t == "CONTRG") { cur = t; req.contrg_all = true; continue; }
       if (t == "FREQUENCE") { req.mode_freq = true; continue; }
-      if (t == "VITESSE" || t == "ACCELERATION") continue;  // historique: domain families
-      warn("ST1: RESU — mot '" + t + "' ignore");
+      if (t == "VITESSE") { req.vitesse = true; continue; }
+      if (t == "ACCELERATION") { req.acceleration = true; continue; }
+      warn("RESU — mot '" + t + "' ignore");
     }
   }
   bool comps = req.any_comp();
@@ -4393,8 +4428,6 @@ void St1Runtime::render_resu() {
   auto node_wanted = [&](Id n) {
     return !req.has_nodes || req.nodes.empty() || std::count(req.nodes.begin(), req.nodes.end(), n);
   };
-  // APPUI LOC (manual p.240): a reaction in the frame of its support, i.e.
-  // turned by the APPUI's ROT alpha about Z (forces and moments alike).
   auto appui_frame = [&](Id aid, Vec6 R) {
     auto ad = appui_.find(aid);
     if (!req.appui_loc || ad == appui_.end() || ad->second.rot == 0) return R;
@@ -4419,8 +4452,6 @@ void St1Runtime::render_resu() {
     auto it = cara_.find(bid);
     if (it == cara_.end() || it->second.sx <= 0) return std::string();
     const CaraProps& cp = it->second;
-    // ST1 lists normal stresses COMPRESSION-POSITIVE (manual p.66-68):
-    // sigma = N/SX + MY*z/IY - MZ*y/IZ with N compression-positive.
     auto sigma = [&](double y, double z) {
       double sg = -s.N / cp.sx;
       if (cp.iy > 0) sg += -s.My * z / cp.iy;
@@ -4438,8 +4469,6 @@ void St1Runtime::render_resu() {
   auto tabulate = [&](const CaseResult& r, const std::string& tag,
                       const std::vector<PseBarSoil>* soil) {
     o.line("== " + tag + " '" + r.name + "' ==");
-    // `NOEUD` asks for the node displacements whatever filters the bar line
-    // carries (exemple2: `noeud` + `barre effort` lists both, like ST1).
     if (!comps || req.depla || req.has_nodes) {
       o.line("  DEPLACEMENTS DES NOEUDS");
       for (std::size_t k = 0; k < r.node_disp.size(); ++k) {
@@ -4478,12 +4507,9 @@ void St1Runtime::render_resu() {
       }
     }
     if (comps && req.depla && req.has_bars) {
-      // Global axes, as ST1 prints them (a section at x = 0 reads its node).
       o.line("  DEFORMEES DES SECTIONS D'ETUDE (repere global)");
       for (const BarResult& b : r.bars) {
         if (!bar_wanted(b.bar)) continue;
-        // The result may come from an earlier activation state (pushing,
-        // phasing): a bar absent from the current model reads its raw geometry.
         Mat3 Rt;
         if (auto it = model_bar.find(b.bar); it != model_bar.end()) {
           const Bar* mb = it->second;
@@ -4546,33 +4572,25 @@ void St1Runtime::render_resu() {
     }
   };
 
-  // ---- ST1 edition (St1Options::st1_edition, keta/st1_edit.h) ----
-  // The tables as ST1 prints them: Fortran formats, the components of the
-  // analysis option, ST1's sign conventions (N compression-positive, Ty Tz Mx
-  // My Mz opposite to keta's stations; displacements and reactions in global
-  // axes, keta's own signs), only the tables the RESU block asks for.
-  std::vector<int> cols;  // components of the analysis option (DOF 0..5)
+  std::vector<int> cols;
   if (option_ == 0) cols = {0, 1, 5};
-  else if (option_ == 1) cols = {2, 3, 4};
+  else if (option_ == 1) cols = {3, 2, 4};
   else cols = {0, 1, 2, 3, 4, 5};
   static const char* const kDofName[6] = {"Dx", "Dy", "Dz", "Rx", "Ry", "Rz"};
   static const char* const kReacName[6] = {"Fx", "Fy", "Fz", "Mx", "My", "Mz"};
   static const char* const kEffName[6] = {"N", "Ty", "Tz", "Mx", "My", "Mz"};
-  // `CABLE` in a RESU block asks for the cable tables of its results (ST1
-  // edition); asked alone, it is all the block prints.
   const bool want_cable = req.kinds.count("CABLE") > 0;
   const bool none = !req.has_nodes && !req.has_appuis && !req.has_bars && !comps && !want_cable;
   const bool want_nodes = req.has_nodes || none;
   const bool want_appuis = req.has_appuis || none;
   const bool want_effort = req.effort || none || (req.has_bars && !comps);
   const bool want_depla = req.depla;
-  // a column name starting at `pos` (one blank at least before it)
   auto at = [](std::string s, std::size_t pos, const std::string& name) {
     if (s.size() < pos) s.append(pos - s.size(), ' ');
     else s += ' ';
     return s + name;
   };
-  auto eff_st1 = [](const Station& s, int c) {
+  auto eff_legacy = [](const Station& s, int c) {
     switch (c) {
       case 0: return -s.N;
       case 1: return -s.Vy;
@@ -4582,9 +4600,7 @@ void St1Runtime::render_resu() {
       default: return -s.Mz;
     }
   };
-  // Station displacements in global axes (a bar absent from the current
-  // model, e.g. a phased one, reads its raw geometry).
-  auto depl_st1 = [&](Id bar, const Station& s) {
+  auto depl_legacy = [&](Id bar, const Station& s) {
     Mat3 Rt = Mat3::Identity();
     if (auto it = model_bar.find(bar); it != model_bar.end()) {
       const Bar* mb = it->second;
@@ -4595,25 +4611,20 @@ void St1Runtime::render_resu() {
     const Vec3 d = Rt * s.defl, w = Rt * s.rot;
     return std::array<double, 6>{d.x(), d.y(), d.z(), w.x(), w.y(), w.z()};
   };
-  // CONTR (p.66-68): normal stresses at the section fibres, compression-positive.
   std::vector<std::string> contr_names;
   if (option_ == 0) contr_names = {"Ctr Vy", "Ctr Wy"};
   else if (option_ == 1) contr_names = {"Ctr Vz", "Ctr Wz"};
   else contr_names = {"Ctr VyVz", "Ctr WyVz", "Ctr VyWz", "Ctr WyWz"};
-  // the soil of the PSE loading being edited (PRESS), else null
-  const std::vector<PseBarSoil>* st1_soil = nullptr;
-  // PRESS (p.274): the soil pressures of the option, in the bar axes.
+  const std::vector<PseBarSoil>* legacy_soil = nullptr;
   std::vector<std::string> press_names;
   if (option_ == 0) press_names = {"Px", "Py"};
-  else if (option_ == 1) press_names = {"Pz", "Mx"};
+  else if (option_ == 1) press_names = {"Mx", "Pz"};
   else press_names = {"Px", "Py", "Pz", "Mx"};
-  // the soil pressures at station k of a bar, when it lies on elastic ground
-  // (BarResult::soil_p, else the PSE soil of the loading being edited)
   auto press_at = [&](const BarResult& b, std::size_t k) -> std::optional<std::vector<double>> {
     const std::vector<Vec3>* p = &b.soil_p;
     const std::vector<double>* mm = &b.soil_m;
-    if (p->empty() && st1_soil)
-      for (const PseBarSoil& bs : *st1_soil)
+    if (p->empty() && legacy_soil)
+      for (const PseBarSoil& bs : *legacy_soil)
         if (bs.bar == b.bar) {
           p = &bs.soil_p;
           mm = &bs.soil_m;
@@ -4622,28 +4633,22 @@ void St1Runtime::render_resu() {
     const Vec3& q = (*p)[k];
     const double mx = k < mm->size() ? (*mm)[k] : 0.0;
     if (option_ == 0) return std::vector<double>{q.x(), q.y()};
-    if (option_ == 1) return std::vector<double>{q.z(), mx};
+    if (option_ == 1) return std::vector<double>{mx, q.z()};
     return std::vector<double>{q.x(), q.y(), q.z(), mx};
   };
-  // The sections of the result being edited (stamp_cara): ST1 computes its
-  // stresses with the CARA in force at EXEC time.
   const std::map<Id, CaraProps>* res_cara = &cara_;
   auto use_cara_of = [&](const std::string& kind, Id id) { res_cara = &cara_of(kind, id); };
-  // the stress bounds of the ENV being edited (EnvResult::contr), else null
   const std::map<Id, std::vector<EnvResult::ContrBound>>* env_contr = nullptr;
-  // the CONTRG bounds of the ENV / SURCH being edited, else null; whether the
-  // CONTRG constant applies (loadings, not surcharges: p.99)
   const std::map<Id, std::map<Id, std::vector<EnvResult::ContrBound>>>* env_contrg = nullptr;
   bool contrg_cst = true;
-  // the reactions per APPUI of the result being edited (lo, hi), else null
   const std::map<Id, std::pair<Vec6, Vec6>>* appui_lohi = nullptr;
-  std::string appui_head;  // a line before the APPUI table (ENV REAC concomitance)
-  // ENV with a privileged EFFORT: the efforts and displacements edited are the
-  // states concomitant with the extrema at each study section (p.231)
+  std::string appui_head;
   const EnvResult* env_concom = nullptr;
+  std::array<std::string, 2> surch_head{};
+  bool surch_swap = false;
+  const DeplaConcom* env_depla = nullptr;
+  static const char* const kDeplaName[6] = {"Dx", "Dy", "Dz", "Rx", "Ry", "Rz"};
   std::map<Id, std::pair<Vec6, Vec6>> appui_tmp;
-  // the APPUI descriptions of the result being edited (MODIFIER APPUI moves
-  // one to another node during a phasage)
   std::map<Id, SupportDef> appui_print = appui_;
   auto appui_single = [&](const CaseResult& r, const std::string& kind, Id id) {
     appui_tmp.clear();
@@ -4652,36 +4657,32 @@ void St1Runtime::render_resu() {
       appui_tmp[aid] = {v, v};
     appui_lohi = &appui_tmp;
   };
-  // the cable tables of the result being edited (cable_tables), else null;
-  // `cable_var`: with the Var.Tension column (construction states)
   const std::vector<CableTable>* cable_tabs = nullptr;
   bool cable_var = false;
-  auto contr_st1 = [&](Id bid, const Station& s) { return contr_fibres(*res_cara, bid, s); };
-  // The APPUI number ST1 prints in front of a support node (the smallest one
-  // defined there).
+  auto contr_legacy = [&](Id bid, const Station& s) { return contr_fibres(*res_cara, bid, s); };
   auto appui_of = [&](Id node) {
     Id best = 0;
     for (const auto& [aid, sd] : appui_)
       if (sd.node == node && (best == 0 || aid < best)) best = aid;
     return best;
   };
-  // Round-off of an exact zero (a shear at mid-span, ~1e-16 of the moments)
-  // prints as ST1's 0.0000: values below 1e-11 of the largest of their row.
-  auto denoise = [](std::vector<double> v) {
+  auto denoise = [](std::vector<double> v, double abs_tol = 0.0, bool inclusive = false) {
     double big = 0;
     for (double x : v) big = std::max(big, std::fabs(x));
     for (double& x : v)
-      if (std::fabs(x) < 1e-11 * big) x = 0.0;
+      if (std::fabs(x) < 1e-11 * big || (inclusive ? std::fabs(x) <= abs_tol : std::fabs(x) < abs_tol))
+        x = 0.0;
     return v;
   };
-  // One ST1 block: a result (`hi` null) or an envelope pair printed as Min /
-  // Max lines (component-wise bounds in ST1's own signs). Each table ends on a
-  // blank line, the RESU command on one more.
-  bool st1_blocks = false;
-  auto st1_block = [&](const std::string& label, Id id, const std::string& title,
+  auto denoise_node = [&](std::vector<double> v) { return denoise(std::move(v), 1e-8, true); };
+  auto denoise_reac = [&](std::vector<double> v) { return denoise(std::move(v), 1e-6, true); };
+  auto denoise_bar = [&](std::vector<double> v) { return denoise(std::move(v), 1e-9, false); };
+  bool legacy_blocks = false;
+  int nodes_unstudied = 0;
+  auto legacy_block = [&](const std::string& label, Id id, const std::string& title,
                        const CaseResult& lo, const CaseResult* hi) {
     const bool pair = hi != nullptr;
-    o.line(" --- RESULTATS " + label + " :" + st1::fortran_i(id, 9) + " ---");
+    o.line(" --- RESULTATS " + label + " :" + legacy::fortran_i(id, 9) + " ---");
     if (!title.empty()) {
       o.line(" ");
       o.line(" Titre : " + title);
@@ -4692,26 +4693,61 @@ void St1Runtime::render_resu() {
       std::string h = "    Noeud";
       for (std::size_t i = 0; i < cols.size(); ++i)
         h = at(h, 17 + 12 * i, kDofName[cols[i]]);
+      if (env_depla && nodes_unstudied == 0)
+        o.line(" ==> Resultats concomitants des extrema du deplacement " +
+               std::string(kDeplaName[std::clamp(env_depla->comp, 0, 5)]));
       o.line(h);
-      for (std::size_t k = 0; k < lo.node_disp.size(); ++k) {
+      if (nodes_unstudied > 0) {
+        o.line("");
+        o.line("   - Deplacements des noeuds non etudies -");
+        if (nodes_unstudied == 2) o.line("    ( Enveloppe contenant une surcharge )");
+      }
+      std::unordered_set<Id> carried;
+      for (const CaseResult* r : {&lo, hi}) {
+        if (!r) continue;
+        for (const BarResult& br : r->bars) {
+          auto rb = bars_.find(br.bar);
+          if (rb == bars_.end()) continue;
+          carried.insert(rb->second.n1);
+          carried.insert(rb->second.n2);
+        }
+        for (const Reaction& re : r->reactions) carried.insert(re.node);
+      }
+      for (std::size_t k = 0; nodes_unstudied == 0 && k < lo.node_disp.size(); ++k) {
         const Id nid = model_.nodes.size() > k ? model_.nodes[k].id : static_cast<Id>(k + 1);
         if (!node_wanted(nid)) continue;
+        if (!lo.bars.empty() && !carried.count(nid)) continue;
         std::vector<double> va, vb;
         for (int c : cols) {
           va.push_back(lo.node_disp[k](c));
           vb.push_back(pair ? hi->node_disp[k](c) : 0.0);
         }
+        if (env_depla && pair) {
+          auto dn = env_depla->nodes.find(nid);
+          if (dn == env_depla->nodes.end()) continue;
+          std::string l1 = legacy::fortran_i(nid, 11) + " Min", l2 = std::string(11, ' ') + " Max";
+          std::vector<double> mn, mx;
+          for (int c : cols) {
+            mn.push_back(dn->second.first(c));
+            mx.push_back(dn->second.second(c));
+          }
+          for (double v : denoise_node(mn)) l1 += " " + legacy::fortran_g(v, 11, 5);
+          for (double v : denoise_node(mx)) l2 += " " + legacy::fortran_g(v, 11, 5);
+          o.line(l1);
+          o.line(l2);
+          continue;
+        }
         if (!pair) {
-          std::string ln = st1::fortran_i(nid, 11) + "    ";
-          for (double v : denoise(va)) ln += " " + st1::fortran_g(v, 11, 5);
+          std::string ln = legacy::fortran_i(nid, 11) + "    ";
+          for (double v : denoise_node(va)) ln += " " + legacy::fortran_g(v, 11, 5);
           o.line(ln);
         } else {
           std::vector<double> mn(va.size()), mx(va.size());
           for (std::size_t c = 0; c < va.size(); ++c)
             std::tie(mn[c], mx[c]) = bounds(va[c], vb[c]);
-          std::string l1 = st1::fortran_i(nid, 11) + " Min", l2 = std::string(11, ' ') + " Max";
-          for (double v : denoise(mn)) l1 += " " + st1::fortran_g(v, 11, 5);
-          for (double v : denoise(mx)) l2 += " " + st1::fortran_g(v, 11, 5);
+          std::string l1 = legacy::fortran_i(nid, 11) + " Min", l2 = std::string(11, ' ') + " Max";
+          for (double v : denoise_node(mn)) l1 += " " + legacy::fortran_g(v, 11, 5);
+          for (double v : denoise_node(mx)) l2 += " " + legacy::fortran_g(v, 11, 5);
           o.line(l1);
           o.line(l2);
         }
@@ -4719,34 +4755,37 @@ void St1Runtime::render_resu() {
       o.line("");
     }
     if (want_appuis && appui_lohi) {
-      // per declared APPUI (ST1 lists those of the result, an ENV the union
-      // over its sources), in APPUI order
       if (!appui_head.empty()) o.line(appui_head);
       std::string h = "    Appui    Noeud";
       for (std::size_t i = 0; i < cols.size(); ++i)
         h = at(h, 26 + 12 * i, kReacName[cols[i]]);
       o.line(h);
-      for (const auto& [aid, b] : *appui_lohi) {
+      std::vector<Id> appui_rows;
+      for (Id a : appui_order_)
+        if (appui_lohi->count(a)) appui_rows.push_back(a);
+      for (const auto& [a, b] : *appui_lohi)
+        if (std::find(appui_rows.begin(), appui_rows.end(), a) == appui_rows.end()) appui_rows.push_back(a);
+      for (Id aid : appui_rows) {
+        const std::pair<Vec6, Vec6>& b = appui_lohi->at(aid);
         auto ad = appui_print.find(aid);
         if (ad == appui_print.end() || !appui_wanted(ad->second.node)) continue;
-        const std::string lead = st1::fortran_i(aid, 11) + st1::fortran_i(ad->second.node, 11);
-        // (an envelope's bounds are per global component: turned as a pair
-        // they bound the local components only approximately)
+        const std::string lead = legacy::fortran_i(aid, 11) + legacy::fortran_i(ad->second.node, 11);
         const Vec6 b1 = appui_frame(aid, b.first), b2 = appui_frame(aid, b.second);
         std::vector<double> mn, mx;
+        const bool concom_rows = !appui_head.empty();
         for (int c : cols) {
-          mn.push_back(std::min(b1(c), b2(c)));
-          mx.push_back(std::max(b1(c), b2(c)));
+          mn.push_back(concom_rows ? b1(c) : std::min(b1(c), b2(c)));
+          mx.push_back(concom_rows ? b2(c) : std::max(b1(c), b2(c)));
         }
         if (!pair) {
           std::string ln = lead + "    ";
-          for (double v : denoise(mn)) ln += " " + st1::fortran_g(v, 11, 5);
+          for (double v : denoise_reac(mn)) ln += " " + legacy::fortran_g(v, 11, 5);
           o.line(ln);
           continue;
         }
         std::string l1 = lead + " Min", l2 = std::string(22, ' ') + " Max";
-        for (double v : denoise(mn)) l1 += " " + st1::fortran_g(v, 11, 5);
-        for (double v : denoise(mx)) l2 += " " + st1::fortran_g(v, 11, 5);
+        for (double v : denoise_reac(mn)) l1 += " " + legacy::fortran_g(v, 11, 5);
+        for (double v : denoise_reac(mx)) l2 += " " + legacy::fortran_g(v, 11, 5);
         o.line(l1);
         o.line(l2);
       }
@@ -4756,20 +4795,20 @@ void St1Runtime::render_resu() {
       for (std::size_t i = 0; i < cols.size(); ++i)
         h = at(h, 26 + 12 * i, kReacName[cols[i]]);
       o.line(h);
-      std::vector<std::pair<Id, std::size_t>> rows;  // (appui, reaction index)
+      std::vector<std::pair<Id, std::size_t>> rows;
       for (std::size_t r = 0; r < lo.reactions.size(); ++r)
         if (appui_wanted(lo.reactions[r].node)) rows.push_back({appui_of(lo.reactions[r].node), r});
       std::stable_sort(rows.begin(), rows.end(),
                        [](const auto& a, const auto& b) { return a.first < b.first; });
       for (const auto& [aid, r] : rows) {
         const Reaction& ra = lo.reactions[r];
-        const std::string lead = st1::fortran_i(aid, 11) + st1::fortran_i(ra.node, 11);
+        const std::string lead = legacy::fortran_i(aid, 11) + legacy::fortran_i(ra.node, 11);
         const Vec6 Ra = appui_frame(aid, ra.R);
         std::vector<double> va;
         for (int c : cols) va.push_back(Ra(c));
         if (!pair) {
           std::string ln = lead + "    ";
-          for (double v : denoise(va)) ln += " " + st1::fortran_g(v, 11, 5);
+          for (double v : denoise_reac(va)) ln += " " + legacy::fortran_g(v, 11, 5);
           o.line(ln);
           continue;
         }
@@ -4780,35 +4819,52 @@ void St1Runtime::render_resu() {
         for (std::size_t c = 0; c < va.size(); ++c)
           std::tie(mn[c], mx[c]) = bounds(va[c], rb ? appui_frame(aid, rb->R)(cols[c]) : va[c]);
         std::string l1 = lead + " Min", l2 = std::string(22, ' ') + " Max";
-        for (double v : denoise(mn)) l1 += " " + st1::fortran_g(v, 11, 5);
-        for (double v : denoise(mx)) l2 += " " + st1::fortran_g(v, 11, 5);
+        for (double v : denoise_reac(mn)) l1 += " " + legacy::fortran_g(v, 11, 5);
+        for (double v : denoise_reac(mx)) l2 += " " + legacy::fortran_g(v, 11, 5);
         o.line(l1);
         o.line(l2);
       }
       o.line("");
     }
-    // a bar table: `vals(bar, station)` gives the printed values of a station
-    // `fix` may overwrite the bounds of an envelope pair (CONTR of an ENV)
-    // `only` (when set) restricts the bars (a CONTRG table: the bars it is
-    // defined on); `tab_bar` / `tab_k` name the row being built for `vals`.
     using FixFn = std::function<void(Id, double, std::vector<double>&, std::vector<double>&)>;
     const BarResult* tab_bar = nullptr;
     std::size_t tab_k = 0;
+    StudyFamily tab_family = StudyFamily::Any;
+    std::unordered_map<Id, std::size_t> bar_rank;
+    for (std::size_t r = 0; r < bar_order_.size(); ++r) bar_rank.emplace(bar_order_[r], r);
+    auto in_bar_order = [&](std::size_t n, auto&& bar_of) {
+      std::vector<std::size_t> idx(n);
+      for (std::size_t q = 0; q < n; ++q) idx[q] = q;
+      auto rank = [&](std::size_t q) {
+        auto it = bar_rank.find(bar_of(q));
+        return it == bar_rank.end() ? bar_order_.size() : it->second;
+      };
+      std::stable_sort(idx.begin(), idx.end(), [&](std::size_t a, std::size_t b) { return rank(a) < rank(b); });
+      return idx;
+    };
     auto bar_table = [&](const std::string& header, auto&& vals, const FixFn& fix = nullptr,
                          const std::function<bool(Id)>& only = nullptr) {
+      const std::string& shead = surch_head[tab_family == StudyFamily::Depla ? 1 : 0];
+      const bool crows = pair && !shead.empty();
+      const bool cswap = crows && surch_swap && tab_family != StudyFamily::Depla;
+      if (crows) o.line(shead);
       o.line(header);
-      for (std::size_t j = 0; j < lo.bars.size(); ++j) {
+      for (std::size_t j : in_bar_order(lo.bars.size(), [&](std::size_t q) { return lo.bars[q].bar; })) {
         const BarResult& ba = lo.bars[j];
         if (!bar_wanted(ba.bar) || ba.stations.empty() || (only && !only(ba.bar))) continue;
+        bool any_row = false;
+        for (const Station& q : ba.stations) any_row = any_row || in_study_family(ba.bar, q.x, tab_family);
+        if (!any_row) continue;
         const BarResult* bb = pair && j < hi->bars.size() ? &hi->bars[j] : nullptr;
         for (std::size_t k = 0; k < ba.stations.size(); ++k) {
+          if (!in_study_family(ba.bar, ba.stations[k].x, tab_family)) continue;
           tab_bar = &ba;
           tab_k = k;
           const std::vector<double> va = vals(ba.bar, ba.stations[k]);
-          const std::string lead = st1::fortran_i(ba.bar, 11) + st1::fortran_f(ba.stations[k].x, 11, 3);
+          const std::string lead = legacy::fortran_i(ba.bar, 11) + legacy::fortran_f(ba.stations[k].x, 11, 3);
           if (!pair) {
             std::string ln = lead + "    ";
-            for (double v : denoise(va)) ln += st1::fortran_g(v, 13, 5);
+            for (double v : denoise_bar(va)) ln += legacy::fortran_g(v, 13, 5);
             o.line(ln);
             continue;
           }
@@ -4816,21 +4872,25 @@ void St1Runtime::render_resu() {
           const std::vector<double> vb =
               bb && k < bb->stations.size() ? vals(bb->bar, bb->stations[k]) : va;
           std::vector<double> mn(va.size()), mx(va.size());
-          for (std::size_t c = 0; c < va.size(); ++c)
-            std::tie(mn[c], mx[c]) = bounds(va[c], c < vb.size() ? vb[c] : va[c]);
-          if (fix) fix(ba.bar, ba.stations[k].x, mn, mx);
+          for (std::size_t c = 0; c < va.size(); ++c) {
+            const double b = c < vb.size() ? vb[c] : va[c];
+            if (crows) std::tie(mn[c], mx[c]) = cswap ? std::make_pair(b, va[c]) : std::make_pair(va[c], b);
+            else std::tie(mn[c], mx[c]) = bounds(va[c], b);
+          }
+          if (fix) {
+            if (cswap) std::swap(mn, mx);
+            fix(ba.bar, ba.stations[k].x, mn, mx);
+            if (cswap) std::swap(mn, mx);
+          }
           std::string l1 = lead + " Min", l2 = std::string(22, ' ') + " Max";
-          for (double v : denoise(mn)) l1 += st1::fortran_g(v, 13, 5);
-          for (double v : denoise(mx)) l2 += st1::fortran_g(v, 13, 5);
+          for (double v : denoise_bar(mn)) l1 += legacy::fortran_g(v, 13, 5);
+          for (double v : denoise_bar(mx)) l2 += legacy::fortran_g(v, 13, 5);
           o.line(l1);
           o.line(l2);
         }
         o.line("");
       }
     };
-    // the stresses follow the efforts on their rows in PLANE / GRILL; in
-    // SPATIALE ST1 edits their four corners as a table of their own after
-    // the efforts
     const bool contr_inline = req.contr && option_ != 2;
     FixFn contr_fix = req.contr && env_contr ? FixFn([&](Id bar, double x, std::vector<double>& mn,
                                                          std::vector<double>& mx) {
@@ -4846,45 +4906,48 @@ void St1Runtime::render_resu() {
         return;
       }
     }) : FixFn();
-    // the concomitant tables of an ENV with a privileged EFFORT / CONTR /
-    // CONTRG (p.231): per study section the state at the min of the
-    // component, then at its max, under the line naming the component
     std::string concom_line;
-    bool concom_swap = false;  // ST1 lists every effort negated: its min is keta's max
+    bool concom_swap = false;
     if (env_concom) {
       static const char* const kFib[8] = {"Vy", "Wy", "Vz", "Wz", "VyVz", "VyWz", "WyVz", "WyWz"};
       if (env_concom->what == EnvWhat::Effort) {
         concom_line = " ==> Resultats concomitants des extrema de l'effort " +
                       std::string(kEffName[std::clamp(env_concom->comp, 0, 5)]);
         concom_swap = true;
+      } else if (env_concom->what == EnvWhat::Depla) {
+        concom_line = " ==> Resultats concomitants des extrema du deplacement " +
+                      std::string(kDeplaName[std::clamp(env_concom->comp, 0, 5)]);
       } else if (env_concom->what == EnvWhat::Contr) {
         concom_line = " ==> Resultats concomitants des extrema de la contrainte Ctr " +
                       std::string(kFib[std::clamp(static_cast<int>(env_concom->fiber), 0, 7)]);
       } else {
         concom_line = " ==> Resultats concomitants des extrema de la contrainte generalisee :" +
-                      st1::fortran_i(env_concom->contrg, 10);
+                      legacy::fortran_i(env_concom->contrg, 10);
       }
     }
     auto concom_table = [&](const std::string& header, auto&& vals) {
       o.line(concom_line);
       o.line(header);
       Id last = 0;
-      for (const EnvPoint& p : env_concom->points) {
-        if (!bar_wanted(p.bar)) continue;
+      const std::vector<EnvPoint>& pts = env_concom->points;
+      for (std::size_t q : in_bar_order(pts.size(), [&](std::size_t r) { return pts[r].bar; })) {
+        const EnvPoint& p = pts[q];
+        if (!bar_wanted(p.bar) || !in_study_family(p.bar, p.x, tab_family)) continue;
         if (last != 0 && p.bar != last) o.line("");
         last = p.bar;
         const EnvPoint* pp = &p;
-        std::string l1 = st1::fortran_i(p.bar, 11) + st1::fortran_f(p.x, 11, 3) + " Min";
+        std::string l1 = legacy::fortran_i(p.bar, 11) + legacy::fortran_f(p.x, 11, 3) + " Min";
         std::string l2 = std::string(22, ' ') + " Max";
-        for (double v : denoise(vals(*pp, concom_swap ? p.st_max : p.st_min)))
-          l1 += st1::fortran_g(v, 13, 5);
-        for (double v : denoise(vals(*pp, concom_swap ? p.st_min : p.st_max)))
-          l2 += st1::fortran_g(v, 13, 5);
+        for (double v : denoise_bar(vals(*pp, concom_swap ? p.st_max : p.st_min)))
+          l1 += legacy::fortran_g(v, 13, 5);
+        for (double v : denoise_bar(vals(*pp, concom_swap ? p.st_min : p.st_max)))
+          l2 += legacy::fortran_g(v, 13, 5);
         o.line(l1);
         o.line(l2);
       }
       if (last != 0) o.line("");
     };
+    tab_family = StudyFamily::Effort;
     if (want_effort && env_concom) {
       std::string h = "    Barre   Abscisse";
       for (std::size_t i = 0; i < cols.size(); ++i) h = at(h, 26 + 13 * i, kEffName[cols[i]]);
@@ -4897,15 +4960,15 @@ void St1Runtime::render_resu() {
       }
       concom_table(h, [&](const EnvPoint& p, const Station& s) {
         std::vector<double> v;
-        for (int c : cols) v.push_back(eff_st1(s, c));
+        for (int c : cols) v.push_back(eff_legacy(s, c));
         if (req.contr && option_ != 2)
-          for (double x : contr_st1(p.bar, s)) v.push_back(x);
+          for (double x : contr_legacy(p.bar, s)) v.push_back(x);
         return v;
       });
       if (req.contr && option_ == 2) {
         std::string hc = "    Barre   Abscisse   " + contr_names[0];
         for (std::size_t i = 1; i < contr_names.size(); ++i) hc += "    " + contr_names[i];
-        concom_table(hc + "  ", [&](const EnvPoint& p, const Station& s) { return contr_st1(p.bar, s); });
+        concom_table(hc + "  ", [&](const EnvPoint& p, const Station& s) { return contr_legacy(p.bar, s); });
       }
     } else if (want_effort) {
       std::string h = "    Barre   Abscisse";
@@ -4919,30 +4982,28 @@ void St1Runtime::render_resu() {
       }
       bar_table(h, [&](Id bar, const Station& s) {
         std::vector<double> v;
-        for (int c : cols) v.push_back(eff_st1(s, c));
+        for (int c : cols) v.push_back(eff_legacy(s, c));
         if (contr_inline)
-          for (double x : contr_st1(bar, s)) v.push_back(x);
+          for (double x : contr_legacy(bar, s)) v.push_back(x);
         return v;
       }, contr_inline ? contr_fix : FixFn());
     }
     if (req.contr && !contr_inline) {
       std::string h = "    Barre   Abscisse   " + contr_names[0];
       for (std::size_t i = 1; i < contr_names.size(); ++i) h += "    " + contr_names[i];
-      bar_table(h + "  ", [&](Id bar, const Station& s) { return contr_st1(bar, s); }, contr_fix);
+      bar_table(h + "  ", [&](Id bar, const Station& s) { return contr_legacy(bar, s); }, contr_fix);
     }
+    tab_family = StudyFamily::Depla;
     if (want_depla && env_concom) {
       std::string h = "    Barre   Abscisse";
       for (std::size_t i = 0; i < cols.size(); ++i) h = at(h, 26 + 13 * i, kDofName[cols[i]]);
       concom_table(h + "      ", [&](const EnvPoint& p, const Station& s) {
-        const std::array<double, 6> d = depl_st1(p.bar, s);
+        const std::array<double, 6> d = depl_legacy(p.bar, s);
         std::vector<double> v;
         for (int c : cols) v.push_back(d[static_cast<std::size_t>(c)]);
         return v;
       });
     } else if (want_depla) {
-      // PRESS (p.274): the soil pressures follow the displacements on the
-      // bars on elastic ground (Exemple11: Px Py, Py = k·Dy), the other rows
-      // stop after the displacements.
       std::string h = "    Barre   Abscisse";
       for (std::size_t i = 0; i < cols.size(); ++i) h = at(h, 26 + 13 * i, kDofName[cols[i]]);
       if (req.press) {
@@ -4953,7 +5014,7 @@ void St1Runtime::render_resu() {
         h += "      ";
       }
       bar_table(h, [&](Id bar, const Station& s) {
-        const std::array<double, 6> d = depl_st1(bar, s);
+        const std::array<double, 6> d = depl_legacy(bar, s);
         std::vector<double> v;
         for (int c : cols) v.push_back(d[static_cast<std::size_t>(c)]);
         if (req.press && tab_bar)
@@ -4962,24 +5023,20 @@ void St1Runtime::render_resu() {
         return v;
       });
     }
+    tab_family = StudyFamily::Effort;
     if (req.contrg_all || !req.contrg.empty()) {
-      // CONTRG (p.99): one table per generalized stress, on the bars it is
-      // defined on — laid out as the CONTRG table of ST1's ENV (Exemple7).
-      // the CONTRG listed, else all of them (`CONTRG` alone)
       std::vector<Id> cgs;
       for (Id cid : req.contrg.empty() ? std::vector<Id>{} : req.contrg)
         if (contrgs.count(cid)) cgs.push_back(cid);
-        else warn("ST1: RESU CONTRG " + std::to_string(cid) + " — non definie");
+        else warn("RESU CONTRG " + std::to_string(cid) + " — non definie");
       if (req.contrg.empty())
         for (const auto& [cid, cd] : contrgs) cgs.push_back(cid);
-      // ST1: a title line per generalized stress, then ONE table with a
-      // column each, on the bars where one of them is defined
       if (!cgs.empty()) {
         for (Id cid : cgs)
-          o.line(" Contrainte" + st1::fortran_i(cid, 10) + " " + contrgs.at(cid).title);
+          o.line(" Contrainte" + legacy::fortran_i(cid, 10) + " " + contrgs.at(cid).title);
         o.line(" ");
-        std::string h = "    Barre Abscisse" + st1::fortran_i(cgs.front(), 16);
-        for (std::size_t k = 1; k < cgs.size(); ++k) h += st1::fortran_i(cgs[k], 12);
+        std::string h = "    Barre Abscisse" + legacy::fortran_i(cgs.front(), 16);
+        for (std::size_t k = 1; k < cgs.size(); ++k) h += legacy::fortran_i(cgs[k], 12);
         if (env_concom) {
           concom_table(h + " ", [&](const EnvPoint& p, const Station& s) {
             const double L = bar_length(p.bar);
@@ -5029,8 +5086,6 @@ void St1Runtime::render_resu() {
       o.line(cable_var ? "  Cable       X           Y           Z          Tension      Var.Tension"
                        : "  Cable       X           Y           Z          Tension");
       for (const CableTable& ct : *cable_tabs) {
-        // XS: the rows at the asked curvilinear abscissae, interpolated
-        // between the cable points (the length is the polyline's)
         std::vector<CableRow> rows = ct.rows;
         if (req.has_xs && ct.rows.size() >= 2) {
           std::vector<double> sc{0.0};
@@ -5057,40 +5112,48 @@ void St1Runtime::render_resu() {
           }
         }
         for (const CableRow& r : rows) {
-          std::string ln = st1::fortran_i(ct.cable, 7);
-          for (double v : {r.x, r.y, r.z, r.sigma}) ln += st1::fortran_g(v, 14, 5);
-          if (cable_var) ln += st1::fortran_g(r.dsigma, 14, 5);
+          std::string ln = legacy::fortran_i(ct.cable, 7);
+          for (double v : {r.x, r.y, r.z, r.sigma}) ln += legacy::fortran_g(v, 14, 5);
+          if (cable_var) ln += legacy::fortran_g(r.dsigma, 14, 5);
           o.line(ln);
         }
         o.line(" ");
       }
       o.line("");
     }
-    st1_blocks = true;
+    legacy_blocks = true;
   };
-  // The title ST1 prints, or none when the result carries keta's default name.
-  auto st1_title = [](const std::string& name, const std::string& kind, Id id) {
+  auto legacy_title = [](const std::string& name, const std::string& kind, Id id) {
     return (name.empty() || name == kind + " " + std::to_string(id)) ? std::string() : name;
   };
-  static const std::map<std::string, std::string> kSt1Label = {
+  static const std::map<std::string, std::string> kLegacyLabel = {
       {"CHARG", "DU CHARGEMENT"},  {"COMB", "DE LA COMBINAISON"}, {"ETAT", "DE L'ETAT"},
       {"PHASAGE", "DU PHASAGE"},   {"SURCH", "DE LA SURCHARGE"},  {"ENV", "DE L'ENVELOPPE"},
       {"INCENDIE", "CHARGE INCENDIE"}};
-  const bool st1_ed = opt_.st1_edition;
+  const bool legacy_ed = opt_.legacy_edition;
 
   bool any = false;
   for (const auto& [kind, ids_in] : req.kinds) {
-    if (kind == "MODE" && st1_ed) {
-      // MODE PROPRE (p.240): period, participation along the sum of the
-      // translation directions of the option and along each of them, then
-      // the mass-normalized shape (Masse Modale Generalisee 1).
-      require(store_.has_modal, "ST1: RESU MODE — EXEC MODE prealable requis");
+    if (kind == "MODE" && legacy_ed) {
+      require(store_.has_modal, "RESU MODE — EXEC MODE prealable requis");
       const ModalResults& mr = store_.modal;
       const std::vector<int> dirs = option_ == 0   ? std::vector<int>{0, 1}
                                     : option_ == 1 ? std::vector<int>{2}
                                                    : std::vector<int>{0, 1, 2};
       double mass_d = 0;
       for (int d : dirs) mass_d += mr.total_mass[static_cast<std::size_t>(d)];
+      std::vector<double> g_all;
+      {
+        const Assembled asm_all = assemble_elements(model_);
+        const SpMat M = assemble_mass(model_, asm_all, masse_.diagonal());
+        const VecX Mr = M * VecX::Ones(M.rows());
+        bool ok = !mr.modes_free.empty();
+        for (const VecX& phi : mr.modes_free) ok = ok && phi.size() == Mr.size();
+        if (ok) {
+          mass_d = Mr.sum();
+          for (const VecX& phi : mr.modes_free) g_all.push_back(phi.dot(Mr));
+        }
+      }
       auto pad = [](std::string s, std::size_t n) {
         if (s.size() < n) s.append(n - s.size(), ' ');
         return s;
@@ -5101,9 +5164,9 @@ void St1Runtime::render_resu() {
       static const char* const kAxis[3] = {"X", "Y", "Z"};
       for (std::size_t k = 0; k < mr.frequencies_hz.size(); ++k) {
         double g = 0;
-        for (int d : dirs) g += k < mr.participation.size() ? mr.participation[k][static_cast<std::size_t>(d)] : 0.0;
-        // ST1 orients a mode by its participation factor (positive), and a
-        // round-off factor (a mode orthogonal to the excitation) reads 0.
+        if (k < g_all.size()) g = g_all[k];
+        else
+          for (int d : dirs) g += k < mr.participation.size() ? mr.participation[k][static_cast<std::size_t>(d)] : 0.0;
         const bool null_g = std::fabs(g) <= 1e-9 * std::sqrt(std::max(mass_d, 1e-300));
         if (null_g) g = 0;
         const double orient = g < 0 ? -1.0 : 1.0;
@@ -5116,16 +5179,16 @@ void St1Runtime::render_resu() {
             !std::count(req.modes.begin(), req.modes.end(), static_cast<Id>(k + 1)))
           continue;
         const double f = mr.frequencies_hz[k];
-        o.line(" --- RESULTATS DU MODE PROPRE :" + st1::fortran_i(static_cast<long long>(k + 1), 9) + " ---");
+        o.line(" --- RESULTATS DU MODE PROPRE :" + legacy::fortran_i(static_cast<long long>(k + 1), 9) + " ---");
         o.line("  ");
-        if (req.mode_freq || !req.mode_depla) {
-          o.line(pad(pad("  Periode", 30) + st1::fortran_g(f > 0 ? 1.0 / f : 0.0, 11, 5) + " sec", 54) +
-                 "Frequence    :  " + st1::fortran_g(f, 12, 5) + " Hz");
-          o.line(pad(pad("  Facteur Participation Mod", 30) + st1::fortran_g(g, 11, 5), 54) +
-                 "Masse Modale :  " + st1::fortran_g(g * g, 12, 5));
-          o.line(pad("  Masse Modale Generalisee", 30) + st1::fortran_g(1.0, 11, 5));
-          o.line(pad(pad("  Taux Participation Modale", 30) + st1::fortran_g(pct(g * g, mass_d), 11, 5) + "  %", 54) +
-                 "Cumul        :  " + st1::fortran_g(pct(cum_d, mass_d), 12, 5) + "  %");
+        {
+          o.line(pad(pad("  Periode", 30) + legacy::fortran_g(f > 0 ? 1.0 / f : 0.0, 11, 5) + " sec", 54) +
+                 "Frequence    :  " + legacy::fortran_g(f, 12, 5) + " Hz");
+          o.line(pad(pad("  Facteur Participation Mod", 30) + legacy::fortran_g(g, 11, 5), 54) +
+                 "Masse Modale :  " + legacy::fortran_g(g * g, 12, 5));
+          o.line(pad("  Masse Modale Generalisee", 30) + legacy::fortran_g(1.0, 11, 5));
+          o.line(pad(pad("  Taux Participation Modale", 30) + legacy::fortran_g(pct(g * g, mass_d), 11, 5) + "  %", 54) +
+                 "Cumul        :  " + legacy::fortran_g(pct(cum_d, mass_d), 12, 5) + "  %");
           o.line(" ");
           for (int d : dirs) {
             const std::size_t du = static_cast<std::size_t>(d);
@@ -5133,9 +5196,9 @@ void St1Runtime::render_resu() {
             double eff = k < mr.effective_mass.size() ? mr.effective_mass[k][du] : 0.0;
             if (eff <= 1e-18 * std::max(md, 1e-300)) eff = 0;
             o.line(std::string("                ---> Direction :  ") + kAxis[d]);
-            o.line("            Taux Participation Modale   " + st1::fortran_g(pct(eff, md), 11, 5) +
-                   " %   Cumul : " + st1::fortran_g(pct(cum[du], md), 11, 5) +
-                   " %   Masse mobile cumulee : " + st1::fortran_g(cum[du], 11, 5));
+            o.line("            Taux Participation Modale   " + legacy::fortran_g(pct(eff, md), 11, 5) +
+                   " %   Cumul : " + legacy::fortran_g(pct(cum[du], md), 11, 5) +
+                   " %   Masse mobile cumulee : " + legacy::fortran_g(cum[du], 11, 5));
           }
           o.line(" ");
         }
@@ -5147,34 +5210,27 @@ void St1Runtime::render_resu() {
             h = at(h, 14 + 13 * i, nm);
           }
           o.line(h);
-          // unit-crest shape x its crest in the M-normalized one
           const double c = k < mr.modes_free.size() && mr.modes_free[k].size() > 0
                                ? mr.modes_free[k].cwiseAbs().maxCoeff()
                                : 1.0;
           for (std::size_t n = 0; n < mr.modes[k].size(); ++n) {
             const Id nid = model_.nodes.size() > n ? model_.nodes[n].id : static_cast<Id>(n + 1);
             if (!node_wanted(nid)) continue;
-            std::string ln = st1::fortran_i(nid, 10);
+            std::string ln = legacy::fortran_i(nid, 10);
             std::vector<double> v;
             for (int col : cols) v.push_back(orient * c * mr.modes[k][n](col));
-            for (double x : denoise(v)) ln += st1::fortran_g(x, 13, 5);
+            for (double x : denoise(v)) ln += legacy::fortran_g(x, 13, 5);
             o.line(ln);
           }
         }
         o.line("");
       }
-      st1_blocks = true;
+      legacy_blocks = true;
       any = true;
       continue;
     }
-    if (kind == "FLAMBEMENT" && st1_ed) {
-      // MODE CRITIQUE (p.241, p.215): the critical coefficient, the modal
-      // quantities of the dynamics (p.200) with the mass replaced by the
-      // geometric stiffness KG of the variable load — participation on the
-      // unit vector of every free DOF, Rigidite Modale = gamma^2, rate and
-      // cumulated rate over R^T KG R — and the shape normalized to
-      // x^T KG x = 1 (Exemple8 as ST1's, up to the sign of each mode).
-      require(store_.has_buckling, "ST1: RESU FLAMBEMENT — EXEC FLAMBEMENT requis");
+    if (kind == "FLAMBEMENT" && legacy_ed) {
+      require(store_.has_buckling, "RESU FLAMBEMENT — EXEC FLAMBEMENT requis");
       const BucklingResults& br = store_.buckling;
       auto pad = [](std::string s, std::size_t n) {
         if (s.size() < n) s.append(n - s.size(), ' ');
@@ -5188,14 +5244,14 @@ void St1Runtime::render_resu() {
         if (!req.modes.empty() &&
             !std::count(req.modes.begin(), req.modes.end(), static_cast<Id>(k + 1)))
           continue;
-        o.line(" --- RESULTATS DU MODE CRITIQUE :" + st1::fortran_i(static_cast<long long>(k + 1), 5) + " ---");
+        o.line(" --- RESULTATS DU MODE CRITIQUE :" + legacy::fortran_i(static_cast<long long>(k + 1), 5) + " ---");
         o.line("  ");
-        o.line("  Coeff critique (val propre)  :" + st1::fortran_g(br.load_factors[k], 14, 5) + "    ");
-        o.line(pad("  Facteur Participation Modale :" + st1::fortran_g(gam, 14, 5), 59) +
-               "Rigidite Modale :" + st1::fortran_g(gam * gam, 14, 5));
-        o.line("  Rigidite Modale Generalisee   " + st1::fortran_g(1.0, 14, 5));
-        o.line(pad("  Taux Participation Modale    :" + st1::fortran_g(rate, 14, 5) + "  %", 62) +
-               "Cumul        :" + st1::fortran_g(cum, 14, 5) + "  %");
+        o.line("  Coeff critique (val propre)  :" + legacy::fortran_g(br.load_factors[k], 14, 5) + "    ");
+        o.line(pad("  Facteur Participation Modale :" + legacy::fortran_g(gam, 14, 5), 59) +
+               "Rigidite Modale :" + legacy::fortran_g(gam * gam, 14, 5));
+        o.line("  Rigidite Modale Generalisee   " + legacy::fortran_g(1.0, 14, 5));
+        o.line(pad("  Taux Participation Modale    :" + legacy::fortran_g(rate, 14, 5) + "  %", 62) +
+               "Cumul        :" + legacy::fortran_g(cum, 14, 5) + "  %");
         o.line(" ");
         if (req.mode_depla && k < br.modes.size()) {
           std::string h = "  Noeud";
@@ -5210,22 +5266,20 @@ void St1Runtime::render_resu() {
           for (std::size_t n = 0; n < br.modes[k].size(); ++n) {
             const Id nid = model_.nodes.size() > n ? model_.nodes[n].id : static_cast<Id>(n + 1);
             if (!node_wanted(nid)) continue;
-            std::string ln = st1::fortran_i(nid, 10);
+            std::string ln = legacy::fortran_i(nid, 10);
             std::vector<double> v;
             for (int col : cols) v.push_back(scale * br.modes[k][n](col));
-            for (double x : denoise(v)) ln += st1::fortran_g(x, 14, 5);
+            for (double x : denoise(v)) ln += legacy::fortran_g(x, 14, 5);
             o.line(ln);
           }
         }
         o.line("");
       }
-      st1_blocks = true;
+      legacy_blocks = true;
       any = true;
       continue;
     }
-    if (kind == "SPECTRE" && st1_ed) {
-      // REPONSE SPECTRALE (p.240): the combined (CQC / SRSS) magnitudes, in
-      // G13.4, a blank line after every support and every bar.
+    if (kind == "SPECTRE" && legacy_ed) {
       std::vector<Id> ids = ids_in;
       if (ids.empty()) ids = spectre_last;
       if (ids.empty())
@@ -5234,11 +5288,15 @@ void St1Runtime::render_resu() {
       for (Id id : ids) {
         auto it = store_.spectre.find(id);
         if (it == store_.spectre.end()) {
-          warn("ST1: RESU — SPECTRE " + std::to_string(id) + " non calcule");
+          warn("RESU — SPECTRE " + std::to_string(id) + " non calcule");
           continue;
         }
         const CaseResult& r = it->second;
-        o.line(" --- RESULTATS REPONSE SPECTRALE :" + st1::fortran_i(id, 9) + " ---");
+        const bool signed_sum = spectre_linear.count(id) > 0;
+        auto mag = [signed_sum](double v) { return signed_sum ? v : std::fabs(v); };
+        const bool signed_depl = signed_sum || opt_.spectre_legacy;
+        auto mag_depl = [signed_depl](double v) { return signed_depl ? v : std::fabs(v); };
+        o.line(" --- RESULTATS REPONSE SPECTRALE :" + legacy::fortran_i(id, 9) + " ---");
         o.line("  ");
         auto right = [](std::string s, std::size_t end, const std::string& name) {
           const std::size_t pos = end > name.size() ? end - name.size() : 0;
@@ -5255,21 +5313,27 @@ void St1Runtime::render_resu() {
             Vec6 R = Vec6::Zero();
             for (const Reaction& re : r.reactions)
               if (re.node == ad.node) R = re.R;
-            std::string ln = st1::fortran_i(aid, 10);
-            for (int col : cols) ln += st1::fortran_g(std::fabs(R(col)), 13, 4);
+            std::string ln = legacy::fortran_i(aid, 10);
+            std::vector<double> rv;
+            for (int col : cols) rv.push_back(mag(R(col)));
+            for (double v : denoise(rv)) ln += legacy::fortran_g(v, 13, 4);
             o.line(ln);
             o.line(" ");
           }
         }
-        auto bar_rows = [&](const std::string& h0, auto&& names, auto&& vals) {
+        auto bar_rows = [&](const std::string& h0, auto&& names, auto&& vals, bool depl = false) {
           std::string h = h0;
           for (std::size_t i = 0; i < cols.size(); ++i) h = right(h, 26 + 13 * i, names(cols[i]));
           o.line(h);
           for (const BarResult& ba : r.bars) {
             if (!bar_wanted(ba.bar) || ba.stations.empty()) continue;
-            for (const Station& stn : ba.stations) {
-              std::string ln = st1::fortran_i(ba.bar, 10) + st1::fortran_f(stn.x, 8, 3) + "    ";
-              for (double v : vals(ba.bar, stn)) ln += st1::fortran_g(std::fabs(v), 13, 4);
+            for (std::size_t q = 0; q < ba.stations.size(); ++q) {
+              if (q != 0 && q + 1 != ba.stations.size()) continue;
+              const Station& stn = ba.stations[q];
+              std::string ln = legacy::fortran_i(ba.bar, 10) + legacy::fortran_f(stn.x, 8, 3) + "    ";
+              std::vector<double> bv;
+              for (double v : vals(ba.bar, stn)) bv.push_back(depl ? mag_depl(v) : mag(v));
+              for (double v : denoise(bv)) ln += legacy::fortran_g(v, 13, 4);
               o.line(ln);
             }
             o.line(" ");
@@ -5279,26 +5343,24 @@ void St1Runtime::render_resu() {
           bar_rows("   Barre  Abscisse", [&](int c) { return std::string(kEffName[c]); },
                    [&](Id, const Station& stn) {
                      std::vector<double> v;
-                     for (int c : cols) v.push_back(eff_st1(stn, c));
+                     const bool flip_mz = opt_.spectre_legacy && signed_sum;
+                     for (int c : cols) v.push_back(flip_mz && c == 5 ? -eff_legacy(stn, c) : eff_legacy(stn, c));
                      return v;
                    });
         if (want_depla)
           bar_rows("   Barre  Abscisse", [&](int c) { return std::string(kDofName[c]); },
                    [&](Id bar, const Station& stn) {
-                     const std::array<double, 6> d = depl_st1(bar, stn);
+                     const std::array<double, 6> d = depl_legacy(bar, stn);
                      std::vector<double> v;
                      for (int c : cols) v.push_back(d[static_cast<std::size_t>(c)]);
                      return v;
-                   });
+                   }, true);
       }
-      st1_blocks = true;
+      legacy_blocks = true;
       any = true;
       continue;
     }
-    if (kind == "HISTORIQUE" && st1_ed) {
-      // HISTORIQUE (p.240-241): per support its reactions step by step, per
-      // bar and study section the efforts, then the generalized stresses
-      // asked; `historique i` alone prints the block header only (Exemple7).
+    if (kind == "HISTORIQUE" && legacy_ed) {
       std::vector<Id> ids = ids_in;
       if (ids.empty())
         for (const auto& [hid, hs] : historique_series) ids.push_back(hid);
@@ -5308,18 +5370,54 @@ void St1Runtime::render_resu() {
       };
       for (Id id : ids) {
         auto it = historique_series.find(id);
-        if (it == historique_series.end() || it->second.states.empty()) {
-          warn("ST1: RESU HISTORIQUE " + std::to_string(id) +
+        if (it == historique_series.end() || it->second.states.empty() || !it->second.kept) {
+          warn("RESU HISTORIQUE " + std::to_string(id) +
                " — serie temporelle non calculee (EXEC HISTORIQUE, TEMPS OUI)");
           continue;
         }
         const HistorySeries& hs = it->second;
-        o.line(" --- RESULTATS DE L HISTORIQUE :" + st1::fortran_i(id, 9) + " --- " + hs.title);
+        o.line(" --- RESULTATS DE L HISTORIQUE :" + legacy::fortran_i(id, 9) + " --- " + hs.title);
         o.line("  ");
+        if (req.has_nodes) {
+          const std::vector<int> ncols =
+              option_ == 2 ? std::vector<int>{0, 1, 2, 3, 4, 5} : std::vector<int>{0, 1, 5};
+          static const char* kDof[] = {"DX", "DY", "DZ", "RX", "RY", "RZ"};
+          std::vector<int> what;
+          if (req.depla || (!req.vitesse && !req.acceleration)) what.push_back(0);
+          if (req.vitesse) what.push_back(1);
+          if (req.acceleration) what.push_back(2);
+          for (int w : what) {
+            if (w > 0 && (w == 1 ? hs.vel : hs.acc).size() != hs.states.size()) continue;
+            for (const auto& [nid, xyz] : nodes_) {
+              (void)xyz;
+              if (!node_wanted(nid)) continue;
+              const int ni = static_cast<int>(model_node_index(nid));
+              o.line("  Noeud :" + legacy::fortran_i(nid, 10));
+              std::string h = "     Temps";
+              for (std::size_t c = 0; c < ncols.size(); ++c)
+                h = pad(h, 35 + 13 * c) + std::string(w == 1 ? "V" : (w == 2 ? "A" : "")) +
+                    kDof[ncols[c]];
+              o.line(h);
+              for (std::size_t s = 0; s < hs.states.size(); ++s) {
+                const std::size_t nx = static_cast<std::size_t>(ni);
+                const Vec6 u = w == 0 ? (nx < hs.states[s].node_disp.size() ? hs.states[s].node_disp[nx]
+                                                                               : Vec6::Zero())
+                                      : (nx < (w == 1 ? hs.vel : hs.acc)[s].size() ? (w == 1 ? hs.vel : hs.acc)[s][nx]
+                                                                                   : Vec6::Zero());
+                std::vector<double> v;
+                for (int c : ncols) v.push_back(u(c));
+                std::string ln = pad("   " + legacy::fortran_g(hs.times[s], 11, 5), 29);
+                for (double x : denoise(v)) ln += legacy::fortran_g(x, 13, 5);
+                o.line(ln);
+              }
+              o.line("");
+            }
+          }
+        }
         if (req.has_appuis) {
           for (const auto& [aid, ad] : appui_) {
             if (!appui_wanted(ad.node)) continue;
-            o.line("  Appui :" + st1::fortran_i(aid, 10));
+            o.line("  Appui :" + legacy::fortran_i(aid, 10));
             std::string h = "     Temps";
             for (std::size_t c = 0; c < cols.size(); ++c) {
               std::string nm = kReacName[cols[c]];
@@ -5333,8 +5431,8 @@ void St1Runtime::render_resu() {
                 if (re.node == ad.node) R = re.R;
               std::vector<double> v;
               for (int c : cols) v.push_back(R(c));
-              std::string ln = pad("   " + st1::fortran_g(hs.times[s], 11, 5), 30);
-              for (double x : denoise(v)) ln += st1::fortran_g(x, 13, 5);
+              std::string ln = pad("   " + legacy::fortran_g(hs.times[s], 11, 5), 30);
+              for (double x : denoise(v)) ln += legacy::fortran_g(x, 13, 5);
               o.line(ln);
             }
             o.line("");
@@ -5347,16 +5445,26 @@ void St1Runtime::render_resu() {
         if (req.has_bars && (efforts || !cgs.empty())) {
           o.line("           Sollicitation  :  K*DU+C*VU+M*AU ");
           const CaseResult& s0 = hs.states.front();
+          {
+            std::vector<Id> order;
+            for (const BarResult& br : s0.bars)
+              if (bar_wanted(br.bar) && !br.stations.empty()) order.push_back(br.bar);
+            if (const Id b = history_short_bar(hs, order))
+              warn("RESU HISTORIQUE " + std::to_string(id) + " BARRE — la barre " +
+                   std::to_string(b) +
+                   " a moins de sections d'etude que d'autres : l'original (v2.24) arrete cette edition "
+                   "apres son en-tete (anomalie de l'original) ; keta edite toutes les barres");
+          }
           for (std::size_t j = 0; j < s0.bars.size(); ++j) {
             const Id bar = s0.bars[j].bar;
             if (!bar_wanted(bar) || s0.bars[j].stations.empty()) continue;
-            o.line("  Barre :" + st1::fortran_i(bar, 10));
+            o.line("  Barre :" + legacy::fortran_i(bar, 10));
             double L = 0;
             if (auto rb = bars_.find(bar); rb != bars_.end())
               L = (nodes_.at(rb->second.n2) - nodes_.at(rb->second.n1)).norm();
             const std::size_t ns = s0.bars[j].stations.size();
             auto lead = [&](std::size_t s, double x) {
-              return "   " + st1::fortran_g(hs.times[s], 11, 5) + "   " + st1::fortran_g(x, 11, 5);
+              return "   " + legacy::fortran_g(hs.times[s], 11, 5) + "   " + legacy::fortran_g(x, 11, 5);
             };
             if (efforts)
               for (std::size_t k = 0; k < ns; ++k) {
@@ -5365,10 +5473,10 @@ void St1Runtime::render_resu() {
                 o.line(h + "   ");
                 for (std::size_t s = 0; s < hs.states.size(); ++s) {
                   const Station& st = hs.states[s].bars[j].stations[k];
-                  std::vector<double> v;  // (Mz: the stored series' ST1 sign)
-                  for (int c : cols) v.push_back(eff_st1(st, c));
+                  std::vector<double> v;
+                  for (int c : cols) v.push_back(eff_legacy(st, c));
                   std::string ln = pad(lead(s, st.x), 34);
-                  for (double x : denoise(v)) ln += st1::fortran_g(x, 13, 5);
+                  for (double x : denoise(v)) ln += legacy::fortran_g(x, 13, 5);
                   o.line(ln);
                 }
                 o.line("");
@@ -5377,12 +5485,12 @@ void St1Runtime::render_resu() {
               auto cg = contrgs.find(cid);
               if (cg == contrgs.end() || !cg->second.defined_for(bar)) continue;
               for (std::size_t k = 0; k < ns; ++k) {
-                o.line("   Temps  Abscisse   contrainte gen" + st1::fortran_i(cid, 12));
+                o.line("   Temps  Abscisse   contrainte gen" + legacy::fortran_i(cid, 12));
                 for (std::size_t s = 0; s < hs.states.size(); ++s) {
                   const Station& st = hs.states[s].bars[j].stations[k];
                   const double xx = L > 0 ? std::clamp(st.x / L, 0.0, 1.0) : 0.0;
                   o.line(pad(lead(s, st.x), 39) +
-                         st1::fortran_g(contrg_at(cg->second, bar, xx, st), 13, 5));
+                         legacy::fortran_g(contrg_at(cg->second, bar, xx, st), 13, 5));
                 }
                 o.line("");
               }
@@ -5391,12 +5499,12 @@ void St1Runtime::render_resu() {
         }
         o.line("");
       }
-      st1_blocks = true;
+      legacy_blocks = true;
       any = true;
       continue;
     }
     if (kind == "MODE") {
-      require(store_.has_modal, "ST1: RESU MODE — EXEC MODE prealable requis");
+      require(store_.has_modal, "RESU MODE — EXEC MODE prealable requis");
       o.line("== MODES PROPRES ==");
       for (std::size_t k = 0; k < store_.modal.frequencies_hz.size(); ++k) {
         if (!req.modes.empty() &&
@@ -5409,7 +5517,7 @@ void St1Runtime::render_resu() {
       continue;
     }
     if (kind == "FLAMBEMENT") {
-      require(store_.has_buckling, "ST1: RESU FLAMBEMENT — EXEC FLAMBEMENT requis");
+      require(store_.has_buckling, "RESU FLAMBEMENT — EXEC FLAMBEMENT requis");
       o.line("== MODES CRITIQUES ==");
       for (std::size_t k = 0; k < store_.buckling.load_factors.size(); ++k) {
         if (!req.modes.empty() &&
@@ -5434,11 +5542,11 @@ void St1Runtime::render_resu() {
       for (Id id : ids) {
         auto it = env_full.find(id);
         if (it == env_full.end()) {
-          warn("ST1: RESU — ENV " + std::to_string(id) + " non calculee");
+          warn("RESU — ENV " + std::to_string(id) + " non calculee");
           continue;
         }
         const EnvResult& er = it->second;
-        if (st1_ed) {
+        if (legacy_ed) {
           use_cara_of("ENV", id);
           env_contr = &er.contr;
           env_contrg = &er.contrg_b;
@@ -5446,39 +5554,43 @@ void St1Runtime::render_resu() {
           appui_lohi = &er.appui_bounds;
           if (er.has_priv && !er.points.empty() &&
               (er.what == EnvWhat::Effort || er.what == EnvWhat::Contr ||
-               er.what == EnvWhat::Contrg))
+               er.what == EnvWhat::Contrg || er.what == EnvWhat::Depla))
             env_concom = &er;
-          if (!er.reac_concom.empty()) {  // ENV … REAC comp (p.231)
+          if (er.has_depla) env_depla = &er.depla;
+          if (!er.reac_concom.empty()) {
             static const char* const kR[6] = {"Fx", "Fy", "Fz", "Mx", "My", "Mz"};
             appui_lohi = &er.reac_concom;
             appui_head = " ==> Resultats concomitants des extrema de la reaction " +
                          std::string(kR[std::clamp(er.reac_comp, 0, 5)]);
           }
-          st1_block(kSt1Label.at("ENV"), id, st1_title(er.name, "ENV", id), er.bounds.lo.value,
+          nodes_unstudied = er.contains_surch ? 2 : 0;
+          edit_families_ = families_of("ENV", id);
+          legacy_block(kLegacyLabel.at("ENV"), id, legacy_title(er.name, "ENV", id), er.bounds.lo.value,
                     &er.bounds.hi.value);
+          nodes_unstudied = 0;
           env_contr = nullptr;
           env_contrg = nullptr;
           appui_lohi = nullptr;
           appui_head.clear();
           env_concom = nullptr;
+          env_depla = nullptr;
           any = true;
           continue;
         }
         o.line("== ENV " + std::to_string(id) + " '" + er.name + "' ==");
         if (er.has_priv)
           o.line("  ==> Resultats concomitants des extremes de la composante privilegiee");
+        edit_families_ = families_of("ENV", id);
         tabulate(er.bounds.hi.value, "ENV " + std::to_string(id) + " MAX", nullptr);
         tabulate(er.bounds.lo.value, "ENV " + std::to_string(id) + " MIN", nullptr);
         any = true;
       }
       continue;
     }
-    if (kind == "CABLE" && st1_ed) continue;  // the tables go with their results
+    if (kind == "CABLE" && legacy_ed) continue;
     if (kind == "SURCH" || kind == "HISTORIQUE" || kind == "CABLE") {
-      // SURCH / HISTORIQUE / CABLE editions belong to the domain extension;
-      // what the core can honour is the SURCH envelope pair.
       if (kind != "SURCH") {
-        warn("ST1: RESU " + kind + " — edition assuree par l'extension de domaine");
+        warn("RESU " + kind + " — edition assuree par l'extension de domaine");
         continue;
       }
       std::vector<Id> ids = ids_in;
@@ -5486,11 +5598,11 @@ void St1Runtime::render_resu() {
         for (const auto& [id, r] : surch_results) ids.push_back(id);
       for (Id id : ids) {
         if (!surch_results.count(id)) {
-          warn("ST1: RESU — SURCH " + std::to_string(id) + " non calculee");
+          warn("RESU — SURCH " + std::to_string(id) + " non calculee");
           continue;
         }
         const Envelope& e = surch_bounds(id);
-        if (st1_ed) {
+        if (legacy_ed) {
           auto t = surch_titles.find(id);
           use_cara_of("SURCH", id);
           auto sc = surch_contr.find(id);
@@ -5505,9 +5617,34 @@ void St1Runtime::render_resu() {
             appui_tmp.clear();
             for (const auto& [aid, v] : lo) appui_tmp[aid] = {v, hi.count(aid) ? hi.at(aid) : v};
             appui_lohi = &appui_tmp;
+            auto rp = surch_reac_priv.find(id);
+            auto se = surch_envelopes.find(id);
+            if (rp != surch_reac_priv.end() && rp->second >= 0 && se != surch_envelopes.end()) {
+              static const char* const kR[6] = {"Fx", "Fy", "Fz", "Mx", "My", "Mz"};
+              for (const SurchEnvRow& row : se->second.reactions)
+                for (auto& [aid, b] : appui_tmp)
+                  if (appui_print.count(aid) && appui_print.at(aid).node == row.id) {
+                    for (int c = 0; c < 6; ++c) {
+                      b.first(c) = row.lo[static_cast<std::size_t>(c)];
+                      b.second(c) = row.hi[static_cast<std::size_t>(c)];
+                    }
+                  }
+              appui_head = " ==> Resultats concomitants des extrema de la reaction " +
+                           std::string(kR[std::clamp(rp->second, 0, 5)]);
+            }
           }
-          st1_block(kSt1Label.at("SURCH"), id, t != surch_titles.end() ? t->second : std::string(),
+          nodes_unstudied = 1;
+          if (auto sh = surch_heads.find(id); sh != surch_heads.end()) {
+            surch_head = {sh->second.effort, sh->second.depla};
+            surch_swap = sh->second.effort_swap;
+          }
+          edit_families_ = families_of("SURCH", id);
+          legacy_block(kLegacyLabel.at("SURCH"), id, t != surch_titles.end() ? t->second : std::string(),
                     e.lo.value, &e.hi.value);
+          nodes_unstudied = 0;
+          surch_head = {};
+          surch_swap = false;
+          appui_head.clear();
           env_contr = nullptr;
           env_contrg = nullptr;
           contrg_cst = true;
@@ -5515,6 +5652,7 @@ void St1Runtime::render_resu() {
           any = true;
           continue;
         }
+        edit_families_ = families_of("SURCH", id);
         tabulate(e.hi.value, "SURCH " + std::to_string(id) + " MAX", nullptr);
         tabulate(e.lo.value, "SURCH " + std::to_string(id) + " MIN", nullptr);
         any = true;
@@ -5535,61 +5673,67 @@ void St1Runtime::render_resu() {
     for (Id id : ids) {
       auto it = m->find(id);
       if (it == m->end()) {
-        warn("ST1: RESU — " + kind + " " + std::to_string(id) + " non calcule");
+        warn("RESU — " + kind + " " + std::to_string(id) + " non calcule");
         continue;
       }
       const std::vector<PseBarSoil>* soil = nullptr;
       auto ps = pse_soil.find(id);
       if (kind == "CHARG" && ps != pse_soil.end()) soil = &ps->second;
-      if (st1_ed && kSt1Label.count(kind)) {
+      if (legacy_ed && kLegacyLabel.count(kind)) {
         use_cara_of(kind, id);
         auto ct = cable_tables.find({kind, id});
         cable_tabs = ct != cable_tables.end() ? &ct->second : nullptr;
         cable_var = kind != "CHARG";
         appui_single(it->second, kind, id);
-        st1_soil = soil;
-        st1_block(kSt1Label.at(kind), id, st1_title(it->second.name, kind, id), it->second, nullptr);
-        st1_soil = nullptr;
+        legacy_soil = soil;
+        edit_families_ = families_of(kind, id);
+        legacy_block(kLegacyLabel.at(kind), id, legacy_title(it->second.name, kind, id), it->second, nullptr);
+        legacy_soil = nullptr;
         cable_tabs = nullptr;
         appui_lohi = nullptr;
       }
       else
+      {
+        edit_families_ = families_of(kind, id);
         tabulate(it->second, kind + " " + std::to_string(id), soil);
+      }
       any = true;
     }
   }
   if (!any && req.kinds.empty()) {
-    // RESU with no result kind: everything in the loading store.
     for (auto& [id, r] : store_.charg) {
       const std::vector<PseBarSoil>* soil = nullptr;
       auto ps = pse_soil.find(id);
       if (ps != pse_soil.end()) soil = &ps->second;
-      if (st1_ed) {
+      if (legacy_ed) {
         use_cara_of("CHARG", id);
         auto ct = cable_tables.find({"CHARG", id});
         cable_tabs = ct != cable_tables.end() ? &ct->second : nullptr;
         cable_var = false;
         appui_single(r, "CHARG", id);
-        st1_soil = soil;
-        st1_block(kSt1Label.at("CHARG"), id, st1_title(r.name, "CHARG", id), r, nullptr);
-        st1_soil = nullptr;
+        legacy_soil = soil;
+        edit_families_ = families_of("CHARG", id);
+        legacy_block(kLegacyLabel.at("CHARG"), id, legacy_title(r.name, "CHARG", id), r, nullptr);
+        legacy_soil = nullptr;
         cable_tabs = nullptr;
         appui_lohi = nullptr;
       }
       else
+      {
+        edit_families_ = families_of("CHARG", id);
         tabulate(r, "CHARG " + std::to_string(id), soil);
+      }
     }
   }
-  if (st1_blocks) o.line("");
+  if (legacy_blocks) o.line("");
 }
 
-// -------------------------------------------------------------- the model --
-// ST1's default G_DYN (RO / G_DYN is the mass density; manual, CONS).
-constexpr double kSt1DefaultGDyn = 9.81;
+constexpr double kLegacyDefaultGDyn = 9.81;
 
-void St1Runtime::build_model() {
+void LegacyRuntime::build_model() {
   if (built_) return;
   Model m;
+  m.bar_rotary_inertia = false;
   for (Id n : node_order_) m.nodes.push_back({n, nodes_.at(n)});
 
   std::map<CaraProps, Id> sec_ids;
@@ -5597,40 +5741,37 @@ void St1Runtime::build_model() {
   for (Id bid : bar_order_) {
     if (selective_activation_ && !active_bars_.count(bid)) continue;
     const RawBar& rb = bars_.at(bid);
-    require(cara_.count(bid), "ST1: barre " + std::to_string(bid) + " sans CARA");
-    require(cons_.count(bid), "ST1: barre " + std::to_string(bid) + " sans CONS");
+    require(cara_.count(bid), "barre " + std::to_string(bid) + " sans CARA");
+    require(cons_.count(bid), "barre " + std::to_string(bid) + " sans CONS");
     const CaraProps& cp = cara_.at(bid);
     ConsProps mp = cons_.at(bid);
     if (mp.mat != 0) {
-      // `CONS liste MAT i` (manual p.72): resolve the referenced material.
       auto mt = mat_props_.find(mp.mat);
       require(mt != mat_props_.end(),
-              "ST1: barre " + std::to_string(bid) + " — MAT " + std::to_string(mp.mat) +
+              "barre " + std::to_string(bid) + " — MAT " + std::to_string(mp.mat) +
                   " non defini (bloc MAT/MATERIAU requis avant CONS)");
       const ConsProps& src = mt->second;
       if (mp.E == 0) mp.E = src.E;
       if (mp.ro == 0) mp.ro = src.ro;
       if (mp.alpha == 0) mp.alpha = src.alpha;
       if (mp.g_dyn == 0) mp.g_dyn = src.g_dyn;
-      if (mp.nu == 0.3 && src.nu != 0.3) mp.nu = src.nu;
+      if (mp.nu == 0 && src.nu != 0) mp.nu = src.nu;
       if (mp.amortissement == 0) mp.amortissement = src.amortissement;
     }
-    require(mp.E > 0, "ST1: barre " + std::to_string(bid) + " — module E non defini");
+    require(mp.E > 0, "barre " + std::to_string(bid) + " — module E non defini");
     if (!sec_ids.count(cp)) {
       Section s;
       s.name = "CARA" + std::to_string(sec_ids.size() + 1);
       s.shape = ShapeGeneric{};
-      // GRILL carries no axial force (its DX DY RZ are blocked): SX is not
-      // required there, a unit area stands in for it
       s.props.A = cp.sx > 0 || option_ != 1 ? cp.sx : 1.0;
       s.props.Avy = cp.sy;
       s.props.Avz = cp.sz;
       s.props.Iz = cp.iz > 0 ? cp.iz : cp.iy;
       s.props.Iy = cp.iy > 0 ? cp.iy : cp.iz;
       s.props.J = cp.ix > 0 ? cp.ix : std::max(s.props.Iy, s.props.Iz);
-      s.props.Ip = cp.ipol;  // CARA IPOL: rotational mass inertia (p.60)
-      // the CARA fibres VY WY VZ WZ as the section's four corners (an ENV
-      // with privileged CONTR reads its fibres there)
+      s.props.Ip = cp.ipol;
+      s.props.ysc = cp.exty;
+      s.props.zsc = cp.extz;
       if (cp.vy > 0 || cp.wy > 0 || cp.vz > 0 || cp.wz > 0)
         for (double y : {cp.vy, -cp.wy})
           for (double z : {cp.vz, -cp.wz}) {
@@ -5646,11 +5787,9 @@ void St1Runtime::build_model() {
       mt.name = "CONS" + std::to_string(mat_ids.size() + 1);
       mt.E = mp.E;
       mt.nu = mp.nu;
-      // RO is a weight density: the mass density is RO / G_DYN, the
-      // self-weight force RO x A is restored by lower_loads.
-      const double gd = mp.g_dyn > 0 ? mp.g_dyn : kSt1DefaultGDyn;
+      const double gd = mp.g_dyn > 0 ? mp.g_dyn : kLegacyDefaultGDyn;
       mt.rho = mp.ro / gd;
-      mt.alpha = mp.alpha != 0 ? mp.alpha : 1.2e-5;
+      mt.alpha = mp.alpha;
       mat_ids[mp] = m.add_material(mt);
     }
     Bar b;
@@ -5665,15 +5804,6 @@ void St1Runtime::build_model() {
     m.bars.push_back(b);
   }
 
-  // Supports: user APPUI + option auto-blocked DOFs on every node.
-  //
-  // ST1 lets SEVERAL supports sit on the SAME node — that is the documented
-  // point of numbering supports apart from nodes (manual p.48, p.51: "elle
-  // permet aussi la definition de deux types d'appui sur un meme noeud").
-  // keta carries one `Support` per node, so the descriptions are MERGED here:
-  // blocked DOFs are unioned, diagonal springs and full 6x6 matrices are
-  // summed (both are additive stiffness paths), and the DECOL switch of the
-  // last description that carries one wins.
   std::array<bool, 6> auto_block{};
   if (option_ == 0) auto_block = {false, false, true, true, true, false};
   else if (option_ == 1) auto_block = {true, true, false, false, false, true};
@@ -5686,16 +5816,12 @@ void St1Runtime::build_model() {
     for (int c = 0; c < 6; ++c)
       fix[static_cast<std::size_t>(c)] =
           fix[static_cast<std::size_t>(c)] || s.fix[static_cast<std::size_t>(c)];
-    // ST1 `APPUI ... (ROT alpha) EL m1 … m21` / `EL DI d1 … dj`: the FULL
-    // symmetric support matrix, built by springmass.h from the row-by-row
-    // lower triangle (manual p.49-51) and kept verbatim in the support frame —
-    // `Support::rot` carries alpha and assembly rotates it to the global frame.
     std::optional<Mat6> k6;
     if (!s.spring_lt.empty()) {
       bool plane = option_ != 2;
       Mat6 kk = s.spring_di ? spring_from_diagonal(s.spring_lt, plane)
                             : spring_from_lower_triangle(s.spring_lt, plane);
-      if (option_ == 1) kk = to_grill_frame(kk);  // GRILL order rx, dz, ry
+      if (option_ == 1) kk = to_grill_frame(kk);
       k6 = kk;
     }
     bool any = false;
@@ -5715,16 +5841,12 @@ void St1Runtime::build_model() {
     }
     if (k6 && k6->squaredNorm() > 0) {
       require(!sup.spring6 || sup.rot == s.rot,
-              "ST1: noeud " + std::to_string(s.node) +
+              "noeud " + std::to_string(s.node) +
                   " — deux appuis elastiques de rotations ROT differentes ne sont pas cumulables");
       sup.spring6 = sup.spring6 ? Mat6(*sup.spring6 + *k6) : *k6;
       sup.rot = s.rot;
     }
     if (s.decol != 0) {
-      // `DECOL <X,Y,Z> <POS,NEG>`: the criterion bears on ONE global axis and
-      // releases the WHOLE support (manual p.47, p.49) — springmass.h's
-      // all-or-nothing switch. A bare `DECOL` names no axis; keta then keeps
-      // the per-DOF one-sided release of the blocked DOFs (documented).
       if (s.decol_axis >= 0) {
         sup.decol_axis = s.decol_axis;
         sup.decol_sign = s.decol;
@@ -5743,49 +5865,44 @@ void St1Runtime::build_model() {
       m.supports.back().implicit = true;
     }
   }
-  // ST1 MASSE PROPRE (manual p.69-71): nodal mass matrices + per-bar line
-  // masses / MASSE NUL, applied verbatim (springmass.h scatters them).
   for (const NodalMass& nm : masse_.nodal) {
     if (!nodes_.count(nm.node)) {
-      warn("ST1: MASSE PROPRE — noeud " + std::to_string(nm.node) + " inconnu, ignore");
+      warn("MASSE PROPRE — noeud " + std::to_string(nm.node) + " inconnu, ignore");
       continue;
     }
     m.nodal_masses.push_back(nm);
   }
   m.bar_mass_selective = masse_.selective;
-  // the bars of the model (complete from here on): id -> FIRST position, for
-  // the per-bar side tables below (a scan of m.bars per entry was O(n^2))
   std::unordered_map<Id, std::size_t> bar_pos;
   for (std::size_t k = 0; k < m.bars.size(); ++k) bar_pos.emplace(m.bars[k].id, k);
   for (const BarMass& bm : masse_.bars) {
     const bool active = bar_pos.count(bm.bar) > 0;
-    if (!active) continue;  // MASSE on a de-activated bar: out of scope
+    if (!active) continue;
     m.bar_masses.push_back(bm);
   }
 
-  // ST1 CARA VAR (manual p.59-64): exact tapered member kernels installed on
-  // the model side-table (see `TaperedBar` in model.h). Built here because the
-  // element length and the material are only known once the model is complete.
   for (const auto& [bid, d] : cara_var_) {
     const bool active = bar_pos.count(bid) > 0;
     if (!active) continue;
     require(d.has_or && d.has_ex,
-            "ST1: CARA VAR barre " + std::to_string(bid) + " — stations OR et EX requises");
+            "CARA VAR barre " + std::to_string(bid) + " — stations OR et EX requises");
     require(d.law != TaperLaw::Para || d.has_mi,
-            "ST1: CARA VAR PARA barre " + std::to_string(bid) + " — station MI requise");
+            "CARA VAR PARA barre " + std::to_string(bid) + " — station MI requise");
     TaperedVar var;
     var.law = d.law;
     var.orig = cara_to_props(d.orig);
     var.mid = cara_to_props(d.mid);
     var.ext = cara_to_props(d.ext);
+    if (option_ == 1 && (var.orig.A > 0 || var.ext.A > 0 || (d.law == TaperLaw::Para && var.mid.A > 0)))
+      warn("CARA VAR barre " + std::to_string(bid) + " — SX en GRILL : keta applique la variation "
+           "de IX et IY ; l'original l'abandonne (IX, IY de l'origine sur toute la barre) quand SX est donne");
+    if (option_ == 1 && var.orig.A <= 0 && var.ext.A <= 0 && var.mid.A <= 0) {
+      var.orig.A = var.ext.A = 1.0;
+      if (d.law == TaperLaw::Para) var.mid.A = 1.0;
+    }
     install_tapered(m, bid, var);
   }
 
-  // ST1 CARA PSE (manual p.60-61): the exact beam on elastic foundation of
-  // the note RDM §6 (bef.h), the formulation ST1 itself uses, on the model
-  // side-table so that every analysis (EXEC CHARG, SURCH influence lines,
-  // modes...) sees the soil. The pseudo-plastic driver (EXEC CHARG PSE)
-  // keeps its own zoned bed.
   bef_bars_.clear();
   for (const auto& [bid, bs] : soil_zones_) {
     const auto pos = bar_pos.find(bid);
@@ -5796,7 +5913,7 @@ void St1Runtime::build_model() {
     for (bool r : it->releases)
       if (r) why = "liberation";
     if (!why.empty()) {
-      warn("ST1: CARA PSE barre " + std::to_string(bid) + " (" + why +
+      warn("CARA PSE barre " + std::to_string(bid) + " (" + why +
            ") — lit de Hermite par zones au lieu de l'element exact sur sol elastique");
       continue;
     }
@@ -5811,12 +5928,8 @@ void St1Runtime::build_model() {
   built_ = true;
 }
 
-std::vector<Load> St1Runtime::self_weight_loads(const std::vector<Id>& list, const Vec3& dir) {
+std::vector<Load> LegacyRuntime::self_weight_loads(const std::vector<Id>& list, const Vec3& dir) {
   std::vector<Load> out;
-  // No list (or every active bar): the model-wide self-weight. A partial list
-  // is one self-weight per bar, tagged with its bar: RO and SX are resolved
-  // when the case is lowered (lower_loads) — a RO given in a MAT block only
-  // reaches the CONS table when the model is built, after this CHARG is read.
   const std::vector<Id> active = all_bar_ids();
   if (list.empty() || std::set<Id>(list.begin(), list.end()) ==
                           std::set<Id>(active.begin(), active.end())) {
@@ -5825,7 +5938,7 @@ std::vector<Load> St1Runtime::self_weight_loads(const std::vector<Id>& list, con
   }
   for (Id b : list) {
     require(cara_.count(b) && cons_.count(b),
-            "ST1: POIDS PROPRE — CARA/CONS manquants pour la barre " + std::to_string(b));
+            "POIDS PROPRE — CARA/CONS manquants pour la barre " + std::to_string(b));
     Load l = Load::self_weight(dir * opt_.gravity);
     l.bar = b;
     out.push_back(l);
@@ -5833,13 +5946,13 @@ std::vector<Load> St1Runtime::self_weight_loads(const std::vector<Id>& list, con
   return out;
 }
 
-Model& St1Runtime::snapshot() {
+Model& LegacyRuntime::snapshot() {
   build_model();
   return model_;
 }
 
-Model St1Runtime::snapshot_exact_bars(const std::set<Id>& bars) {
-  const unsigned long gen = description_gen_;  // a snapshot describes nothing new
+Model LegacyRuntime::snapshot_exact_bars(const std::set<Id>& bars) {
+  const unsigned long gen = description_gen_;
   const std::set<Id> saved = active_bars_;
   const bool saved_sel = selective_activation_;
   active_bars_.clear();
@@ -5852,32 +5965,44 @@ Model St1Runtime::snapshot_exact_bars(const std::set<Id>& bars) {
   active_bars_ = saved;
   selective_activation_ = saved_sel;
   invalidate();
-  build_model();  // lower_loads reads the materials of the current model
+  build_model();
   description_gen_ = gen;
   return m;
 }
 
-std::vector<Load> St1Runtime::lower_loads(const std::vector<Load>& loads, const Model* target) {
+std::vector<Load> LegacyRuntime::lower_loads(const std::vector<Load>& loads, const Model* target) {
   build_model();
   const Model& tm = target ? *target : model_;
-  // G_DYN of a bar: its CONS (or MAT) value, ST1's 9.81 by default — read off
-  // the description, so a target model built under another activation (a
-  // PHASAGE base) lowers with its own bars.
   auto gdyn = [&](Id bid) {
     ConsProps cp = cons_.at(bid);
     if (cp.g_dyn == 0 && cp.mat != 0 && mat_props_.count(cp.mat)) cp.g_dyn = mat_props_.at(cp.mat).g_dyn;
-    return cp.g_dyn > 0 ? cp.g_dyn : kSt1DefaultGDyn;
+    return cp.g_dyn > 0 ? cp.g_dyn : kLegacyDefaultGDyn;
   };
   std::set<double> gds;
   for (const Bar& b : tm.bars) gds.insert(gdyn(b.id));
+  {
+    auto ro_of = [&](Id bid) {
+      ConsProps cp = cons_.count(bid) ? cons_.at(bid) : ConsProps{};
+      if (cp.ro == 0 && cp.mat != 0 && mat_props_.count(cp.mat)) cp.ro = mat_props_.at(cp.mat).ro;
+      return cp.ro;
+    };
+    std::set<Id> said;
+    for (const Load& l : loads) {
+      if (l.kind != Load::Kind::SelfWeight) continue;
+      std::vector<Id> on;
+      if (l.bar != 0) on.push_back(l.bar);
+      else
+        for (const Bar& b : tm.bars) on.push_back(b.id);
+      for (Id b : on)
+        if (ro_of(b) <= 0 && said.insert(b).second)
+          warn("barre : " + std::to_string(b) + " valeur du poids volumique negatif ou nul");
+    }
+  }
   std::vector<Load> out;
   out.reserve(loads.size());
   std::set<Id> present;
   for (const Bar& b : tm.bars) present.insert(b.id);
   for (const Load& l : loads) {
-    // a bar load lands on the bars ACTIVE when the loading is executed
-    // (p.112: "TOUT … agira sur toutes les barres activees au moment de
-    // l'execution du chargement")
     const bool on_bar = l.bar != 0 && l.kind != Load::Kind::NodalForce &&
                         l.kind != Load::Kind::SupportDisp;
     if (on_bar && !present.count(l.bar)) continue;
@@ -5886,16 +6011,11 @@ std::vector<Load> St1Runtime::lower_loads(const std::vector<Load>& loads, const 
       continue;
     }
     if (l.bar != 0) {
-      // POIDS PROPRE of ONE listed bar (self_weight_loads): a span load
-      // RO x SX(x) in the direction l.g (gravity factor included).
       const Id b = l.bar;
       ConsProps cp = cons_.at(b);
       if (cp.ro == 0 && cp.mat != 0 && mat_props_.count(cp.mat)) cp.ro = mat_props_.at(cp.mat).ro;
       auto v = cara_var_.find(b);
       if (v != cara_var_.end() && v->second.has_or && v->second.has_ex) {
-        // CARA VAR: RO SX(x), linear under both LIN laws (exact), the
-        // endpoint-linear approximation under PARA (as the model-wide
-        // self-weight of build_model) — never the OR area along the bar.
         TaperedVar var;
         var.law = v->second.law;
         var.orig = cara_to_props(v->second.orig);
@@ -5908,16 +6028,15 @@ std::vector<Load> St1Runtime::lower_loads(const std::vector<Load>& loads, const 
       out.push_back(Load::udl(b, l.g * (cp.ro * cara_.at(b).sx), LoadFrame::Global));
       continue;
     }
-    if (gds.size() <= 1) {  // one G_DYN: rho * (G_DYN g) = RO g
+    if (gds.size() <= 1) {
       Load w = l;
       w.g *= gds.empty() ? 1.0 : *gds.begin();
       out.push_back(w);
       continue;
     }
-    // Materials disagree on G_DYN: each bar weighs RO A = rho G_DYN A.
     for (const Bar& b : tm.bars) {
       require(!tm.tapered.count(b.id),
-              "ST1: POIDS PROPRE — barre CARA VAR " + std::to_string(b.id) +
+              "POIDS PROPRE — barre CARA VAR " + std::to_string(b.id) +
                   " dans un modele dont les materiaux ont des G_DYN differents (non tenu)");
       const double rhoA = tm.material(b.material).rho * gdyn(b.id) * tm.section(b.section).props.A;
       out.push_back(Load::udl(b.id, rhoA * l.g, LoadFrame::Global));
@@ -5926,16 +6045,313 @@ std::vector<Load> St1Runtime::lower_loads(const std::vector<Load>& loads, const 
   return out;
 }
 
-// --------------------------------------------------------------- dispatch --
-void St1Runtime::execute(const Statement& st) {
+namespace {
+
+bool line_command(const std::string& c) {
+  return c == "ART" || c == "BETA" || c == "ACTIVER" || c == "DESACTIVER";
+}
+
+Statement prefixed(const char* word, const Statement& st) {
+  Statement out;
+  Tok t{word, false};
+  t.line = st.empty() ? 0 : st[0].line;
+  out.push_back(t);
+  out.insert(out.end(), st.begin(), st.end());
+  return out;
+}
+
+bool top_command(const std::string& kw) {
+  static const std::set<std::string> k = {
+      "OPTION", "TITRE", "NOEUD", "GENER", "BARRE", "APPUI", "EXC", "ART", "BETA", "CARA", "CONS",
+      "CHARG", "COMB", "ETUDE", "CONTRG", "ENV", "MASSE", "ACTIVER", "DESACTIVER", "EXEC", "GET",
+      "SORTIE", "MESSAGE", "PAGINATION", "ENREGISTRER", "PROJET", "LISTER", "RESU", "QUITTER",
+      "QUIT", "FIN", "MAT", "MATERIAU", "PARA_STRUCTURE", "MX_ETUDE", "PREC", "CABLE", "TABLIER",
+      "SURCH", "EUROCODE", "ALG", "AL", "CONV", "CONVOI", "PHASAGE", "AMORTISSEMENT", "SPECTRE",
+      "ACCELEROGRAMME", "ACCELEROGRAM", "DYNAMIQUE", "EXPOSITION", "SECTION", "ACIER", "ARMATURE",
+      "FEU", "INCENDIE", "ANALYSE", "DESS", "LONG", "LONGUEUR", "SEP_LISTE", "ERREUR", "LG_CHAINE",
+      "LG_LISTE", "FIN_PARA", "PARA_DESS", "SYSTEME", "DETRUIRE", "FERMER", "PAUSE"};
+  return k.count(kw) > 0;
+}
+
+bool keyword_after_list(const std::string& cmd) {
+  return cmd == "CARA" || cmd == "CONS" || cmd == "APPUI" || cmd == "ART" || cmd == "EXC" ||
+         cmd == "CONTRG";
+}
+
+std::string fmt_values(const std::vector<std::string>& v) {
+  std::string out;
+  for (const std::string& s : v) out += " " + s;
+  return out;
+}
+
+}
+
+void LegacyRuntime::execute(const Statement& in) {
+  if (finished || in.empty()) return;
+  line_ = read_line_ = in[0].line;
+  if (!open_.cmd && domain_block) {
+    const std::string b = domain_block();
+    if (!b.empty() && !command_syntax(b)) {
+      dispatch(in);
+      return;
+    }
+  }
+  if (keyword_of(in[0]) == "GET") {
+    flush_pending();
+    const Mode saved = mode_;
+    mode_ = Mode::Top;
+    dispatch(in);
+    mode_ = saved;
+    return;
+  }
+  Statement st = in;
+  while (!st.empty() && !finished) {
+    if (open_.cmd) {
+      OpenBlock trial = open_;
+      const Accept a = block_accepts(trial, st);
+      if (a != Accept::No) {
+        Statement rest;
+        if (open_.cmd->stream) {
+          const std::size_t e = stream_end(*open_.cmd, st);
+          if (e < st.size()) {
+            rest.assign(st.begin() + static_cast<long>(e), st.end());
+            st.resize(e);
+          }
+        }
+        const std::string sub_before = open_.sub;
+        open_ = trial;
+        if (a == Accept::Continue && !pending_.empty()) {
+          pending_.insert(pending_.end(), st.begin(), st.end());
+        } else {
+          flush_pending();
+          if (!open_.cmd) {
+            if (!rest.empty()) st.insert(st.end(), rest.begin(), rest.end());
+            continue;
+          }
+          if (open_.cmd->name == "CARA" && !sub_before.empty() && open_.sub != sub_before) {
+            Tok f{"FIN", false};
+            dispatch({f});
+            mode_ = Mode::Cara;
+          }
+          pending_ = st;
+          pending_sub_ = a == Accept::SubList ? open_.sub : std::string();
+        }
+        if (rest.empty()) return;
+        close_block();
+        st = rest;
+        continue;
+      }
+      close_block();
+    }
+    top_level(st);
+    return;
+  }
+}
+
+void LegacyRuntime::top_level(Statement st) {
+  while (!st.empty() && !finished) {
+    const std::string kw = keyword_of(st[0]);
+    if (kw == "FIN") {
+      st.erase(st.begin());
+      continue;
+    }
+    if (kw.empty() || !top_command(kw)) {
+      misplaced(st);
+      return;
+    }
+    if (kw == "EXEC") {
+      if (st.size() == 1) return;
+      require(!error_flag_, "des erreurs ont ete generees : arret avant le calcul (" +
+                                first_error() + ")");
+    }
+    const CommandSyntax* c = command_syntax(kw);
+    if (kw == "CARA" && st.size() > 1 && keyword_of(st[1]) == "FEU") c = nullptr;
+    if (!c || !c->block || (c->block_if_alone && st.size() > 1)) {
+      dispatch(st);
+      return;
+    }
+    const std::size_t h = header_length(*c, st);
+    Statement head(st.begin(), st.begin() + static_cast<long>(h));
+    Statement rest(st.begin() + static_cast<long>(h), st.end());
+    if (c->header == CommandSyntax::Header::NumberTitleLine && !rest.empty()) {
+      if (c->header_message.empty()) {
+        st = rest;
+        continue;
+      }
+      std::string m = c->header_message;
+      const std::string n = h > 1 && !st[1].str && is_legacy_number(st[1].s) ? st[1].s : "1";
+      if (auto p = m.find("%n"); p != std::string::npos) m.replace(p, 2, n);
+      error(m);
+      return;
+    }
+    open_ = OpenBlock{};
+    open_.cmd = c;
+    if (!line_command(c->name)) dispatch(head);
+    if (rest.empty()) return;
+    execute(rest);
+    return;
+  }
+}
+
+void LegacyRuntime::misplaced(const Statement& st) {
+  std::vector<std::string> nums;
+  auto flush_nums = [&] {
+    if (nums.empty()) return;
+    error("variable mal placee");
+    error("variables mal placees :" + fmt_values(nums));
+    nums.clear();
+  };
+  for (std::size_t i = 0; i < st.size(); ++i) {
+    const Tok& t = st[i];
+    if (!t.str && t.s == ",") continue;
+    if (!t.str && is_legacy_number(t.s)) {
+      nums.push_back(t.s);
+      continue;
+    }
+    const std::string kw = keyword_of(t);
+    if (!kw.empty() && kw != "FIN" && top_command(kw) && i > 0) {
+      flush_nums();
+      top_level(Statement(st.begin() + static_cast<long>(i), st.end()));
+      return;
+    }
+    if (kw == "FIN") continue;
+    if (!t.str) {
+      const unsigned char c0 = static_cast<unsigned char>(t.s[0]);
+      if (!std::isalnum(c0) && c0 != '_' && c0 != '$') continue;
+    }
+    if (t.str) {
+      error("chaine de caractere mal place");
+      error("chaine de caracteres mal placee : " + t.s);
+    } else if (kw.empty()) {
+      error("terme inconnu");
+      error("mot inconnu : " + (t.raw.empty() ? t.s : t.raw));
+    } else {
+      error("mot clef mal place");
+      error("mot cle mal place : " + (t.raw.empty() ? t.s : t.raw));
+    }
+  }
+  flush_nums();
+}
+
+bool LegacyRuntime::number_after_list(const Statement& st) const {
+  if (!open_.cmd || !open_.sub.empty() || !keyword_after_list(open_.cmd->name) || st.empty() ||
+      !starts_list(st[0]))
+    return false;
+  if (open_.cmd->name == "APPUI" && appui_el_open_) return false;
+  std::size_t i = 1;
+  while (i + 1 < st.size()) {
+    const std::string k = keyword_of(st[i]);
+    if (st[i].s != "," && k != "A" && k != "PAS") break;
+    i += 2;
+  }
+  return i < st.size() && !st[i].str && is_legacy_number(st[i].s);
+}
+
+void LegacyRuntime::flush_pending() {
+  if (pending_.empty()) return;
+  Statement st = std::move(pending_);
+  pending_.clear();
+  const std::string sub = pending_sub_;
+  pending_sub_.clear();
+  if (!open_.cmd) return;
+  const CommandSyntax& c = *open_.cmd;
+  struct LineScope {
+    int& slot;
+    int saved;
+    ~LineScope() { slot = saved; }
+  } scope{line_, line_};
+  if (st[0].line > 0) line_ = st[0].line;
+  if (foreign_word(open_, st) < st.size() || number_after_list(st)) {
+    error(syntax_message(open_, st));
+    return;
+  }
+  if (!sub.empty()) {
+    Statement full = prefixed(sub.c_str(), st);
+    if (sub == "POIDS") {
+      Tok p{"PROPRE", false};
+      p.line = full[0].line;
+      full.insert(full.begin() + 1, p);
+    }
+    st = std::move(full);
+  }
+  if (line_command(c.name)) {
+    const Mode saved = mode_;
+    mode_ = Mode::Top;
+    dispatch(prefixed(c.name.c_str(), st));
+    mode_ = saved;
+    return;
+  }
+  if (c.name == "CARA" && open_.sub.empty()) {
+    for (const Tok& t : st)
+      if (keyword_of(t) == "SECTION" || keyword_of(t) == "ARMATURE") {
+        mode_ = Mode::Top;
+        dispatch(prefixed("CARA", st));
+        mode_ = Mode::Cara;
+        return;
+      }
+    if (keyword_of(st[0]) != "CTE") mode_ = Mode::Cara;
+  }
+  if (c.name == "CARA" && !open_.sub.empty() && open_.sub == keyword_of(st[0])) {
+    mode_ = Mode::Top;
+    cmd_cara(prefixed("CARA", st));
+    return;
+  }
+  if (c.name == "CHARG" && open_charg_) mode_ = Mode::Charg;
+  dispatch(st);
+  if (block_failed_) close_block();
+}
+
+void LegacyRuntime::close_block() {
+  if (!open_.cmd) return;
+  flush_pending();
+  if (!open_.cmd) return;
+  const CommandSyntax* c = open_.cmd;
+  open_ = OpenBlock{};
+  if (line_command(c->name)) return;
+  Tok f{"FIN", false};
+  dispatch({f});
+  mode_ = Mode::Top;
+}
+
+void LegacyRuntime::end_of_input() {
+  if (!finished) close_block();
+  require(!error_flag_, "des erreurs ont ete generees (" + first_error() + ")");
+}
+
+std::string LegacyRuntime::first_error() const {
+  for (std::size_t k = 0; k < warnings_.size(); ++k)
+    if (is_error(k)) {
+      std::string m = warnings_[k];
+      if (k + 1 < warnings_.size() && is_error(k + 1) && message_line(k + 1) == message_line(k) &&
+          (m == "mot clef mal place" || m == "terme inconnu" || m == "variable mal placee" ||
+           m == "chaine de caractere mal place"))
+        m = warnings_[k + 1];
+      return (message_line(k) > 0 ? "ligne " + std::to_string(message_line(k)) + " : " : std::string()) + m;
+    }
+  return "";
+}
+
+void LegacyRuntime::dispatch(const Statement& st) {
   if (finished || st.empty()) return;
+  struct LineScope {
+    int& slot;
+    int saved;
+    ~LineScope() { slot = saved; }
+  } scope{line_, line_};
+  if (st[0].line > 0) line_ = st[0].line;
+  try {
+    dispatch_routed(st);
+  } catch (...) {
+    if (failed_line_ == 0) failed_line_ = line_;
+    throw;
+  }
+}
+
+void LegacyRuntime::dispatch_routed(const Statement& st) {
   std::string head = st[0].str ? "" : upper(st[0].s);
-  // Real ST1 accepts a few spellings of the same keyword; normalize the ones
-  // the decks actually use so nothing is ever reported "non reconnue".
   if (head == "CHARGE") head = "CHARG";
   if (head == "TOUTES") head = "TOUT";
 
-  // Block-content modes.
   if (mode_ == Mode::Nodes || mode_ == Mode::Bars) {
     if (is_uid_tok(st[0]) || head == "TOUT") {
       Statement full;
@@ -5945,11 +6361,10 @@ void St1Runtime::execute(const Statement& st) {
       else cmd_barre(full);
       return;
     }
-    mode_ = Mode::Top;  // fall through to top-level dispatch
+    mode_ = Mode::Top;
   }
   if (mode_ == Mode::Charg || mode_ == Mode::ChargBars || mode_ == Mode::ChargNodes ||
       mode_ == Mode::ChargDefor || mode_ == Mode::ChargTemp || mode_ == Mode::ChargAppui) {
-    // Keywords that end sub-list modes but stay inside the CHARG block.
     if (mode_ != Mode::Charg && !is_uid_tok(st[0]) && head != "TOUT") {
       if (head == "NOEUD" && st.size() == 1) {
         mode_ = Mode::ChargNodes;
@@ -5960,17 +6375,6 @@ void St1Runtime::execute(const Statement& st) {
         return;
       }
       mode_ = Mode::Charg;
-    }
-    // A top-level command that can never be a load instruction closes a
-    // CHARG block left without FIN: ST1 accepts `CHARG 20 '…' / TEMP TOUT
-    // UNI +32 / EXEC CHARG 20` (the arc reference deck) and reports CHARG 20.
-    static const std::set<std::string> kCloses = {"EXEC", "CHARG", "ENV",  "COMB",
-                                                  "SURCH", "RESU", "SORTIE"};
-    if (open_charg_ && !open_charg_->is_comb && kCloses.count(head)) {
-      open_charg_ = nullptr;
-      mode_ = Mode::Top;
-      execute(st);
-      return;
     }
     charg_stmt(st);
     return;
@@ -5993,15 +6397,13 @@ void St1Runtime::execute(const Statement& st) {
       Statement full;
       full.push_back({"EXC", false});
       for (const Tok& t : st) full.push_back(t);
-      // Re-enter without disturbing the open block.
       Mode saved = mode_;
       mode_ = Mode::Top;
       cmd_exc(full);
       mode_ = saved;
       return;
     }
-    mode_ = Mode::Top;  // any keyword line closes the block; re-dispatch
-    if (!(st.size() == 1 && !st[0].str && upper(st[0].s) == "FIN")) execute(st);
+    mode_ = Mode::Top;
     return;
   }
   if (mode_ == Mode::Cons) {
@@ -6042,33 +6444,29 @@ void St1Runtime::execute(const Statement& st) {
   }
   if (mode_ == Mode::Pagination) {
     if (head == "FIN") mode_ = Mode::Top;
-    return;  // layout parameters recorded as no-ops (headless)
+    return;
   }
   if (mode_ == Mode::Resu) {
     cmd_resu_line(st);
     return;
   }
 
-  // Domain extension: gets first refusal on everything the core block modes
-  // did not claim (its own FIN-blocks stay coherent because it is consulted
-  // on every statement while one is open).
   if (domain_handler && domain_handler(st)) return;
 
-  // Pending unwired block: swallow its body so its content lines never leak
-  // into the top-level dispatch (a TABLIER's 'BARRE listeb' must not create
-  // bars). FIN closes it.
   if (!pending_block_.empty()) {
     if (head == "FIN") pending_block_.clear();
     return;
   }
 
-  // Top level.
   if (head == "OPTION") {
     std::string o = st.size() > 1 ? upper(st[1].s) : "SPATIALE";
     option_ = o == "PLANE" ? 0 : (o == "GRILL" ? 1 : 2);
     invalidate();
   } else if (head == "TITRE") {
-    title_ = st.size() > 1 && st[1].str ? st[1].s : "";
+    if (st.size() > 2 || (st.size() == 2 && !st[1].str))
+      error("definition de noeuds, erreur de syntaxe");
+    else
+      title_ = st.size() > 1 ? st[1].s : "";
   } else if (head == "NOEUD") cmd_noeud(st);
   else if (head == "GENER") cmd_gener(st);
   else if (head == "BARRE") cmd_barre(st);
@@ -6107,16 +6505,13 @@ void St1Runtime::execute(const Statement& st) {
   } else if (head == "QUITTER" || head == "QUIT") {
     finished = true;
   } else if (head == "FIN") {
-    mode_ = Mode::Top;  // stray FIN
+    mode_ = Mode::Top;
   } else if (head == "MAT" || head == "MATERIAU") {
-    // Fallback material reader — the domain extension had first refusal above
-    // (see `mat_stmt`).
-    require(st.size() >= 2 && is_uid_tok(st[1]), "ST1: MAT i ('titre')");
-    open_mat_ = static_cast<int>(num(st[1]));
+    require(st.size() >= 2 && is_uid_tok(st[1]), "MAT i ('titre')");
+    open_mat_ = static_cast<int>(num(st, 1));
     mat_props_[open_mat_] = ConsProps{};
     mode_ = Mode::Mat;
   } else if (head == "PARA_STRUCTURE" || head == "MX_ETUDE") {
-    // Memory sizing hints: keta allocates dynamically — accepted, no-op.
   } else if (head == "PREC" || head == "CABLE" || head == "TABLIER" || head == "SURCH" ||
              head == "EUROCODE" || head == "ALG" || head == "CONV" || head == "CONVOI" ||
              head == "PHASAGE" || head == "AMORTISSEMENT" || head == "SPECTRE" ||
@@ -6124,51 +6519,74 @@ void St1Runtime::execute(const Statement& st) {
              head == "EXPOSITION" || head == "SECTION" || head == "ACIER" ||
              head == "ARMATURE" || head == "FEU" || head == "INCENDIE" ||
              head == "ANALYSE" || head == "DESS") {
-    warn("ST1: " + head + " — famille reconnue, cablage moteur a l'integration");
+    warn(head + " — famille reconnue, cablage moteur a l'integration");
     pending_block_ = head;
   } else {
-    warn("ST1: instruction '" + st[0].s + "' non reconnue");
+    warn("instruction '" + st[0].s + "' non reconnue");
   }
 }
 
-// ---------------------------------------------------------------- session --
-St1Session::St1Session(const St1Options& opt) {
-  runtime = std::make_unique<St1Runtime>(env, opt);
+LegacySession::LegacySession(const LegacyOptions& opt) {
+  runtime = std::make_unique<LegacyRuntime>(env, opt);
   interp = std::make_unique<Interp>(env, [this](const Statement& st) {
     const Interp::Where at = interp->where();
+    last_where = at;
     if (on_statement) on_statement(st, at, false);
     runtime->execute(st);
-    if (warning_where.size() < runtime->warnings().size())
-      warning_where.resize(runtime->warnings().size(), at);
+    for (std::size_t k = warning_where.size(); k < runtime->warnings().size(); ++k)
+      warning_where.push_back(
+          {at.file, runtime->message_line(k) > 0 ? runtime->message_line(k) : at.line});
     if (on_statement) on_statement(st, at, true);
   });
   interp->set_echo([this](const std::string& l) { runtime->output().line(l); });
-  // Full-language sessions carry the domain extension (MAT, PREC/CABLE,
-  // TABLIER/SURCH, PHASAGE, dynamics, fire, DESS) by default.
-  install_st1_domains(*runtime);
+  interp->set_warn([this](const std::string& w) { runtime->warn(w); });
+  interp->set_error([this](int line, const std::string& m) {
+    const int at = runtime->line_;
+    runtime->line_ = line;
+    runtime->error(m);
+    runtime->line_ = at;
+  });
+  if (opt.files_latin1) interp->set_read_filter(latin1_to_utf8_if_needed);
+  install_legacy_domains(*runtime);
 }
 
-void St1Session::run(const std::string& text, const std::string& file) {
+Interp::Where LegacySession::failure_where() const {
+  const std::vector<Interp::Where>& e = interp->error_where();
+  Interp::Where w = e.empty() ? Interp::Where{} : e[0];
+  if (runtime->failed_line_ > 0) w.line = runtime->failed_line_;
+  return w;
+}
+
+Interp::Where LegacySession::after_end(std::size_t k) const {
+  const int line = runtime->message_line(k);
+  return {last_where.file, line > 0 ? line : last_where.line};
+}
+
+void LegacySession::run(const std::string& text, const std::string& file) {
+  ToleratedMechanisms tolerated([this](const std::string& m) { runtime->warn(m); });
   try {
     interp->run(text, file);
+    runtime->end_of_input();
+    for (std::size_t k = warning_where.size(); k < runtime->warnings().size(); ++k)
+      warning_where.push_back(after_end(k));
   } catch (...) {
-    // Warnings raised by the statement that failed belong to it.
-    const std::vector<Interp::Where>& e = interp->error_where();
-    if (warning_where.size() < runtime->warnings().size())
-      warning_where.resize(runtime->warnings().size(), e.empty() ? Interp::Where{} : e[0]);
+    const Interp::Where failed = failure_where();
+    const bool none = failed.line == 0 && failed.file.empty();
+    for (std::size_t k = warning_where.size(); k < runtime->warnings().size(); ++k)
+      warning_where.push_back(none ? after_end(k) : failed);
     throw;
   }
 }
 
 void ErreurLog::header(const std::string& deck) {
-  sink_(" keta - execution du jeu ST1 " + deck + "\n" +
+  sink_(" keta - execution du jeu " + deck + "\n" +
         "                      RAPPEL DES MESSAGES D'ERREUR\n" +
         " " + std::string(79, '-') + "\n \n");
 }
 
 void ErreurLog::step(const std::string& text) {
   sink_(" \n - " + text + " - \n \n");
-  line_ = -1;  // the next message restates its line
+  line_ = -1;
 }
 
 void ErreurLog::elapsed(double seconds) {
@@ -6191,11 +6609,11 @@ void ErreurLog::message(const Interp::Where& at, bool error, const std::string& 
     out += buf;
   }
   line_ = at.line;
-  std::string m = text.rfind("ST1: ", 0) == 0 ? text.substr(5) : text;
+  std::string m = text;
   for (char& c : m)
     if (c == '\n' || c == '\r') c = ' ';
   out += std::string(" ") + (error ? "erreur" : "attention") + " : " + m + "\n";
   sink_(out);
 }
 
-}  // namespace keta::st1
+}

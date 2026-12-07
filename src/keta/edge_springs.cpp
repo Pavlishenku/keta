@@ -10,7 +10,6 @@ namespace keta {
 Id add_straight_edge(Model& model, const std::vector<Id>& line) {
   require(line.size() >= 2, "straight edge: a line needs two nodes at least");
   model.index();
-  // the normal of the facets on the line
   Vec3 n = Vec3::Zero();
   const std::unordered_set<Id> on_line(line.begin(), line.end());
   for (const ShellTri& sh : model.shells) {
@@ -82,4 +81,4 @@ std::vector<Id> add_edge_springs(Model& model, const std::vector<Id>& line, cons
   return ids;
 }
 
-}  // namespace keta
+}

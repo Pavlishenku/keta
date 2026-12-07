@@ -1,4 +1,3 @@
-// Section-cut resultants — see section_cut.h.
 #include "keta/section_cut.h"
 
 #include <algorithm>
@@ -21,7 +20,6 @@ SectionCutter::SectionCutter(const Model& model, const CaseResult& r, const Vec3
   }
   std::sort(along_.begin(), along_.end());
   node_elems_.assign(nn, {});
-  // bars: global nodal internal forces T^t f_end (forces of the nodes on the member)
   for (std::size_t e = 0; e < model.bars.size(); ++e) {
     const Bar& b = model.bars[e];
     if (b.kind == BarKind::Cable) continue;
@@ -33,8 +31,6 @@ SectionCutter::SectionCutter(const Model& model, const CaseResult& r, const Vec3
     for (int k : el.nodes) node_elems_[static_cast<std::size_t>(k)].push_back(static_cast<int>(elems_.size()));
     elems_.push_back(el);
   }
-  // facet shells: k_e u - f_e, f_e the element's own consistent load share
-  // (pressure, self weight, thermal) of the result's load case
   std::vector<Vec18> shell_f(asm_.shells.size(), Vec18::Zero());
   if (!asm_.shells.empty()) {
     const LoadCase* lc = nullptr;
@@ -81,7 +77,6 @@ CutResultant SectionCutter::cut(const Vec3& p, const Vec3& strip_dir, double hal
       }
       require(!(pos && neg), "section cut: an element straddles the cut (the mesh must conform to it)");
       if (!pos) continue;
-      // contribution of this element at this cut node
       for (std::size_t k = 0; k < el.nodes.size(); ++k) {
         if (el.nodes[k] != node) continue;
         const Vec6& f = el.f[k];
@@ -98,4 +93,4 @@ CutResultant SectionCutter::cut(const Vec3& p, const Vec3& strip_dir, double hal
   return out;
 }
 
-}  // namespace keta
+}

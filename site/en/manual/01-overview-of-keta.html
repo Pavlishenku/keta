@@ -1,14 +1,18 @@
-<!doctype html><html lang="en"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width, initial-scale=1"/><title>Overview of keta — Python API User Manual — keta</title><meta name="description" content="keta is a structural analysis kernel written in C++. It handles three-dimensional or plane bar structures, slabs and walls modelled as thin or thick shells, …"/><link rel="canonical" href="https://pavlishenku.github.io/keta/en/manual/01-overview-of-keta.html"/><link rel="alternate" hreflang="en" href="https://pavlishenku.github.io/keta/en/manual/01-overview-of-keta.html"/><link rel="alternate" hreflang="fr" href="https://pavlishenku.github.io/keta/fr/manuel/01-presentation-de-keta.html"/><link rel="stylesheet" href="../../assets/fonts.css"/><link rel="stylesheet" href="../../assets/katex/katex.min.css"/><link rel="stylesheet" href="../../assets/site.css"/></head><body><header class="bandeau"><div class="bandeau-int"><a class="nom" href="../../en/index.html">keta</a><nav><a href="../../en/index.html">Home</a><a href="../../en/manual/index.html" class="actif">User manual</a><a href="../../en/principles/index.html">Calculation principles</a><a href="../../en/manual/commands.html">Command summary</a></nav><span class="langue"><b>EN</b> · <a href="../../fr/manuel/01-presentation-de-keta.html" hreflang="fr">Français</a></span></div></header><div class="cadre"><nav class="table-nav"><div class="doc"><a href="../../en/manual/index.html">Python API User Manual</a></div><div class="partie">Overview and installation</div><ol><li class="courant"><a href="../../en/manual/01-overview-of-keta.html"><span class="n">1</span>Overview of keta</a><ol class="sections"><li><a href="#s1.1"><span class="n">1.1</span>Introduction</a></li><li><a href="#s1.2"><span class="n">1.2</span>Characteristics of the kernel</a></li><li><a href="#s1.3"><span class="n">1.3</span>Limits</a></li><li><a href="#s1.4"><span class="n">1.4</span>Writing conventions</a></li><li><a href="#s1.5"><span class="n">1.5</span>Error detection</a></li></ol></li><li><a href="../../en/manual/02-installation.html"><span class="n">2</span>Installation</a></li><li><a href="../../en/manual/03-units-axes-and-sign-conventions.html"><span class="n">3</span>Units, axes and sign conventions</a></li><li><a href="../../en/manual/04-organisation-of-an-analysis.html"><span class="n">4</span>Organisation of an analysis</a></li></ol><div class="partie">Description of the commands</div><ol><li><a href="../../en/manual/05-general-commands.html"><span class="n">5</span>General commands</a></li><li><a href="../../en/manual/06-description-of-the-geometry.html"><span class="n">6</span>Description of the geometry</a></li><li><a href="../../en/manual/07-materials.html"><span class="n">7</span>Materials</a></li><li><a href="../../en/manual/08-prestressing.html"><span class="n">8</span>Prestressing</a></li><li><a href="../../en/manual/09-selective-activation.html"><span class="n">9</span>Selective activation</a></li><li><a href="../../en/manual/10-output-domain.html"><span class="n">10</span>Output domain</a></li><li><a href="../../en/manual/11-fixed-loads.html"><span class="n">11</span>Fixed loads</a></li><li><a href="../../en/manual/12-live-loads.html"><span class="n">12</span>Live loads</a></li><li><a href="../../en/manual/13-staged-construction.html"><span class="n">13</span>Staged construction</a></li><li><a href="../../en/manual/14-dynamics.html"><span class="n">14</span>Dynamics</a></li><li><a href="../../en/manual/15-wind.html"><span class="n">15</span>Wind</a></li><li><a href="../../en/manual/16-buckling-and-geometric-nonlinearity.html"><span class="n">16</span>Buckling and geometric nonlinearity</a></li><li><a href="../../en/manual/17-nonlinear-links-soils-and-nonlinear-materials.html"><span class="n">17</span>Nonlinear links, soils and nonlinear materials</a></li><li><a href="../../en/manual/18-fire-analysis.html"><span class="n">18</span>Fire analysis</a></li><li><a href="../../en/manual/19-envelopes-and-combinations.html"><span class="n">19</span>Envelopes and combinations</a></li><li><a href="../../en/manual/20-data-listing-and-results-output.html"><span class="n">20</span>Data listing and results output</a></li><li><a href="../../en/manual/21-programming-the-data.html"><span class="n">21</span>Programming the data</a></li><li><a href="../../en/manual/22-section-checking-tools.html"><span class="n">22</span>Section checking tools</a></li></ol><div class="partie">Complete annotated examples</div><ol><li><a href="../../en/manual/23-closed-frame-on-elastic-soil.html"><span class="n">23</span>Closed frame on elastic soil</a></li><li><a href="../../en/manual/24-cable-stayed-bridge.html"><span class="n">24</span>Cable-stayed bridge</a></li></ol><div class="partie">Application examples</div><ol><li><a href="../../en/manual/25-timoshenko-cantilever.html"><span class="n">25</span>Timoshenko cantilever</a></li><li><a href="../../en/manual/26-fixed-beam-on-an-intermediate-support.html"><span class="n">26</span>Fixed beam on an intermediate support</a></li><li><a href="../../en/manual/27-portal-frame-statically-indeterminate-to-the-second-degree.html"><span class="n">27</span>Portal frame statically indeterminate to the second degree</a></li><li><a href="../../en/manual/28-l-shaped-frame-under-a-thermal-gradient.html"><span class="n">28</span>L-shaped frame under a thermal gradient</a></li><li><a href="../../en/manual/29-plane-pin-jointed-truss.html"><span class="n">29</span>Plane pin-jointed truss</a></li><li><a href="../../en/manual/30-suspended-wires-under-a-thermal-action.html"><span class="n">30</span>Suspended wires under a thermal action</a></li><li><a href="../../en/manual/31-ground-beam-on-elastic-soil-loaded-at-its-end.html"><span class="n">31</span>Ground beam on elastic soil loaded at its end</a></li><li><a href="../../en/manual/32-buckling-of-a-telescopic-column.html"><span class="n">32</span>Buckling of a telescopic column</a></li><li><a href="../../en/manual/33-elastica-of-a-compressed-mast.html"><span class="n">33</span>Elastica of a compressed mast</a></li><li><a href="../../en/manual/34-natural-frequencies-of-a-beam-carrying-an-attachment.html"><span class="n">34</span>Natural frequencies of a beam carrying an attachment</a></li><li><a href="../../en/manual/35-sierpinski-truss.html"><span class="n">35</span>Sierpinski truss</a></li></ol><div class="partie">Appendices</div><ol><li><a href="../../en/manual/a-calculation-principles.html"><span class="n">A</span>Calculation principles</a></li><li><a href="../../en/manual/b-formats-of-the-results.html"><span class="n">B</span>Formats of the results</a></li><li><a href="../../en/manual/c-features-awaiting-a-python-interface.html"><span class="n">C</span>Features awaiting a Python interface</a></li></ol></nav><main><h1 class="chapitre" id="c1"><span class="chap-label">Chapter 1 </span><span class="chap-titre">Overview of keta</span></h1>
+<!doctype html><html lang="en"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width, initial-scale=1"/><title>Overview of keta — Python API User Manual — keta</title><meta name="description" content="keta is a structural analysis kernel written in C++. It handles three-dimensional or plane bar structures, slabs and walls modelled as thin or thick shells, …"/><link rel="canonical" href="https://pavlishenku.github.io/keta/en/manual/01-overview-of-keta.html"/><link rel="alternate" hreflang="en" href="https://pavlishenku.github.io/keta/en/manual/01-overview-of-keta.html"/><link rel="alternate" hreflang="fr" href="https://pavlishenku.github.io/keta/fr/manuel/01-presentation-de-keta.html"/><link rel="stylesheet" href="../../assets/fonts.css"/><link rel="stylesheet" href="../../assets/katex/katex.min.css"/><link rel="stylesheet" href="../../assets/site.css"/></head><body><header class="bandeau"><div class="bandeau-int"><a class="nom" href="../../en/index.html">keta</a><nav><a href="../../en/index.html">Home</a><a href="../../en/manual/index.html" class="actif">User manual</a><a href="../../en/principles/index.html">Calculation principles</a><a href="../../en/manual/commands.html">Command summary</a></nav><span class="langue"><b>EN</b> · <a href="../../fr/manuel/01-presentation-de-keta.html" hreflang="fr">Français</a></span></div></header><div class="cadre"><nav class="table-nav"><div class="doc"><a href="../../en/manual/index.html">Python API User Manual</a></div><div class="partie">Overview and installation</div><ol><li class="courant"><a href="../../en/manual/01-overview-of-keta.html"><span class="n">1</span>Overview of keta</a><ol class="sections"><li><a href="#s1.1"><span class="n">1.1</span>Introduction</a></li><li><a href="#s1.2"><span class="n">1.2</span>Characteristics of the kernel</a></li><li><a href="#s1.3"><span class="n">1.3</span>Limits</a></li><li><a href="#s1.4"><span class="n">1.4</span>Writing conventions</a></li><li><a href="#s1.5"><span class="n">1.5</span>Error detection</a></li></ol></li><li><a href="../../en/manual/02-installation.html"><span class="n">2</span>Installation</a></li><li><a href="../../en/manual/03-units-axes-and-sign-conventions.html"><span class="n">3</span>Units, axes and sign conventions</a></li><li><a href="../../en/manual/04-organisation-of-an-analysis.html"><span class="n">4</span>Organisation of an analysis</a></li></ol><div class="partie">Description of the commands</div><ol><li><a href="../../en/manual/05-general-commands.html"><span class="n">5</span>General commands</a></li><li><a href="../../en/manual/06-description-of-the-geometry.html"><span class="n">6</span>Description of the geometry</a></li><li><a href="../../en/manual/07-materials.html"><span class="n">7</span>Materials</a></li><li><a href="../../en/manual/08-prestressing.html"><span class="n">8</span>Prestressing</a></li><li><a href="../../en/manual/09-selective-activation.html"><span class="n">9</span>Selective activation</a></li><li><a href="../../en/manual/10-output-domain.html"><span class="n">10</span>Output domain</a></li><li><a href="../../en/manual/11-fixed-loads.html"><span class="n">11</span>Fixed loads</a></li><li><a href="../../en/manual/12-live-loads.html"><span class="n">12</span>Live loads</a></li><li><a href="../../en/manual/13-staged-construction.html"><span class="n">13</span>Staged construction</a></li><li><a href="../../en/manual/14-dynamics.html"><span class="n">14</span>Dynamics</a></li><li><a href="../../en/manual/15-wind.html"><span class="n">15</span>Wind</a></li><li><a href="../../en/manual/16-buckling-and-geometric-nonlinearity.html"><span class="n">16</span>Buckling and geometric nonlinearity</a></li><li><a href="../../en/manual/17-nonlinear-links-soils-and-nonlinear-materials.html"><span class="n">17</span>Nonlinear links, soils and nonlinear materials</a></li><li><a href="../../en/manual/18-fire-analysis.html"><span class="n">18</span>Fire analysis</a></li><li><a href="../../en/manual/19-envelopes-and-combinations.html"><span class="n">19</span>Envelopes and combinations</a></li><li><a href="../../en/manual/20-data-listing-and-results-output.html"><span class="n">20</span>Data listing and results output</a></li><li><a href="../../en/manual/21-programming-the-data.html"><span class="n">21</span>Programming the data</a></li><li><a href="../../en/manual/22-section-checking-tools.html"><span class="n">22</span>Section checking tools</a></li></ol><div class="partie">Complete annotated examples</div><ol><li><a href="../../en/manual/23-closed-frame-on-elastic-soil.html"><span class="n">23</span>Closed frame on elastic soil</a></li><li><a href="../../en/manual/24-cable-stayed-bridge.html"><span class="n">24</span>Cable-stayed bridge</a></li></ol><div class="partie">Application examples</div><ol><li><a href="../../en/manual/25-timoshenko-cantilever.html"><span class="n">25</span>Timoshenko cantilever</a></li><li><a href="../../en/manual/26-fixed-beam-on-an-intermediate-support.html"><span class="n">26</span>Fixed beam on an intermediate support</a></li><li><a href="../../en/manual/27-portal-frame-statically-indeterminate-to-the-second-degree.html"><span class="n">27</span>Portal frame statically indeterminate to the second degree</a></li><li><a href="../../en/manual/28-l-shaped-frame-under-a-thermal-gradient.html"><span class="n">28</span>L-shaped frame under a thermal gradient</a></li><li><a href="../../en/manual/29-plane-pin-jointed-truss.html"><span class="n">29</span>Plane pin-jointed truss</a></li><li><a href="../../en/manual/30-suspended-wires-under-a-thermal-action.html"><span class="n">30</span>Suspended wires under a thermal action</a></li><li><a href="../../en/manual/31-ground-beam-on-elastic-soil-loaded-at-its-end.html"><span class="n">31</span>Ground beam on elastic soil loaded at its end</a></li><li><a href="../../en/manual/32-buckling-of-a-telescopic-column.html"><span class="n">32</span>Buckling of a telescopic column</a></li><li><a href="../../en/manual/33-elastica-of-a-compressed-mast.html"><span class="n">33</span>Elastica of a compressed mast</a></li><li><a href="../../en/manual/34-natural-frequencies-of-a-beam-carrying-an-attachment.html"><span class="n">34</span>Natural frequencies of a beam carrying an attachment</a></li><li><a href="../../en/manual/35-sierpinski-truss.html"><span class="n">35</span>Sierpinski truss</a></li></ol><div class="partie">Appendices</div><ol><li><a href="../../en/manual/a-calculation-principles.html"><span class="n">A</span>Calculation principles</a></li><li><a href="../../en/manual/b-formats-of-the-results.html"><span class="n">B</span>Formats of the results</a></li><li><a href="../../en/manual/c-features-awaiting-a-python-interface.html"><span class="n">C</span>Features awaiting a Python interface</a></li><li><a href="../../en/manual/d-moving-from-1-0-to-2-0.html"><span class="n">D</span>Moving from 1.0 to 2.0</a></li></ol></nav><main><h1 class="chapitre" id="c1"><span class="chap-label">Chapter 1 </span><span class="chap-titre">Overview of keta</span></h1>
 
 <h2 id="s1.1"><span class="num">1.1</span> Introduction<a class="ancre" href="#s1.1" aria-hidden="true">#</a></h2>
 <p>keta is a structural analysis kernel written in C++. It handles three-dimensional or plane bar
 structures, slabs and walls modelled as thin or thick shells, and two- and three-dimensional
 continua. It is mainly intended for the analysis of bridges and civil engineering frames.</p>
 <p>The kernel is driven from the Python language by the <code>keta</code> module. A model is
-described by a script: creation of the nodes, materials, sections, elements, supports and loads,
-then running of the analyses and processing of the results. All the features of the Python
-language (loops, functions, lists, numerical computation) serve to parametrise the structure and
-to process the results; there is no data language specific to keta.</p>
+described by a script: creation of the nodes, materials, sections, elements, supports, load cases
+and their loads, then running of the analyses and processing of the results. The script reads like
+a calculation note: each object created is an <b>entity</b> named by a variable (a node, a bar, a
+case <code>G</code>), not a number to remember; the results are read by the name of the case or
+combination and by the name of their components (<code>r["ULS"].forces(beam).My</code>). All the
+features of the Python language (loops, functions, lists, numerical computation) serve to
+parametrise the structure and to process the results; there is no data language specific to
+keta.</p>
 <p>The main features available from Python are the following:</p>
 <ul>
 <li>the description of bar structures (Timoshenko beams with 12 degrees of freedom, truss bars,
@@ -36,8 +40,10 @@ pressure;</li>
 search for equilibrium) and the properties of materials at high temperature;</li>
 <li>section checking tools (reinforced concrete, shells, composite beams).</li>
 </ul>
-<p>The results are returned as Python numbers, tuples and lists. They lend themselves directly to
-the production of tables, the writing of files or the plotting of curves with the usual
+<p>The results are returned as numbers, named tuples (a displacement <code>d.uz</code>, a reaction
+<code>R.fz</code>) and named numpy columns (the internal forces <code>f.My</code> of a bar at its
+output stations), convertible to pandas tables (Chapter 21). They lend themselves directly to the
+production of tables, the writing of files or the plotting of curves with the usual
 libraries.</p>
 
 <h2 id="s1.2"><span class="num">1.2</span> Characteristics of the kernel<a class="ancre" href="#s1.2" aria-hidden="true">#</a></h2>
@@ -66,16 +72,20 @@ when the interface is available.</p></div>
 <p>Each command is presented in a syntax box, followed by a table describing its parameters, by
 notes and by an example. In the boxes:</p>
 <ul>
-<li><code>m</code> denotes a model created by <code>m = keta.Model()</code>; <code>r</code>,
-<code>case_</code> or <code>res</code> denote results objects;</li>
+<li><code>m</code> denotes a model created by <code>m = keta.Model()</code>; <code>G</code>,
+<code>Q</code> or <code>case</code> a load case created by <code>m.cases.add</code>; <code>r</code> the
+results of an analysis and <code>s</code> the state of a case or combination
+(<code>s = r["G"]</code>);</li>
+<li>the arguments <code>node</code>, <code>bar</code>, <code>section</code>, <code>material</code>…
+are entities returned by the <code>add</code> methods of the model, never integers;</li>
 <li>parameters written in the form <code>name=value</code> are optional; the value shown is the
 default value. Parameters without a value are mandatory;</li>
-<li>the arrow <code>→</code> indicates the returned value;</li>
-<li>optional parameters are preferably given by name
-(<code>m.add_udl(b, wz=-10e3, case=2)</code>), which makes the script readable and independent of
-the order of the arguments.</li>
+<li>parameters placed after the asterisk <code>*</code> must be given by name
+(<code>G.udl(beam, wz=-10e3)</code>), which makes the script readable and independent of the order of
+the arguments; a misspelt name is refused with the closest one;</li>
+<li>the arrow <code>→</code> indicates the returned value.</li>
 </ul>
-<div class="cmd"><div class="cmd-tag">Syntax</div><pre>m.<b>add_udl</b>(bar, wx=0.0, wy=0.0, wz=0.0, case=1, frame=&#x27;global&#x27;)</pre></div>
+<div class="cmd"><div class="cmd-tag">Syntax</div><pre>case.<b>udl</b>(bars, *, wx=0.0, wy=0.0, wz=0.0, frame=&#x27;global&#x27;)</pre></div>
 <p>In the parameter table, the “Unit” column gives the expected SI unit and the “Default” column
 the value taken when the parameter is absent; a dash marks a mandatory parameter.</p>
 <h3 id="s1.4.2"><span class="num">1.4.2</span> Notes<a class="ancre" href="#s1.4.2" aria-hidden="true">#</a></h3>
@@ -94,61 +104,82 @@ statement.</p>
 and outputs follow Python notation (decimal point, <code>1e-3</code> for 10<sup>-3</sup>).</p>
 
 <h2 id="s1.5"><span class="num">1.5</span> Error detection<a class="ancre" href="#s1.5" aria-hidden="true">#</a></h2>
-<p>Errors are reported by Python exceptions, which stop the script at the faulty line with an
-explicit message:</p>
+<p>Errors are reported by exceptions, which stop the script at the faulty line with an explicit
+message that says where and what to correct. They are keta exceptions (Chapter 21), which also
+derive from the Python exception of the same nature: an <code>except ValueError</code> catches a
+mechanism, an <code>except KeyError</code> a missing entity. An implausible unit value (a stress in
+MPa instead of Pa) is reported by the warning <code>keta.UnitWarning</code>.</p>
 <div class="tableau"><table class="simple">
-<thead><tr><th>Exception</th><th>Cause</th></tr></thead>
+<thead><tr><th>Exception</th><th>Derives from</th><th>Cause</th></tr></thead>
 <tbody>
-<tr><td><code>KeyError</code></td><td>non-existent identifier: node, bar, load case, combination,
-cable, catalogue section, mode shape, etc.</td></tr>
-<tr><td><code>ValueError</code></td><td>invalid data (unknown keyword, value out of range,
-incompatible number of parameters) or impossible analysis (unstable structure, lack of convergence,
-analysis not applicable to the model).</td></tr>
-<tr><td><code>TypeError</code></td><td>argument of an unexpected type (list instead of a number, etc.),
-reported by Python itself.</td></tr>
+<tr><td><code>keta.NotFoundError</code></td><td><code>KeyError</code></td><td>non-existent entity or
+name: node, bar, load case or combination (<code>r["Q"]</code>), catalogue section, mode shape, phase,
+etc.; <code>e.kind</code> and <code>e.id</code> say what is missing.</td></tr>
+<tr><td><code>keta.ModelError</code></td><td><code>ValueError</code></td><td>invalid data (unknown
+choice, value out of range) or impossible analysis (analysis not applicable to the model).</td></tr>
+<tr><td><code>keta.MechanismError</code></td><td><code>ModelError</code></td><td>unstable structure:
+<code>e.node</code> (a <code>Node</code> entity) and <code>e.dof</code> (<code>"dx"</code> …
+<code>"rz"</code>) designate a degree of freedom of the mechanism.</td></tr>
+<tr><td><code>keta.ConvergenceError</code></td><td><code>ModelError</code></td><td>iterative analysis
+without convergence: <code>e.iterations</code>, <code>e.residual</code>,
+<code>e.load_factor</code>.</td></tr>
+<tr><td><code>keta.errors.IdKindError</code></td><td><code>TypeError</code></td><td>entity of another
+kind (a material in place of a section), or an integer in place of an entity.</td></tr>
+<tr><td><code>TypeError</code></td><td>—</td><td>unknown argument or argument of an unexpected type,
+reported by Python; a misspelt argument name is reported with the closest name.</td></tr>
 </tbody></table></div>
 <p>The method <code>m.validate()</code> checks a model without analysing it and returns the list of
-problems found (an empty list for a consistent model). These messages, written in English, are
-those of the calculation kernel.</p>
-<div class="exemple"><div class="ex-tete"><span>Example</span><code>examples/manual/ex_erreurs.py</code></div><pre class="code"><span class="co"># Error detection: missing identifier (KeyError), invalid data or analysis (ValueError).</span>
+problems found (an empty list for a consistent model): invalid data, island of bars without
+support, mechanism localised to its nodes. These messages, written in English, are those of the
+calculation kernel.</p>
+<div class="exemple"><div class="ex-tete"><span>Example</span><code>examples/manual/ex_erreurs.py</code></div><pre class="code"><span class="co"># Error detection: missing entity (NotFoundError), invalid data (ModelError),</span>
+<span class="co"># integer in place of an entity (IdKindError), mechanism (MechanismError).</span>
 <span class="kw">import</span> keta
 
 m = keta.<span class="fn">Model</span>()
-a, b = m.<span class="fn">add_node</span>(<span class="nu">0</span>, <span class="nu">0</span>, <span class="nu">0</span>), m.<span class="fn">add_node</span>(<span class="nu">6</span>, <span class="nu">0</span>, <span class="nu">0</span>)
-beam = m.<span class="fn">add_beam</span>(a, b, m.<span class="fn">add_section_rect</span>(<span class="nu">0.2</span>, <span class="nu">0.4</span>), m.<span class="fn">steel</span>())
-m.<span class="fn">add_point_load</span>(b, fz=-<span class="nu">1e3</span>)
+a, b = m.nodes.<span class="fn">add</span>(<span class="nu">0</span>, <span class="nu">0</span>, <span class="nu">0</span>), m.nodes.<span class="fn">add</span>(<span class="nu">6</span>, <span class="nu">0</span>, <span class="nu">0</span>)
+beam = m.bars.<span class="fn">add</span>(a, b, section=m.sections.<span class="fn">rect</span>(<span class="nu">0.2</span>, <span class="nu">0.4</span>), material=m.materials.<span class="fn">steel</span>())
+P = m.cases.<span class="fn">add</span>(<span class="st">&quot;P&quot;</span>, kind=<span class="st">&quot;variable&quot;</span>)
+P.<span class="fn">point</span>(b, fz=-<span class="nu">1e3</span>)
 
 <span class="kw">try</span>:
-    m.<span class="fn">add_section</span>(<span class="st">&quot;IPE999&quot;</span>)
-<span class="kw">except</span> KeyError <span class="kw">as</span> e:
-    <span class="bi">print</span>(<span class="st">&quot;KeyError:  &quot;</span>, e)
+    m.sections.<span class="fn">catalog</span>(<span class="st">&quot;IPE999&quot;</span>)
+<span class="kw">except</span> keta.NotFoundError <span class="kw">as</span> e:                  <span class="co"># derives from KeyError</span>
+    <span class="bi">print</span>(<span class="st">&quot;NotFoundError: &quot;</span>, e)
 
 <span class="kw">try</span>:
-    m.<span class="fn">add_udl</span>(beam, wz=-<span class="nu">1.0</span>, frame=<span class="st">&quot;oblique&quot;</span>)
-<span class="kw">except</span> ValueError <span class="kw">as</span> e:
-    <span class="bi">print</span>(<span class="st">&quot;ValueError:&quot;</span>, e)
+    P.<span class="fn">udl</span>(beam, wz=-<span class="nu">1.0</span>, frame=<span class="st">&quot;oblique&quot;</span>)
+<span class="kw">except</span> keta.ModelError <span class="kw">as</span> e:                     <span class="co"># derives from ValueError</span>
+    <span class="bi">print</span>(<span class="st">&quot;ModelError:    &quot;</span>, e)
 
 <span class="kw">try</span>:
-    m.<span class="fn">analyze</span>()                    <span class="co"># no support: mechanism</span>
-<span class="kw">except</span> ValueError <span class="kw">as</span> e:
-    <span class="bi">print</span>(<span class="st">&quot;ValueError:&quot;</span>, <span class="bi">str</span>(e).<span class="fn">splitlines</span>()[<span class="nu">0</span>])
+    m.supports.<span class="fn">fix</span>(<span class="nu">1</span>)  <span class="co"># type: ignore[arg-type]  # an integer in place of a node</span>
+<span class="kw">except</span> keta.errors.IdKindError <span class="kw">as</span> e:             <span class="co"># derives from TypeError</span>
+    <span class="bi">print</span>(<span class="st">&quot;IdKindError:   &quot;</span>, e)
 
-m.<span class="fn">fix</span>(a)
+<span class="kw">for</span> problem <span class="kw">in</span> m.<span class="fn">validate</span>():                     <span class="co"># check without analysis</span>
+    <span class="bi">print</span>(<span class="st">&quot;validate():    &quot;</span>, problem.<span class="fn">split</span>(<span class="st">&quot; — &quot;</span>)[<span class="nu">0</span>])
+
+<span class="kw">try</span>:
+    m.<span class="fn">analyze</span>()                                  <span class="co"># no support: mechanism</span>
+<span class="kw">except</span> keta.MechanismError <span class="kw">as</span> e:
+    <span class="bi">print</span>(<span class="st">&quot;MechanismError:&quot;</span>, <span class="bi">str</span>(e).<span class="fn">splitlines</span>()[<span class="nu">0</span>])
+    <span class="bi">print</span>(<span class="st">&quot;  node&quot;</span>, e.node.id, <span class="st">&quot;component&quot;</span>, e.dof)
+
+m.supports.<span class="fn">fix</span>(a)
 r = m.<span class="fn">analyze</span>()
 <span class="kw">try</span>:
-    r.<span class="fn">case</span>(<span class="nu">2</span>)
-<span class="kw">except</span> KeyError <span class="kw">as</span> e:
-    <span class="bi">print</span>(<span class="st">&quot;KeyError:  &quot;</span>, e)
-
-m2 = keta.<span class="fn">Model</span>()
-m2.<span class="fn">add_node</span>(<span class="nu">0</span>, <span class="nu">0</span>, <span class="nu">0</span>)
-m2.<span class="fn">add_beam</span>(<span class="nu">1</span>, <span class="nu">7</span>, <span class="nu">1</span>, <span class="nu">1</span>)            <span class="co"># non-existent references</span>
-<span class="bi">print</span>(<span class="st">&quot;validate():&quot;</span>, m2.<span class="fn">validate</span>())
-</pre><div class="ex-sortie-tete">Output</div><pre class="sortie">KeyError:   &quot;unknown profile &#x27;IPE999&#x27;&quot;
-ValueError: frame must be &#x27;global&#x27; | &#x27;local&#x27; | &#x27;projected&#x27;, got &#x27;oblique&#x27;
-ValueError: solver: factorization failed (singular or structurally deficient stiffness)
-KeyError:   &#x27;no load case 2&#x27;
-validate(): [&#x27;model: unknown node id 7&#x27;]
+    r[<span class="st">&quot;Q&quot;</span>]                                       <span class="co"># no case of that name</span>
+<span class="kw">except</span> keta.NotFoundError <span class="kw">as</span> e:
+    <span class="bi">print</span>(<span class="st">&quot;NotFoundError: &quot;</span>, e)
+</pre><div class="ex-sortie-tete">Output</div><pre class="sortie">NotFoundError:  unknown profile &#x27;IPE999&#x27;
+ModelError:     udl frame: &#x27;oblique&#x27; is not a Frame (global, local, projected)
+IdKindError:    supports.add: a Node is expected, got the int 1: write m.nodes[1]
+validate():     floating_island: a connected group of bars has no support at all (nodes 1, 2)
+validate():     mechanism: the model contains a mechanism (singular stiffness) (nodes 1)
+MechanismError: solver: factorization failed (singular or structurally deficient stiffness) — probable mechanism at node 2 DX
+  node 2 component dx
+NotFoundError:  no case or combination named &#x27;Q&#x27;
 </pre></div>
 <div class="rem"><span class="rem-tag">Note</span><p>An exception can be caught by <code>try … except</code> to continue a script, for example in
 a parametric study or when a lack of equilibrium has a physical meaning (collapse of a structure in

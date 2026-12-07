@@ -1,4 +1,3 @@
-// Serviceability values of a concrete section — see section_sls.h.
 #include "keta/section_sls.h"
 
 #include <algorithm>
@@ -12,14 +11,13 @@ namespace {
 
 bool positive(double v) { return std::isfinite(v) && v > 0; }
 
-// The largest tensile stress of a list, 0 when it is empty or all compressed.
 double largest_tension(const std::vector<double>& stresses) {
   double largest = 0;
   for (double s : stresses) largest = std::max(largest, s);
   return largest;
 }
 
-}  // namespace
+}
 
 StressLimits stress_limits(double fck, double fyk, double fpk, const StressLimitFactors& k) {
   require(positive(fck) && positive(fyk) && positive(fpk), "stress limits: fck, fyk and fpk > 0");
@@ -65,9 +63,6 @@ CrackingMoment cracking_moment(const RcPolySection& s, double Ecm, double fct, d
                                const PassiveSteel& bars) {
   require(std::isfinite(fct) && fct >= 0, "cracking moment: fct >= 0");
   require(std::isfinite(theta), "cracking moment: finite direction theta");
-  // The uncracked state is linear: the stress of a fibre under `sustained`
-  // plus M along theta is its stress under `sustained` plus M times its
-  // stress under the unit moment on the section without initial strains.
   const StrainPlane base = prestress_service_state(s, Ecm, sustained, {}, bars).plane;
   RcPolySection slack = without_prestress(s);
   for (RcPolySection::Bar& b : slack.bars) b.eps0 = 0.0;
@@ -79,7 +74,7 @@ CrackingMoment cracking_moment(const RcPolySection& s, double Ecm, double fct, d
     for (const Vec2& v : ring) {
       const double stress = Ecm * base.at(v.x(), v.y()), rate = Ecm * unit.at(v.x(), v.y());
       require(stress <= fct, "cracking moment: a fibre is already past fct under the sustained action");
-      if (rate <= 0) continue;  // the moment compresses this fibre
+      if (rate <= 0) continue;
       const double moment = (fct - stress) / rate;
       if (moment < out.moment) out = {moment, {v.x(), v.y(), stress}, 1.0 / rate};
     }
@@ -91,7 +86,7 @@ double brittle_failure_steel(double M_rep, double z, double fyk, double Ap, doub
   require(positive(z) && positive(fyk), "brittle failure steel: z and fyk > 0");
   require(std::isfinite(Ap) && Ap >= 0 && (Ap == 0 || positive(fptk)),
           "brittle failure steel: Ap >= 0, with fptk > 0 when tendons are counted");
-  constexpr double kShare = 0.4, kCap = 500e6;  // dsigma_p = min(0,4 fptk, 500 MPa)
+  constexpr double kShare = 0.4, kCap = 500e6;
   const double tendons = Ap > 0 ? Ap * std::min(kShare * fptk, kCap) : 0.0;
   return std::max(0.0, (M_rep / z - tendons) / fyk);
 }
@@ -99,7 +94,6 @@ double brittle_failure_steel(double M_rep, double z, double fyk, double Ap, doub
 double ultimate_lever_arm(const RcPolySection& s, double omega, double NEd, double theta) {
   const SectionDesign r = moment_resistance(s, omega, NEd, theta);
   require(r.feasible, "ultimate lever arm: no ultimate plane carries NEd with a moment along theta");
-  // the concrete alone under the ultimate plane
   RcPolySection concrete = s;
   concrete.bars.clear();
   concrete.tendons.clear();
@@ -110,7 +104,6 @@ double ultimate_lever_arm(const RcPolySection& s, double omega, double NEd, doub
     if (force > 0) T += force * Vec3(1.0, b.z, -b.y);
   }
   require(C(0) < 0 && T(0) > 0, "ultimate lever arm: no compressed concrete or no stretched bar on the ultimate plane");
-  // points of application (y, z) = (-Mz / N, My / N)
   const Vec2 at_c(-C(2) / C(0), C(1) / C(0)), at_t(-T(2) / T(0), T(1) / T(0));
   return (at_t - at_c).norm();
 }
@@ -133,28 +126,25 @@ CrackWidth crack_width_of(double sigma_s, double As, double Ap, double Ac_eff, d
   r.Ap = Ap;
   if (Ap > 0 && p.xi > 0) {
     require(As == 0 || positive(p.tendon_dia), "crack width: tendons counted beside bars need their diameter");
-    r.xi1 = std::sqrt(As > 0 ? p.xi * p.bar_dia / p.tendon_dia : p.xi);  // (7.5)
+    r.xi1 = std::sqrt(As > 0 ? p.xi * p.bar_dia / p.tendon_dia : p.xi);
   }
-  r.rho_p_eff = (As + (p.xi1_squared ? r.xi1 * r.xi1 : r.xi1) * Ap) / Ac_eff;  // (7.10)
-  r.d_eps = 0.6 * sigma_s / Es;                                                // floor of (7.9)
+  r.rho_p_eff = (As + (p.xi1_squared ? r.xi1 * r.xi1 : r.xi1) * Ap) / Ac_eff;
+  r.d_eps = 0.6 * sigma_s / Es;
   if (r.rho_p_eff > 0)
     r.d_eps = std::max(r.d_eps, (sigma_s - p.kt * p.fct_eff / r.rho_p_eff * (1 + p.alpha_e * r.rho_p_eff)) / Es);
   r.wide_spacing = r.rho_p_eff == 0 || p.spacing > 5 * (p.cover + p.bar_dia / 2);
   if (r.wide_spacing) {
     require(positive(h_minus_x), "crack width: stretched depth h - x > 0 for Expr. (7.14)");
-    r.s_r_max = 1.3 * h_minus_x;  // (7.14)
+    r.s_r_max = 1.3 * h_minus_x;
   } else {
-    r.s_r_max = p.k3 * p.cover + p.k1 * p.k2 * p.k4 * p.bar_dia / r.rho_p_eff;  // (7.11)
+    r.s_r_max = p.k3 * p.cover + p.k1 * p.k2 * p.k4 * p.bar_dia / r.rho_p_eff;
   }
-  r.wk = r.s_r_max * r.d_eps;  // (7.8)
+  r.wk = r.s_r_max * r.d_eps;
   return r;
 }
 
 namespace {
 
-// Signed area of a ring within the half-plane p.u >= level (Sutherland-
-// Hodgman against one line: exact for any simple ring, a void comes out
-// negative).
 double area_beyond(const std::vector<Vec2>& ring, const Vec2& u, double level) {
   std::vector<Vec2> kept;
   for (std::size_t i = 0; i < ring.size(); ++i) {
@@ -171,7 +161,7 @@ double area_beyond(const std::vector<Vec2>& ring, const Vec2& u, double level) {
   return twice / 2;
 }
 
-}  // namespace
+}
 
 CrackWidth crack_width(const RcPolySection& s, double Ecm, const Vec3& action, const PassiveSteel& bars,
                        const CrackWidthParams& p) {
@@ -186,8 +176,8 @@ CrackWidth crack_width(const RcPolySection& s, double Ecm, const Vec3& action, c
   require(eps_max > 0, "crack width: the action leaves the section compressed everywhere");
   require(eps_min < 0, "crack width: the action stretches the section everywhere (use crack_width_of)");
   const Vec2 gradient(-state.plane.kz, state.plane.ky);
-  const double slope = gradient.norm();  // strain per unit depth, > 0 between the two signs
-  const Vec2 u = gradient / slope;       // towards the stretched face
+  const double slope = gradient.norm();
+  const Vec2 u = gradient / slope;
   double low = kInf, high = -kInf;
   for (const auto& ring : s.rings)
     for (const Vec2& v : ring) {
@@ -196,16 +186,13 @@ CrackWidth crack_width(const RcPolySection& s, double Ecm, const Vec3& action, c
     }
   CrackWidth geometry;
   geometry.h = high - low;
-  geometry.x = -state.plane.e0 / slope - low;  // the strain e0 + slope (p.u) vanishes there
+  geometry.x = -state.plane.e0 / slope - low;
 
-  // the stretched bonded steels: bars first, the bonded tendons without any
   struct Stretched {
     double level = 0, area = 0, stress = 0;
     bool tendon = false;
   };
   std::vector<Stretched> steels;
-  // (a steel is read by the strain of the plane at its level: the stress
-  // variation from the zero strain of the concrete there, §7.3.4(1))
   for (std::size_t i = 0; i < state.bar_stress.size(); ++i) {
     const double strain = state.plane.at(s.bars[i].y, s.bars[i].z);
     if (strain > 0)
@@ -218,14 +205,13 @@ CrackWidth crack_width(const RcPolySection& s, double Ecm, const Vec3& action, c
   }
   double area = 0, moment = 0, sigma_s = 0;
   for (const Stretched& b : steels) {
-    if (b.tendon == bars_stretched) continue;  // the bars rule when some are stretched, else the tendons
+    if (b.tendon == bars_stretched) continue;
     area += b.area;
     moment += b.area * b.level;
     sigma_s = std::max(sigma_s, b.stress);
   }
   require(area > 0, "crack width: no bonded steel in the stretched zone");
   geometry.d = moment / area - low;
-  // h / 2 never rules here: with a compressed zone, (h - x) / 3 < h / 3
   geometry.hc_ef = std::min(2.5 * (geometry.h - geometry.d), (geometry.h - geometry.x) / 3);
   const double band = high - geometry.hc_ef;
   double Ac_eff = 0, As = 0, Ap = 0;
@@ -242,4 +228,4 @@ CrackWidth crack_width(const RcPolySection& s, double Ecm, const Vec3& action, c
   return r;
 }
 
-}  // namespace keta::ec2
+}

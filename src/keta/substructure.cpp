@@ -1,4 +1,5 @@
 #include "keta/substructure.h"
+#include "keta/errors.h"
 
 #include <map>
 #include <set>
@@ -8,7 +9,6 @@
 namespace keta {
 
 namespace {
-// P^t A Q for index lists (dense)
 MatX block(const SpMat& A, const std::vector<int>& rows, const std::vector<int>& cols) {
   std::vector<int> cpos(static_cast<std::size_t>(A.cols()), -1), rpos(static_cast<std::size_t>(A.rows()), -1);
   for (std::size_t j = 0; j < cols.size(); ++j) cpos[static_cast<std::size_t>(cols[j])] = static_cast<int>(j);
@@ -34,7 +34,7 @@ SpMat sparse_block(const SpMat& A, const std::vector<int>& idx) {
   out.setFromTriplets(t.begin(), t.end());
   return out;
 }
-}  // namespace
+}
 
 SubstructuredModal solve_modal_substructured(const Model& model, const std::vector<Substructure>& subs,
                                              const std::vector<Id>& masters, const ModalOptions& opt) {
@@ -51,8 +51,6 @@ SubstructuredModal solve_modal_substructured(const Model& model, const std::vect
   const SpMat M = assemble_mass(model, asm_, opt.lumped_mass);
   require(M.nonZeros() > 0, "substructuring: model has no mass");
 
-  // owner of each node: -1 untouched, s >= 0 one substructure, -2 shared /
-  // residual / master
   const int nn = static_cast<int>(model.nodes.size());
   std::vector<int> owner(static_cast<std::size_t>(nn), -1);
   auto touch = [&](Id node, int s) {
@@ -84,7 +82,7 @@ SubstructuredModal solve_modal_substructured(const Model& model, const std::vect
   }
   for (std::size_t i = 0; i < model.shells.size(); ++i)
     for (Id n : model.shells[i].n) touch(n, shell_sub[i] < 0 ? -2 : shell_sub[i]);
-  for (const Continuum& c : model.continua)  // continua stay in the residual structure
+  for (const Continuum& c : model.continua)
     for (Id n : c.n) touch(n, -2);
   for (const ElasticLink& l : model.links) {
     touch(l.ni, -2);
@@ -130,7 +128,6 @@ SubstructuredModal solve_modal_substructured(const Model& model, const std::vect
     SubstructureInfo info;
     info.n_interior = static_cast<int>(I.size());
     const SpMat Kii = sparse_block(K, I), Mii = sparse_block(M, I);
-    // the boundary DOFs this substructure couples to
     std::set<int> bset;
     std::vector<char> inI(static_cast<std::size_t>(d.n_free), 0);
     for (int f : I) inI[static_cast<std::size_t>(f)] = 1;
@@ -166,7 +163,7 @@ SubstructuredModal solve_modal_substructured(const Model& model, const std::vect
         info.fixed_interface_hz.push_back(1 / std::sqrt(p.mu) / (2 * kPi));
         ++kept;
       }
-      require(kept == subs[s].n_modes, "substructuring: fixed-interface modes not converged");
+      require_converged(kept == subs[s].n_modes, "substructuring: fixed-interface modes not converged");
     }
     out.subs.push_back(std::move(info));
   }
@@ -182,4 +179,4 @@ SubstructuredModal solve_modal_substructured(const Model& model, const std::vect
   return out;
 }
 
-}  // namespace keta
+}

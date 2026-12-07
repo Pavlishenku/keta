@@ -1,4 +1,5 @@
 #include "keta/phasing.h"
+#include "keta/errors.h"
 
 #include <algorithm>
 #include <array>
@@ -7,6 +8,7 @@
 #include <cstdlib>
 #include <cstdio>
 #include <chrono>
+#include <iterator>
 #include <limits>
 #include <map>
 #include <tuple>
@@ -23,14 +25,11 @@
 #include "keta/hereditary.h"
 #include "keta/matlaws.h"
 #include "keta/shell_tendon.h"
+#include "keta/legacy_cables.h"
 
 namespace keta {
 
 namespace {
-// Bar loads with the same support — bar, kind, frame, abscissae — summed into
-// one: the equivalent loads of many tendons share their spans (the same
-// uniform subdivision of each bar), and every station of a recovery runs
-// over the loads of its bar. Exact by superposition (round-off aside).
 struct MergeKey {
   Id bar;
   int kind, frame;
@@ -38,7 +37,7 @@ struct MergeKey {
   double a, b;
   bool operator==(const MergeKey& o) const {
     return bar == o.bar && kind == o.kind && frame == o.frame && relative == o.relative && a == o.a &&
-           b == o.b;  // -0.0 == 0.0, as the ordered key compared them
+           b == o.b;
   }
 };
 struct MergeKeyHash {
@@ -46,7 +45,7 @@ struct MergeKeyHash {
     std::size_t h = std::hash<Id>()(k.bar);
     auto mix = [&h](std::size_t v) { h ^= v + 0x9e3779b97f4a7c15ULL + (h << 6) + (h >> 2); };
     mix(static_cast<std::size_t>(k.kind * 8 + k.frame * 2 + (k.relative ? 1 : 0)));
-    mix(std::hash<double>()(k.a));  // std::hash<double>: 0.0 and -0.0 alike
+    mix(std::hash<double>()(k.a));
     mix(std::hash<double>()(k.b));
     return h;
   }
@@ -54,9 +53,6 @@ struct MergeKeyHash {
 std::vector<Load> merge_bar_loads(const std::vector<Load>& in) {
   std::vector<Load> out;
   out.reserve(in.size());
-  // hashed (the creep and loss loads of a long history run into the tens of
-  // thousands per increment); the merge order is the order of first
-  // occurrence, the sums in input order — as with the ordered map before
   std::unordered_map<MergeKey, std::size_t, MergeKeyHash> at;
   at.reserve(in.size());
   for (const Load& l : in) {
@@ -83,28 +79,12 @@ std::vector<Load> merge_bar_loads(const std::vector<Load>& in) {
   return out;
 }
 
-// ---------------- rate-type creep memory (CreepEngine::Kelvin) ----------------
-//
-// Boltzmann superposition (McHenry 1943; Bazant & Wu 1974): the delayed strain
-// of an aging linear-viscoelastic bar under a staircase stress history is the
-// SUM over loading events of the step responses J(t, t_event) * dsigma_event.
-// Each event therefore gets its OWN Kelvin chain, fitted at the age of that
-// event, carrying the stress increment of that event; the total creep strain
-// of an interval is the sum of every event chain's advance.
-
-// A generalized-stress increment (N/A, My/Iy, Mz/Iz — three independent scalar
-// laws, the elastic section response being s = E * e component-wise) applied
-// at one date, carried by one chain fitted at that date.
 struct CreepEvent {
   std::shared_ptr<const KelvinChain> chain;
   std::array<KelvinState, 3> state;
-  double scale = 1.0;  // non-linear creep factor of the event (ConcreteLaw::nonlinear_fcm)
+  double scale = 1.0;
 };
 
-// Creep memory of ONE station of a bar (the stress varies along the bar, so
-// each station carries its own history).
-// A loading event of the exact superposition (CreepEngine::Exact): the
-// generalized stress step, its age and the modulus phi is referred to there.
 struct ExactEvent {
   double t = 0, e_ref = 1, scale = 1;
   std::array<double, 3> ds{0.0, 0.0, 0.0};
@@ -112,27 +92,29 @@ struct ExactEvent {
 struct StationCreep {
   std::vector<CreepEvent> events;
   std::vector<ExactEvent> exact;
-  // Total generalized stress the events carry; the difference between the
-  // current stress and `carried` at an interval start is the new increment.
   std::array<double, 3> carried{0.0, 0.0, 0.0};
+  std::vector<std::vector<ExactEvent>> fibre_events;
+  std::vector<double> fibre_carried;
 };
 
-// ---------------- ST1's incremental method (CreepEngine::St1) ----------------
-// State of one section fibre (see keta/phasing.h, CreepEngine::St1): the
-// stress it carries, the amplitude S = sum dsigma_j A(t_j) / E_ref(t_j) of its
-// steps, its creep strain e, and the branch it runs on.
-struct St1Fibre {
+struct LegacyFibre {
   double sigma = 0, S = 0, e = 0;
-  double smax = 0;  // largest |stress| seen: the scale of a significant step
+  double smax = 0;
   enum class Mode { Virgin, Loading, Recovery } mode = Mode::Virgin;
-  double te = 0;                       // Loading: equivalent duration [days]
-  double e1 = 0, target = 0;           // Recovery: start strain, target
-  double t_ref = -1;                   // first loading age: the time function's
-  bool reversal = false;               // reversal jump: recover towards S next
+  double te = 0;
+  double e1 = 0, target = 0;
+  double t_ref = -1;
+  bool reversal = false;
 };
 
-// The time-dependent law of an aging concrete: the generic `concrete_law`
-// when set, else the EC2 laws of `concrete` referenced to `Material::E`.
+double relax_end(const TendonLosses& l, double t_tension, double teb, double t1, double t2, bool legacy_rule,
+                 double step0) {
+  if (l.relax_seuil_h <= 0 || t2 <= t1) return t2;
+  const double cap = t_tension - teb + l.relax_seuil_h / 24.0;
+  if (legacy_rule) return step0 >= cap ? t1 : t2;
+  return std::max(t1, std::min(t2, cap));
+}
+
 bool aging(const Material& m) { return m.concrete_law || m.concrete; }
 double law_phi(const Material& m, double t, double t0) {
   return m.concrete_law ? m.concrete_law->phi(t, t0) : ec2_phi(t, t0, *m.concrete);
@@ -143,12 +125,6 @@ double law_E_ref(const Material& m, double t0) {
 double law_shrinkage(const Material& m, double t) {
   return m.concrete_law ? m.concrete_law->shrinkage(t) : ec2_shrinkage(t, *m.concrete);
 }
-// J(t, t0) = 1/E + phi(t, t0)/E_ref(t0): the instantaneous term is the model's
-// own constant modulus, as the bar stiffness uses it.
-// Shrinkage increment of an interval [t1, t2] of a member cast at `cast`:
-// the law counted from the age of 0.5 day on (S(a) = 0 below), on the TRUE
-// ages — the ages clamped for the creep coefficient (a1 >= 0.5, a2 > a1)
-// would count S(0.5) once more on every sub-step ending before 0.5 day.
 double shrinkage_increment(const Material& m, double t1, double t2, double cast, double shift = 0.0) {
   auto S = [&](double age) { return age > 0.5 ? law_shrinkage(m, age - shift) : 0.0; };
   return S(t2 - cast) - S(t1 - cast);
@@ -160,19 +136,8 @@ ComplianceFn law_compliance(const Material& m) {
   return [law, E](double t, double t0) { return 1.0 / E + law->phi(t, t0) / law->E_ref(t0); };
 }
 
-// Event threshold: a stress-component change below 1e-8 of max(|new|, |carried|)
-// is folded into the LATEST chain instead of spawning one. 1e-8 is invisible
-// next to the >= 0.5 % chain fit error, yet far above increment-solve roundoff
-// (~1e-15 relative), so pure interval subdivision never spawns a chain and the
-// telescoping property of the exponential algorithm is preserved.
 constexpr double kKelvinEventRelTol = 1e-8;
 
-// Shared NNLS fits: one per (material id, quantized loading age). All bars of
-// one material loaded at one phase date share a single fit. The age is
-// quantized on a log grid of 4096 steps per decade (0.056 % resolution — far
-// below the fit error, so snapping the fit age to the grid representative is
-// harmless) and the fit is made AT the representative age, which makes the
-// cache deterministic regardless of bar order.
 struct KelvinFitCache {
   std::map<std::pair<Id, long long>, std::shared_ptr<const KelvinChain>> chains;
   int fits = 0;
@@ -185,9 +150,6 @@ struct KelvinFitCache {
     double age_rep = std::pow(10.0, static_cast<double>(q) / 4096.0);
     KelvinFitOptions ko;
     ko.n_units = n_units;
-    // keep the retardation window pinned at 1e-2 .. 1e5 days whatever the
-    // unit count (8 units -> the 1-decade default spacing, bit-identical to
-    // the historical grid; 16 -> half-decade, fit < 0.1 %)
     ko.decades = 7.0 / std::max(1, n_units - 1);
     auto c = std::make_shared<KelvinChain>(
         fit_kelvin_chain(law_compliance(mat), age_rep, ko));
@@ -198,43 +160,39 @@ struct KelvinFitCache {
 };
 
 struct TendonState {
-  double frac_applied = 0;  // sum of jack fractions
-  double frac_eff = 0;      // after elastic/creep-coupled losses
+  double frac_applied = 0;
+  double frac_eff = 0;
   bool live = false;
-  double t_tension = 0;  // date of the last tensioning action [days]
-  double sigma_pi = 0;   // effective tendon stress just after it [Pa] (relaxation base)
-  double relax_cum = 0;  // relaxation cumulated since then [Pa] (BPEL equivalent time)
-  bool on_bed = false;   // pretension strand held by its bed (TensionAction::Mode::Bed)
-  bool unbonded = false; // tensioned NON INJECTE and not grouted yet (TensionAction::unbonded)
-  // Phase::inject_partial: the grouted intervals [s0, s1] of an unbonded
-  // tendon (bonded there, sliding elsewhere)
+  double t_tension = 0;
+  double sigma_pi = 0;
+  double relax_cum = 0;
+  bool on_bed = false;
+  bool unbonded = false;
   std::vector<std::pair<double, double>> grouted;
-  // PhasingOptions::local_losses: force lost at each point of the tendon's
-  // grid (TendonGrid), and the BPEL relaxation cumulated there
   std::vector<double> L, relax_k;
 };
 
-// The stations of a tendon's chain bars along its arc (between its anchors):
-// where the local losses are evaluated and kept.
 struct TendonGrid {
-  std::vector<double> s, shape, ey, ez;  // arc abscissa, jack-profile force, eccentricities
+  std::vector<double> s, shape, ey, ez;
   std::vector<Id> bar;
-  std::vector<std::size_t> st;           // station index in the bar's record
-  // per point, filled at the first loss pass: the bar, its dense index and
-  // the section at the station (the hot loss loop then does no lookup)
+  std::vector<std::size_t> st;
   bool cached = false;
   std::vector<const Bar*> bp;
   std::vector<int> bix;
   std::vector<double> x;
   std::vector<SectionProps> props;
+  bool vertices = false;
+  std::vector<Vec3> vx;
+  std::vector<std::size_t> vbi;
+  std::vector<double> vxl;
+  std::vector<int> vnode;
+  std::vector<double> vchord, vc;
 };
 
-// Mean force of a tendon's friction / draw-in profile over its anchored
-// length: the reference that turns a jack fraction into a mean steel stress.
 double profile_mean_force(const ForceProfile& fp, const Tendon& t) {
   double area = 0, len = 0;
   for (std::size_t i = 1; i < fp.s.size(); ++i) {
-    if (fp.P[i - 1] <= 0 || fp.P[i] <= 0) continue;  // outside the anchors
+    if (fp.P[i - 1] <= 0 || fp.P[i] <= 0) continue;
     double ds = fp.s[i] - fp.s[i - 1];
     area += 0.5 * (fp.P[i - 1] + fp.P[i]) * ds;
     len += ds;
@@ -242,7 +200,6 @@ double profile_mean_force(const ForceProfile& fp, const Tendon& t) {
   return len > 0 ? area / len : t.jack_force;
 }
 
-// Zero-shaped full-layout result.
 CaseResult zero_result(const Model& model, int stations,
                        const std::map<Id, std::vector<double>>* stations_abs,
                        const std::vector<Support>& more) {
@@ -253,20 +210,19 @@ CaseResult zero_result(const Model& model, int stations,
     r.shells[i].shell = model.shells[i].id;
     r.shells[i].slab = model.shells[i].slab;
   }
-  // one record per supported node, in order of first occurrence
   std::unordered_set<Id> seen;
   seen.reserve(model.supports.size() + more.size());
   std::vector<Support> all = model.supports;
   all.insert(all.end(), more.begin(), more.end());
   for (const Support& s : all) {
-    if (s.implicit) continue;  // modelling restraint: no reaction reported
+    if (s.implicit) continue;
     if (!seen.insert(s.node).second) continue;
     r.reactions.push_back({s.node, Vec6::Zero()});
   }
   r.bars.resize(model.bars.size());
   for (std::size_t i = 0; i < model.bars.size(); ++i) {
     r.bars[i].bar = model.bars[i].id;
-    if (stations_abs) {  // the static solve's own abscissae (StaticOptions::stations_abs)
+    if (stations_abs) {
       auto it = stations_abs->find(model.bars[i].id);
       if (it != stations_abs->end() && !it->second.empty()) {
         for (double x : it->second) {
@@ -291,10 +247,7 @@ CaseResult zero_result(const Model& model, int stations,
 
 void accumulate(CaseResult& acc, const Model& model, const CaseResult& inc,
                 const Model& work) {
-  // node displacements: same node set
   for (std::size_t i = 0; i < acc.node_disp.size(); ++i) acc.node_disp[i] += inc.node_disp[i];
-  // reactions: match by node id (indexed: the support count of a long deck
-  // squared, at every increment, is not negligible)
   {
     std::unordered_map<Id, std::size_t> ix;
     ix.reserve(inc.reactions.size());
@@ -304,8 +257,6 @@ void accumulate(CaseResult& acc, const Model& model, const CaseResult& inc,
       if (hit != ix.end()) ra.R += inc.reactions[hit->second].R;
     }
   }
-  // bars: match by id (ids are unique) through an index of the increment —
-  // a quadratic search here dominated the long creep histories
   std::unordered_map<Id, std::size_t> inc_ix;
   inc_ix.reserve(inc.bars.size());
   for (std::size_t q = 0; q < inc.bars.size(); ++q) inc_ix.emplace(inc.bars[q].bar, q);
@@ -326,7 +277,6 @@ void accumulate(CaseResult& acc, const Model& model, const CaseResult& inc,
       a.defl += b.defl;
       a.rot += b.rot;
     }
-    // soil pressure of a bedded bar (keta/bef.h)
     if (!bi.soil_p.empty()) {
       ba.soil_p.resize(ba.stations.size(), Vec3::Zero());
       ba.soil_m.resize(ba.stations.size(), 0.0);
@@ -336,19 +286,12 @@ void accumulate(CaseResult& acc, const Model& model, const CaseResult& inc,
       }
     }
   }
-  // elastic links: match by id
   for (auto& la : acc.links)
     for (const LinkResult& li : inc.links)
       if (li.link == la.link) {
         la.deformation += li.deformation;
         la.force += li.force;
       }
-  // Facet shells: ACTIVE FROM THE FIRST PHASE by design (a phase plan names
-  // BARS; slabs are cast with the initial layout — activating shells per phase
-  // is out of scope and would need its own stress-free-cast bookkeeping).
-  // Every working model carries the full shell set, so the records are
-  // index-parallel: superpose the eight tensor components, then RECOMPUTE the
-  // principals (never combine principals linearly).
   for (std::size_t s = 0; s < acc.shells.size(); ++s) {
     ShellResultants& a = acc.shells[s].r;
     const ShellResultants& b = inc.shells[s].r;
@@ -366,7 +309,6 @@ void accumulate(CaseResult& acc, const Model& model, const CaseResult& inc,
   (void)work;
 }
 
-// every superposable field of a result times f (what accumulate adds)
 void scale_result(CaseResult& r, double f) {
   for (Vec6& v : r.node_disp) v *= f;
   for (Reaction& q : r.reactions) q.R *= f;
@@ -396,32 +338,59 @@ void scale_result(CaseResult& r, double f) {
   }
 }
 
-// per tendon: the loads of a unit loss at each node of its grid
 struct LossBasis {
   bool built = false, ok = false;
   std::vector<double> s;
   std::vector<std::vector<Load>> loads;
-  // per node, the loads its unit loss actually touches (index, F, M, F2, M2)
   struct Nz {
     std::size_t q;
     Vec3 F, M, F2, M2;
   };
   std::vector<std::vector<Nz>> nz;
-  std::vector<Load> zero;  // loads.front() with zero forces: the sum's start
-  std::vector<int> bix;    // dense index of each load's bar
+  std::vector<Load> zero;
+  std::vector<int> bix;
 };
 
-// Pseudo-plastic soil (PhasingOptions::pse): per bar, the committed state
-// of each force component of its bed (kBedFx / kBedFy / kBedFz; kBedMx stays
-// elastic), the sign of a capped reaction, and per station the local
-// displacement since the bar's activation and the soil pressure it carries.
+struct LossSet {
+  struct Local {
+    const Tendon* t;
+    std::vector<double> dL;
+  };
+  struct Mean {
+    const Tendon* t;
+    double dfrac;
+  };
+  std::vector<Local> local;
+  std::vector<Mean> mean;
+  std::unordered_map<Id, std::size_t> at_local, at_mean;
+  bool empty() const { return local.empty() && mean.empty(); }
+  void add_local(const Tendon& t, std::vector<double> dL) {
+    auto [it, fresh] = at_local.try_emplace(t.id, local.size());
+    if (fresh) {
+      local.push_back({&t, std::move(dL)});
+      return;
+    }
+    std::vector<double>& acc = local[it->second].dL;
+    if (acc.size() < dL.size()) acc.resize(dL.size(), 0.0);
+    for (std::size_t k = 0; k < dL.size(); ++k) acc[k] += dL[k];
+  }
+  void add_mean(const Tendon& t, double dfrac) {
+    auto [it, fresh] = at_mean.try_emplace(t.id, mean.size());
+    if (fresh) mean.push_back({&t, dfrac});
+    else mean[it->second].dfrac += dfrac;
+  }
+  void add(const LossSet& o) {
+    for (const Local& l : o.local) add_local(*l.t, l.dL);
+    for (const Mean& m : o.mean) add_mean(*m.t, m.dfrac);
+  }
+};
+
 struct PseBar {
   const BarSoil* soil = nullptr;
   std::array<BedState, kBedComps> st{};
   std::array<double, kBedComps> sign{};
   std::vector<std::array<double, kBedComps>> u, p;
 };
-// the modulus of component c at abscissa x (the zone holding x)
 double pse_k(const BarSoil& bs, int c, double x) {
   const SoilZone* z = &bs.zones.back();
   for (const SoilZone& zz : bs.zones)
@@ -438,16 +407,12 @@ double station_u(const Station& s, int c) {
   return c == kBedFx ? s.defl.x() : c == kBedMx ? s.rot.x() : c == kBedFy ? s.defl.y()
                                                                        : s.defl.z();
 }
-// the soil pressure of component c at station q under state `st`, `sg` and
-// displacement `uq`
 double pse_p(const PseBar& pb, int c, BedState st, double sg, double x, double uq) {
   if (st == BedState::Inactive) return 0.0;
   if (st == BedState::Capped) return sg * pse_ff(*pb.soil->plastic, c);
   return pse_k(*pb.soil, c, x) * uq;
 }
 
-// Two tendons with the same trace, chain, anchors and loss data — everything
-// the equivalent loads, the force profile and the losses are computed from.
 bool same_segment(const PolySegment& a, const PolySegment& b) {
   return a.s0 == b.s0 && a.s1 == b.s1 && a.cy == b.cy && a.cz == b.cz && a.exact == b.exact &&
          a.p[0] == b.p[0] && a.p[1] == b.p[1] && a.p[2] == b.p[2] && a.p[3] == b.p[3] &&
@@ -509,7 +474,6 @@ bool same_bar(const Bar& a, const Bar& b) {
   return true;
 }
 
-// KETA_TIMING: where a phasing spends its time
 struct PhTimer {
   double solve = 0, creep = 0, loss = 0, t_merge = 0, t_lower = 0, t_back = 0, t_recover = 0;
   long nsolve = 0, nk1 = 0, nk1it = 0, ngrid = 0;
@@ -526,8 +490,6 @@ struct PhTimer {
   }
 };
 
-// The stations of the layout a tendon's local-loss grid runs over (the chain
-// bars' records of `layout`).
 TendonGrid build_grid(const Model& model, const Tendon& t, const ForceProfile& fp,
                       const CaseResult& layout) {
   TendonGrid g;
@@ -541,7 +503,7 @@ TendonGrid build_grid(const Model& model, const Tendon& t, const ForceProfile& f
     const BarResult& br = layout.bars[static_cast<std::size_t>(model.bar_index(b.id))];
     const std::size_t n = br.stations.size();
     for (std::size_t q = 0; q < n; ++q) {
-      const std::size_t k = flip ? n - 1 - q : q;  // ascending along the chain
+      const std::size_t k = flip ? n - 1 - q : q;
       const double s = s0 + (flip ? Lb - br.stations[k].x : br.stations[k].x);
       if (s < sb - 1e-9 || s > se + 1e-9) continue;
       g.s.push_back(s);
@@ -556,7 +518,75 @@ TendonGrid build_grid(const Model& model, const Tendon& t, const ForceProfile& f
   return g;
 }
 
-}  // namespace
+TendonGrid build_vertex_grid(const Model& model, const Tendon& t, const ForceProfile& fp,
+                             const PhasingOptions::TendonVertices& v) {
+  TendonGrid g;
+  g.vertices = true;
+  const std::size_t nb = t.bars.size();
+  std::vector<double> s0(nb, 0.0), L(nb, 0.0);
+  double acc = 0;
+  for (std::size_t bi = 0; bi < nb; ++bi) {
+    s0[bi] = acc;
+    L[bi] = model.bar_chord_length(model.bar(t.bars[bi]));
+    acc += L[bi];
+  }
+  const double tol = 1e-7 * std::max(1.0, acc);
+  for (std::size_t k = 0; k < v.s.size(); ++k) {
+    const double s = v.s[k];
+    std::size_t bi = 0;
+    for (std::size_t j = 0; j < nb; ++j)
+      if (s >= s0[j] - tol) bi = j;
+    const Bar& b = model.bar(t.bars[bi]);
+    const bool flip = bi < t.flips.size() && t.flips[bi];
+    const double xs = std::clamp(s - s0[bi], 0.0, L[bi]);
+    int node = -1;
+    if (xs <= tol) node = model.node_index(flip ? b.nj : b.ni);
+    if (xs >= L[bi] - tol) node = model.node_index(flip ? b.ni : b.nj);
+    g.s.push_back(s);
+    g.shape.push_back(fp.at(s));
+    g.ey.push_back(v.x[k].y());
+    g.ez.push_back(v.x[k].z());
+    g.bar.push_back(b.id);
+    g.st.push_back(0);
+    g.vx.push_back(v.x[k]);
+    g.vbi.push_back(bi);
+    g.vxl.push_back(flip ? L[bi] - xs : xs);
+    g.vnode.push_back(node);
+  }
+  auto tangent = [&](double sx) {
+    Vec3 d(1.0, tendon_dey(t, sx), tendon_dez(t, sx));
+    return Vec3(d / d.norm());
+  };
+  const std::size_t nch = v.s.size() - 1;
+  if (v.chord.size() == nch && v.c.size() == nch) {
+    g.vchord = v.chord;
+    g.vc = v.c;
+    return g;
+  }
+  for (std::size_t k = 0; k + 1 < v.s.size(); ++k) {
+    const double l = (v.x[k + 1] - v.x[k]).norm(), h = v.s[k + 1] - v.s[k];
+    const Vec3 ta = tangent(v.s[k] + 1e-9 * h), tb = tangent(v.s[k + 1] - 1e-9 * h);
+    const double da = std::atan2(ta.cross(tb).norm(), ta.dot(tb));
+    bool free_run = false;
+    for (const auto& [f0, f1] : t.free_runs)
+      free_run = free_run || (v.s[k] >= f0 - 1e-9 && v.s[k + 1] <= f1 + 1e-9);
+    const double rub = free_run ? 0.0 : l;
+    g.vchord.push_back(l);
+    g.vc.push_back(std::exp(-(t.losses.mu * (da + t.losses.k * rub) + t.losses.phi_abs * rub)));
+  }
+  return g;
+}
+
+TendonGrid make_grid(const Model& model, const Tendon& t, const ForceProfile& fp,
+                     const CaseResult& layout, const PhasingOptions& opt) {
+  if (opt.legacy_cables && opt.tendon_vertices_fn) {
+    const PhasingOptions::TendonVertices v = opt.tendon_vertices_fn(model, t);
+    if (v.s.size() >= 2 && v.x.size() == v.s.size()) return build_vertex_grid(model, t, fp, v);
+  }
+  return build_grid(model, t, fp, layout);
+}
+
+}
 
 bool equal_support(const Support& a, const Support& b) {
   if (a.node != b.node || a.fixed != b.fixed || a.spring != b.spring || a.implicit != b.implicit ||
@@ -576,18 +606,11 @@ FactorCache::Stats PhasedFactorCache::stats() const {
   return agg;
 }
 
-// ============================================================ the session --
 struct PhasingSession::Impl {
   Model model;
   PhasingOptions opt;
-  // The working models copy this one: the model without its load cases,
-  // combinations, tendons (the plan lowers them itself through its
-  // TensionActions; a tendon running into bars cast later would not even
-  // validate on a substructure) and bars (each phase's active ones).
   Model model_lite;
   PhTimer ph_timer;
-  // phi(t, t0) of a material is a pure function, evaluated for every
-  // station and every past stress event of the superposition: memoised
   struct PhiKey {
     const Material* m;
     double t, t0;
@@ -608,29 +631,16 @@ struct PhasingSession::Impl {
     return it->second;
   }
 
-  // ---- the state carried from phase to phase ----
   std::set<Id> active_bars;
-  // the same set by dense bar index (hot loops: one load at a time), kept in
-  // step with every insert / erase of active_bars
   std::vector<char> active_ix;
   std::vector<Support> active_supports;
-  // degree of each node in the active structure: active bars at the node +
-  // non-implicit active supports there (Phase::activate_rel asks whether a
-  // node already belongs to the structure)
   std::unordered_map<Id, int> struct_deg;
-  // every support the plans run so far add (the reaction slots of master)
   std::vector<Support> plan_supports;
-  std::unordered_set<Id> reaction_nodes;  // the nodes master.reactions records
-  // Full-layout master state (reactions of every support the plans add too).
+  std::unordered_set<Id> reaction_nodes;
   CaseResult master;
-  std::vector<Vec12> bar_nodal_acc;  // global frame, by dense bar index
-  // node-to-node links: the active ones, and each elastic link's accumulated
-  // nodal forces (global, spring-back on deactivation)
+  std::vector<Vec12> bar_nodal_acc;
   std::set<Id> active_links, active_rigid;
   std::map<Id, Vec12> link_nodal_acc;
-  // composite bars (keta/composite.h): per bar, per part — active, casting
-  // date, the accumulated resultants (N, My, Mz about the part's own
-  // centroid) per station of master, the exact creep memory per station
   struct PartState {
     bool active = false;
     double cast = 0;
@@ -639,24 +649,11 @@ struct PhasingSession::Impl {
   };
   std::map<Id, std::vector<PartState>> parts;
   std::set<std::pair<Id, int>> deferred_parts;
-  // The creep step of the parts about to be solved (one sub-step of the
-  // interval), per composite bar. Step-by-step method with the stress
-  // increment of the step applied at its start (Bazant 1972, first order in
-  // the log-time steps, unconditionally stable): over [a1, a2] the strain of
-  // a part is
-  //     d_eps = d_sigma / E + d_sigma phi(a2, a1) / E_ref(a1) + d_hist,
-  // d_hist the creep over the step of every earlier stress event (and the
-  // free shrinkage), so the part answers the step with the effective modulus
-  //     E_eff = 1 / (1 / E + phi(a2, a1) / E_ref(a1))
-  // to the strain beyond d_hist; its d_sigma is then an event at a1. (The
-  // explicit variant — d_sigma crept from the next step on — oscillates
-  // once phi(a2, a1) of a part almost fully restrained by the others, the
-  // slab's own bending, exceeds 2.)
   struct CompPending {
-    std::vector<std::vector<std::array<double, 3>>> part;  // d_hist: part -> station
-    std::vector<std::array<double, 3>> star;               // member imposed strains: station
-    std::vector<double> E;                                 // moduli of the step (E_eff of the aging parts)
-    std::vector<char> creeps;                              // part takes an event at a1
+    std::vector<std::vector<std::array<double, 3>>> part;
+    std::vector<std::array<double, 3>> star;
+    std::vector<double> E;
+    std::vector<char> creeps;
     std::vector<double> a1, e_ref;
   };
   std::map<Id, CompPending> comp_pending;
@@ -673,8 +670,6 @@ struct PhasingSession::Impl {
       ps[i].res.assign(n, Vec3::Zero());
     }
   }
-  // the moduli of a composite bar's parts (0 = not cast); those of the
-  // pending creep step while one is being solved
   std::vector<double> part_E(Id b) const {
     const auto pend = comp_pending.find(b);
     if (pend != comp_pending.end()) return pend->second.E;
@@ -685,11 +680,6 @@ struct PhasingSession::Impl {
       if (ps[i].active) E[i] = model.material(q[i].material).E;
     return E;
   }
-  // One solved increment on the composite bars: the part resultants from
-  // its generalized strains (the imposed ones of a creep step included, at
-  // the step's moduli), the creep step's stress increments recorded as
-  // events at its start, then the bar's record moved from the centroid of the
-  // increment's member to the node line (results superpose across phases).
   void composite_increment(CaseResult& inc) {
     for (auto& [bid, ps] : parts) {
       if (!active_bars.count(bid)) continue;
@@ -716,7 +706,6 @@ struct PhasingSession::Impl {
           const Vec3 dr(Ei * q[i].props.A * (tot[0] + tot[1] * z - d[0]), Ei * q[i].props.Iy * (tot[1] - d[1]),
                         Ei * q[i].props.Iz * (tot[2] - d[2]));
           ps[i].res[k] += dr;
-          // the step's stress increment: an event at its start, carried
           if (creep && pend->second.creeps[i] && (along || k == n / 2)) {
             const SectionProps& sp = q[i].props;
             StationCreep& sc = ps[i].mem[along ? k : 0];
@@ -728,7 +717,6 @@ struct PhasingSession::Impl {
             for (std::size_t c = 0; c < 3; ++c) sc.carried[c] += ev.ds[c];
           }
         }
-        // to the node line: r = (0, 0, zc) local
         st.My += cs.zc * st.N;
         st.T -= cs.zc * st.Vy;
         st.defl.x() -= st.rot.y() * cs.zc;
@@ -743,12 +731,6 @@ struct PhasingSession::Impl {
     comp_pending.clear();
   }
 
-  // The creep step [t1, t2] of the parts of composite bar `bid` (see
-  // CompPending): the stress events since the last step (loads applied at
-  // the phase date) recorded at a1, d_hist per part and station, the step
-  // moduli, and the member's imposed strains — the restraint force of d_hist
-  // about the centroid of the step's member over its rigidities. Appends the
-  // member's loads; the step goes to `out`.
   void composite_creep(Id bid, double t1, double t2, std::vector<Load>& loads,
                        std::map<Id, CompPending>& out) {
     const std::vector<SectionPart>& q = model.composite.at(bid).parts;
@@ -769,8 +751,6 @@ struct PhasingSession::Impl {
       const Material& mat = model.material(q[i].material);
       if (!ps[i].active || !aging(mat)) continue;
       const double cast_t = ps[i].cast;
-      // the laws start at the age of 0.5 day: a sub-step that ends before
-      // has nothing (its clamped ages would count phi(0.5+, 0.5) again)
       if (t2 - cast_t <= 0.5) continue;
       require(opt.creep_engine == CreepEngine::Exact,
               "phasing: the creep of composite parts runs on the exact engine (CreepEngine::Exact)");
@@ -789,7 +769,6 @@ struct PhasingSession::Impl {
         const Vec3& r = ps[i].res[k];
         const std::array<double, 3> s{r(0) / sp.A, sp.Iy > 0 ? r(1) / sp.Iy : 0.0, sp.Iz > 0 ? r(2) / sp.Iz : 0.0};
         StationCreep& sc = ps[i].mem[along ? k : 0];
-        // the loads since the last step: an event at a1
         ExactEvent ev;
         ev.t = a1;
         ev.e_ref = e_ref;
@@ -826,8 +805,6 @@ struct PhasingSession::Impl {
       cp.star[k] = {N / (cs.E_ref * cs.props.A), cs.props.Iy > 0 ? My / (cs.E_ref * cs.props.Iy) : 0.0,
                     cs.props.Iz > 0 ? Mz / (cs.E_ref * cs.props.Iz) : 0.0};
     }
-    // lowered as the existing bar creep: the curvatures negated (an imposed
-    // kappa = +M/EI bows the beam against M)
     auto lowered = [](std::array<double, 3> v) {
       v[1] = -v[1];
       v[2] = -v[2];
@@ -852,38 +829,23 @@ struct PhasingSession::Impl {
     }
     out[bid] = std::move(cp);
   }
-  // ---- facet shells (active from the first phase, cast at t = 0) ----
-  // The creep of a facet of aging concrete: Boltzmann superposition of its
-  // stress events, each kept as the element displacement whose strain field
-  // is the event's elastic strain at the material's E (membrane, curvature,
-  // transverse shear: the whole field), so the creep strain over [a1, a2]
-  //     sum_j d_j E (phi(a2, t_j) - phi(a1, t_j)) / E_ref(t_j)
-  // is imposed EXACTLY as such a displacement d* (Load::ShellImposed: f =
-  // Ke d*, recovered from d - d*), the free shrinkage as the in-plane field
-  // eps_cs (x, y). The step is the implicit one of the section parts: the
-  // facets answer it with E_eff = 1 / (1 / E + phi(a2, a1) / E_ref(a1)) and
-  // its stress increment is an event at a1.
   struct ShellEvent {
     double t = 0, e_ref = 1;
     Vec18 d = Vec18::Zero();
   };
-  std::vector<std::vector<ShellEvent>> shell_mem;  // model.shells order
-  std::vector<ShellElem> shell_els;                // the model's facets
-  std::vector<Vec18> shell_dstar;                  // the imposed field of the increment being solved
-  std::map<Id, double> shell_E;                    // material -> modulus of its facets in the step
-  std::map<Id, std::pair<double, double>> shell_step;  // material -> (a1, E_ref(a1)) of the step
-  double cur_time = 0;                             // the date of the increments
-  // shell tendons (Model::shell_tendons): jacked by TensionAction::shell,
-  // bonded — every recorded increment strains them (the mean concrete strain
-  // along the tendon, shell_tendon_mean_strain), the loss loads lose again,
-  // iterated; relaxation EN 1992-1-1 by equivalent time on the current stress
+  std::vector<std::vector<ShellEvent>> shell_mem;
+  std::vector<ShellElem> shell_els;
+  std::vector<Vec18> shell_dstar;
+  std::map<Id, double> shell_E;
+  std::map<Id, std::pair<double, double>> shell_step;
+  double cur_time = 0;
   struct ShellTendonState {
     double frac_applied = 0, frac_eff = 0;
     bool live = false;
     double t_tension = 0, sigma_pi = 0, relax_cum = 0;
   };
   std::map<Id, ShellTendonState> sh_t;
-  std::map<Id, double> sh_mean;  // mean force of the P0 profile
+  std::map<Id, double> sh_mean;
   bool in_shell_loss = false;
   bool shell_aging(std::size_t i) const { return aging(model.material(model.shells[i].material)); }
   const ShellTendon& shell_tendon(Id id) const {
@@ -891,7 +853,6 @@ struct PhasingSession::Impl {
       if (t.id == id) return t;
     fail("phasing: no shell tendon " + std::to_string(id));
   }
-  // an increment's events (recorded increments only)
   void shell_increment(const CaseResult& inc) {
     if (inc.node_disp.empty()) return;
     for (std::size_t i = 0; i < shell_mem.size(); ++i) {
@@ -922,8 +883,6 @@ struct PhasingSession::Impl {
         m.push_back(ev);
     }
   }
-  // the loss loads of the live shell tendons for an increment (bonded:
-  // Ep Ap times the mean concrete strain along the tendon)
   std::vector<Load> shell_losses(const CaseResult& inc) {
     std::vector<Load> out;
     if (inc.node_disp.empty()) return out;
@@ -941,33 +900,20 @@ struct PhasingSession::Impl {
 
   std::unordered_map<Id, Vec6> reaction_acc;
   std::unordered_map<Id, TendonState> tstate;
-  bool along = false;  // see PhasingOptions::creep_along_bar
-  bool local = false;  // local losses: the grid of every tendon on the stations of the layout
-  // tendon id -> force a jack fraction stands for in the relaxation base: the
-  // mean of its friction / draw-in profile (along the bar), else P0
+  bool along = false;
+  bool local = false;
   std::unordered_map<Id, double> mean_force;
-  // the friction / draw-in profile of each tendon, computed once (a pure
-  // function of the trace and the chain; ~10^5 trace evaluations a tendon)
   std::unordered_map<Id, ForceProfile> force_profile;
   std::unordered_map<Id, TendonGrid> tgrid;
+  std::vector<Load> k1_pending;
   std::unordered_map<Id, LossBasis> loss_basis;
-  // A tendon's equivalent loads are proportional to its force fraction (the
-  // trace and the force profile are fixed): those of the full force, once
-  // per tendon, scaled for each uniform loss of the passes and intervals.
   std::unordered_map<Id, std::vector<Load>> unit_loads;
-  // per-station, per-event creep memory (Kelvin / exact engines)
   std::unordered_map<Id, std::vector<StationCreep>> bar_creep;
-  // per-station, per-fibre state (St1 engine)
-  std::unordered_map<Id, std::vector<std::vector<St1Fibre>>> bar_st1;
+  std::unordered_map<Id, std::vector<std::vector<LegacyFibre>>> bar_legacy;
   KelvinFitCache fit_cache;
-  std::unordered_map<Id, double> cast_time;  // bar id -> casting date [days]
+  std::unordered_map<Id, double> cast_time;
   std::map<Id, PseBar> pse;
   std::vector<PhaseResult> results;
-  // PhasingOptions::origin_ledgers: the cumulated state split by origin
-  // (0 = S(G), 1 = S(Po), 2 = S(dP)), every increment accumulated into the
-  // ledger of `origin_now` as well as into master, and every direct write of
-  // master mirrored, so the three always sum to master; `led_invalid` names
-  // the first event whose increment mixed the origins.
   bool led_on = false;
   std::array<CaseResult, 3> led;
   int origin_now = 0;
@@ -981,18 +927,14 @@ struct PhasingSession::Impl {
     if (led_on && led_invalid.empty()) led_invalid = why;
   }
   CaseResult isostatic_state();
-  // catenary cables (Phase::cable_actions): the state of each cable
-  // bar (L0 is its only state), and the event the next increment carries
   struct CableSt {
     bool active = false, seen = false;
     double L0 = 0, EA = 0, w = 0;
   };
   std::map<Id, CableSt> cab;
-  std::map<Id, double> cab_next;  // L0 after the next increment
-  // a force target of the next increment, met at its EQUILIBRIUM (the
-  // anchors move with the re-tension): kind 0 horizontal, 1 end-j tension
+  std::map<Id, double> cab_next;
   std::map<Id, std::pair<int, double>> cab_target;
-  std::set<Id> cab_new, cab_off;  // activated / ruptured by the next increment
+  std::set<Id> cab_new, cab_off;
   bool cab_live() const {
     for (const auto& [b, c] : cab)
       if (c.active) return true;
@@ -1009,8 +951,6 @@ struct PhasingSession::Impl {
       const auto [EA, w] = cable_ea_w(model, b);
       c.EA = EA;
       c.w = w;
-      // the CableProps routes of resolve_cable_l0, at the anchors AS THEY
-      // STAND when the cable is installed (the structure may have moved)
       const CableProps& cp = *b.cable;
       const Vec3 d = node_now(b.nj) - node_now(b.ni);
       const double dxh = std::hypot(d.x(), d.y());
@@ -1026,12 +966,10 @@ struct PhasingSession::Impl {
   }
   CaseResult rupture_peak;
   bool rupture_peak_set = false;
-  // second-order regime (Phase::regime): the displacement of each
-  // bar's nodes at its stress-free activation, the injected imperfection
   std::map<Id, Vec12> bar_ref;
   std::map<Id, Vec6> imperf;
   bool so_now = false;
-  Vec12 bar_d(const Bar& b) const {  // displacement since activation + imperfection
+  Vec12 bar_d(const Bar& b) const {
     Vec12 d = Vec12::Zero();
     if (master.node_disp.empty()) return d;
     d.head<6>() = master.node_disp[static_cast<std::size_t>(model.node_index(b.ni))];
@@ -1060,20 +998,16 @@ struct PhasingSession::Impl {
     local = opt.local_losses && along;
     active_ix.assign(model.bars.size(), 0);
     bar_nodal_acc.assign(model.bars.size(), Vec12::Zero());
-    // the pseudo-plastic beds (PhasingOptions::pse): the bars carrying the
-    // exact bed with a non-linear law, elastic until an increment says
     if (opt.pse)
       for (const auto& [bid, bs] : *opt.pse)
         if (bs.plastic && bs.plastic->nonlinear() && !bs.zones.empty() && model.tapered.count(bid))
           pse[bid].soil = &bs;
   }
 
-  // The pristine state: `from_start` active and cast at t = 0, the model's
-  // supports, an empty master.
   void start(const std::set<Id>& from_start) {
     for (Id b : from_start) {
       require(model.bar_index(b) >= 0, "phasing: unknown bar " + std::to_string(b));
-      if (model.bar(b).kind == BarKind::Cable) continue;  // a cable enters by name only
+      if (model.bar(b).kind == BarKind::Cable) continue;
       activate_bar(b);
       cast_time[b] = 0.0;
     }
@@ -1117,7 +1051,7 @@ struct PhasingSession::Impl {
     active_bars.insert(b);
     active_ix[static_cast<std::size_t>(model.bar_index(b))] = 1;
     const Bar& bar = model.bar(b);
-    if (!master.node_disp.empty()) {  // stress-free in the current geometry
+    if (!master.node_disp.empty()) {
       Vec12 r;
       r.head<6>() = master.node_disp[static_cast<std::size_t>(model.node_index(bar.ni))];
       r.tail<6>() = master.node_disp[static_cast<std::size_t>(model.node_index(bar.nj))];
@@ -1139,9 +1073,6 @@ struct PhasingSession::Impl {
     if (!s.implicit) ++struct_deg[s.node];
   }
 
-  // The tendons of the model: their states (kept where they exist), the
-  // reference force of a jack fraction, their local-loss grids on the
-  // stations of master. The profiles are computed once (inherited by a fork).
   void init_tendons() {
     for (const Tendon& t : model.tendons) {
       tstate.try_emplace(t.id);
@@ -1149,7 +1080,7 @@ struct PhasingSession::Impl {
     }
     if (local)
       for (const Tendon& t : model.tendons) {
-        TendonGrid g = build_grid(model, t, profile_of(t), master);
+        TendonGrid g = make_grid(model, t, profile_of(t), master, opt);
         const TendonState& ts = tstate.at(t.id);
         require(ts.L.empty() || ts.L.size() == g.s.size(),
                 "phasing: tendon " + std::to_string(t.id) + " — its loss grid changed");
@@ -1161,16 +1092,11 @@ struct PhasingSession::Impl {
     if (it == force_profile.end()) it = force_profile.emplace(t.id, tendon_force_profile(model, t)).first;
     return it->second;
   }
-  // a loss field on a tendon's grid as (s, value) breakpoints, strictly
-  // increasing (the two records of a node shared by two bars averaged)
   std::vector<std::pair<double, double>> grid_profile(Id tid, const std::vector<double>& v) const;
-  // An unbonded tendon (NON INJECTE) slides in its duct against Coulomb
-  // friction: see the definition.
   void smear(Id tid, std::vector<double>& dL);
+  void legacy_rebalance(Id tid, std::vector<double>& dL);
   void tendon_loads_scaled(const Tendon& t, double fraction, std::vector<Load>& out,
                            const std::set<Id>* only = nullptr);
-  // a result's record of bar `bid`: results list their bars in model order
-  // (binary search on the model index), else a scan
   const BarResult* record_of(const CaseResult& res, Id bid) const {
     const int ix = model.bar_index(bid);
     std::size_t lo = 0, hi = res.bars.size();
@@ -1187,8 +1113,6 @@ struct PhasingSession::Impl {
     return nullptr;
   }
 
-  // The reaction slots of the supports a plan adds, appended to master (one
-  // per node, in order of first occurrence — the layout zero_result builds).
   void add_plan_supports(const PhasePlan& plan) {
     for (const Phase& ph : plan.phases)
       for (const Support& s : ph.add_supports) {
@@ -1205,21 +1129,30 @@ struct PhasingSession::Impl {
     ph_timer = PhTimer{};
     add_plan_supports(plan);
     if (phases_run == 0) prev_time = plan.phases.front().time;
-    for (std::size_t i = 0; i < plan.phases.size(); ++i) step(plan.phases[i], i, plan.phases.size());
+    const bool per_phase = std::getenv("KETA_TIMING") != nullptr;
+    for (std::size_t i = 0; i < plan.phases.size(); ++i) {
+      const auto t0 = std::chrono::steady_clock::now();
+      const PhTimer before = ph_timer;
+      step(plan.phases[i], i, plan.phases.size());
+      if (!per_phase) continue;
+      long live = 0;
+      for (const auto& kv : tstate) live += kv.second.live ? 1 : 0;
+      std::fprintf(stderr,
+                   "PHASAGE phase %zu/%zu date %g : %zu barres, %ld cables vivants, %.3f s dont "
+                   "%ld resolutions %.3f s, fluage %.3f s, pertes %.3f s (%ld iterations)\n",
+                   i + 1, plan.phases.size(), plan.phases[i].time, active_bars.size(), live,
+                   std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(),
+                   ph_timer.nsolve - before.nsolve, ph_timer.solve - before.solve,
+                   ph_timer.creep - before.creep, ph_timer.loss - before.loss,
+                   ph_timer.nk1it - before.nk1it);
+    }
     ph_timer.ngrid = 0;
     for (const auto& kv : tgrid) ph_timer.ngrid += static_cast<long>(kv.second.s.size());
     ph_timer.print();
     hooks_report(opt.hooks, 1.0, "done");
   }
 
-  // One phase on the current state.
   void step(const Phase& ph, std::size_t run_i, std::size_t run_n);
-  // Whether the interval before `ph` has anything time-dependent to do: the
-  // MATERIALS decide (an active aging bar not cast this phase), and so do
-  // the live tendons carrying relaxation data — never a flag of the plan,
-  // so a chain's prefix integrates the same laws whatever the chain adds
-  // later (a continuation that brings the first concrete to an all-steel
-  // prefix resumes from it).
   bool time_dependent(const Phase& ph) const {
     const std::unordered_set<Id> cast_now(ph.activate_bars.begin(), ph.activate_bars.end());
     for (const Bar& b : model.bars)
@@ -1234,7 +1167,8 @@ struct PhasingSession::Impl {
     }
     for (const Tendon& t : model.tendons) {
       const TendonState& ts = tstate.at(t.id);
-      if (ts.live && t.losses.Ap > 0 && t.jack_force > 0 && t.losses.fpk > 0 && t.losses.rho1000 > 0)
+      if (ts.live && t.losses.Ap > 0 && t.jack_force > 0 && t.losses.fpk > 0 &&
+          (t.losses.rho1000 > 0 || t.losses.relax_kp > 0))
         return true;
     }
     for (std::size_t i = 0; i < model.shells.size(); ++i)
@@ -1267,12 +1201,29 @@ std::vector<std::pair<double, double>> PhasingSession::Impl::grid_profile(
   return out;
 }
 
+void PhasingSession::Impl::legacy_rebalance(Id tid, std::vector<double>& dL) {
+  const TendonState& ts = tstate.at(tid);
+  const TendonGrid& g = tgrid.at(tid);
+  const std::size_t n = g.s.size();
+  if (n < 2 || g.vc.size() + 1 != n) return;
+  std::vector<double> N(n);
+  for (std::size_t k = 0; k < n; ++k)
+    N[k] = ts.frac_eff * g.shape[k] - (k < ts.L.size() ? ts.L[k] : 0.0) - dL[k];
+  require(legacy::legacy_rebalance_unbonded(N, g.vchord, g.vc) >= 0,
+          "phasing: NON INJECTE tendon " + std::to_string(tid) + " — the original's rebalancing does not settle");
+  for (std::size_t k = 0; k < n; ++k)
+    dL[k] = ts.frac_eff * g.shape[k] - (k < ts.L.size() ? ts.L[k] : 0.0) - N[k];
+}
+
 void PhasingSession::Impl::smear(Id tid, std::vector<double>& dL) {
   TendonState& ts = tstate[tid];
   if (!ts.unbonded) return;
   const TendonGrid& g = tgrid.at(tid);
+  if (g.vertices && ts.grouted.empty()) {
+    legacy_rebalance(tid, dL);
+    return;
+  }
   const Tendon& t = model.tendon(tid);
-  // the anchored grid points, merged where they share an abscissa
   std::vector<std::vector<std::size_t>> mem;
   std::vector<double> ns, T, No;
   for (std::size_t k = 0; k < g.s.size(); ++k) {
@@ -1292,21 +1243,9 @@ void PhasingSession::Impl::smear(Id tid, std::vector<double>& dL) {
   }
   const std::size_t m = ns.size();
   if (m < 2) return;
-  // grouted nodes (Phase::inject_partial) keep their bonded value, and a
-  // segment touching one constrains nothing (status 3): the grouted zone
-  // ANCHORS the free stretches next to it (the force passes to the bond over
-  // a short transfer length), each free stretch then slides between its own
-  // anchors — its force set by the compatibility with its own duct
   std::vector<char> gr(m, 0);
   for (std::size_t j = 0; j < m; ++j)
     for (const auto& [a, b] : ts.grouted) gr[j] = gr[j] || (ns[j] >= a - 1e-9 && ns[j] <= b + 1e-9);
-  // Coulomb along the duct, exactly: dN/ds = -+ N (mu (dtheta/ds + k) +
-  // phi) where the tendon slides, so a segment of friction exponent
-  // a = mu (dtheta + k h) + phi h bounds the force ratio of its ends,
-  //     e^-a N_j <= N_j+1 <= e^a N_j,
-  // linear constraints of the projection (the linearised N_old a bound
-  // was first order in a). dtheta is the angle the tangent sweeps (16
-  // samples a segment: an S curve or a slope break inside it counts).
   std::vector<double> w(m, 0.0), c(m - 1, 1.0);
   auto tangent = [&](double sx) {
     Vec3 v(1.0, tendon_dey(t, sx), tendon_dez(t, sx));
@@ -1328,10 +1267,6 @@ void PhasingSession::Impl::smear(Id tid, std::vector<double>& dL) {
     const double rub = free_run ? 0.0 : h;
     c[k] = std::exp(t.losses.mu * (dth + t.losses.k * rub) + t.losses.phi_abs * rub);
   }
-  // a free stretch runs from its anchor (the grouted boundary) on: the half
-  // of the boundary segment beside the grouted node belongs to it too, with
-  // the trial INCREMENT of the grouted end (its strain; not its force, which
-  // the bond holds) — the compatibility over the stretch's whole length
   for (std::size_t k = 0; k + 1 < m; ++k) {
     if (gr[k] == gr[k + 1]) continue;
     const std::size_t g = gr[k] ? k : k + 1, f = gr[k] ? k + 1 : k;
@@ -1341,11 +1276,6 @@ void PhasingSession::Impl::smear(Id tid, std::vector<double>& dL) {
     w[f] += h;
   }
   for (double& x : w) x = std::max(x, 1e-12);
-  // segment status: 0 sticking, +1 sliding with N_j+1 = c N_j (the force
-  // rises along s), -1 with N_j = c N_j+1, 2 frictionless (N_j+1 = N_j,
-  // either sign). Active segments chain nodes into groups N_i = rho_i N_g;
-  // each group's N_g minimises sum w (rho N_g - T)^2, and the multipliers
-  // follow node by node from stationarity (>= 0 on a sliding segment).
   std::vector<int> st(m - 1, 0);
   const double tiny = 1e-12 * std::max(1.0, t.jack_force);
   for (std::size_t k = 0; k + 1 < m; ++k) {
@@ -1359,7 +1289,7 @@ void PhasingSession::Impl::smear(Id tid, std::vector<double>& dL) {
   for (int it = 0; it < 50 + 20 * static_cast<int>(m); ++it) {
     std::fill(u.begin(), u.end(), 0.0);
     for (std::size_t j0 = 0; j0 < m;) {
-      std::size_t j1 = j0;  // the group [j0, j1]
+      std::size_t j1 = j0;
       rho[j0] = 1.0;
       while (j1 + 1 < m && st[j1] != 0 && st[j1] != 3) {
         rho[j1 + 1] = rho[j1] * (st[j1] == 1 ? c[j1] : st[j1] == -1 ? 1.0 / c[j1] : 1.0);
@@ -1372,20 +1302,17 @@ void PhasingSession::Impl::smear(Id tid, std::vector<double>& dL) {
       }
       const double Ng = num / den;
       for (std::size_t j = j0; j <= j1; ++j) N[j] = rho[j] * Ng;
-      // stationarity w_j (N_j - T_j) + u_j-1 dg_j-1/dN_j + u_j dg_j/dN_j = 0
-      // with g = N_k+1 - c N_k (+1), N_k - c N_k+1 (-1), N_k+1 - N_k (2)
-      // (a grouted node is a group of its own: N = T)
-      double carry = 0;  // u_j-1 dg_j-1/dN_j
+      double carry = 0;
       for (std::size_t j = j0; j < j1; ++j) {
-        const double dgj = st[j] == 1 ? -c[j] : st[j] == -1 ? 1.0 : -1.0;  // d g_j / d N_j
+        const double dgj = st[j] == 1 ? -c[j] : st[j] == -1 ? 1.0 : -1.0;
         u[j] = -(w[j] * (N[j] - T[j]) + carry) / dgj;
-        const double dgn = st[j] == 1 ? 1.0 : st[j] == -1 ? -c[j] : 1.0;  // d g_j / d N_j+1
+        const double dgn = st[j] == 1 ? 1.0 : st[j] == -1 ? -c[j] : 1.0;
         carry = u[j] * dgn;
       }
       j0 = j1 + 1;
     }
     bool changed = false;
-    if (it < 50) {  // all the changes at once (fast when it settles)
+    if (it < 50) {
       for (std::size_t k = 0; k + 1 < m; ++k) {
         if (st[k] == 2 || st[k] == 3) continue;
         if (st[k] != 0 && u[k] < -tiny * 1e-6) {
@@ -1400,9 +1327,6 @@ void PhasingSession::Impl::smear(Id tid, std::vector<double>& dL) {
         }
       }
     } else {
-      // a cycle: one change at a time, the worst one (the most negative
-      // multiplier, else the most violated segment) — the classical
-      // active-set step of a strictly convex QP
       std::size_t kb = m;
       int to = 0;
       double worst = 0;
@@ -1414,7 +1338,7 @@ void PhasingSession::Impl::smear(Id tid, std::vector<double>& dL) {
         }
       if (kb == m)
         for (std::size_t k = 0; k + 1 < m; ++k) {
-          if (st[k] != 0) continue;  // (3: unconstrained, never activated)
+          if (st[k] != 0) continue;
           const double vp = N[k + 1] - c[k] * N[k], vm = N[k] - c[k] * N[k + 1];
           if (vp > tiny && vp > worst) {
             worst = vp;
@@ -1448,7 +1372,11 @@ void PhasingSession::Impl::tendon_loads_scaled(const Tendon& t, double fraction,
                                              std::vector<Load>& out, const std::set<Id>* only) {
   require(fraction >= -1.0 && fraction <= 1.0 + 1e-12, "tendon: fraction out of range");
   auto it = unit_loads.find(t.id);
-  if (it == unit_loads.end()) it = unit_loads.emplace(t.id, tendon_loads(model, t, 1.0)).first;
+  if (it == unit_loads.end())
+    it = unit_loads
+             .emplace(t.id, opt.tendon_loads_fn ? opt.tendon_loads_fn(model, t, 1.0)
+                                                : tendon_loads(model, t, 1.0))
+             .first;
   for (const Load& u : it->second) {
     if (only && !only->count(u.bar)) continue;
     Load l = u;
@@ -1471,8 +1399,6 @@ void PhasingSession::Impl::step(const Phase& ph, std::size_t run_i, std::size_t 
   const std::unordered_set<Id> cast_now(ph.activate_bars.begin(), ph.activate_bars.end());
   CaseResult incremental =
       zero_result(model, opt.stations_per_bar, opt.stations_abs, plan_supports);
-  // the time-dependent effects of the interval, decided by the materials
-  // and the live tendons (time_dependent), not by the plan
   const bool do_creep = phases_run > 0 && ph.time > prev_time && time_dependent(ph);
   double creep_t1 = prev_time, creep_t2 = ph.time;
   cur_time = ph.time;
@@ -1484,9 +1410,6 @@ void PhasingSession::Impl::step(const Phase& ph, std::size_t run_i, std::size_t 
     it->second += v;
   }
 
-  // 0. relaxation of the strands held by their bed over the interval: the
-  //    bed takes it, the structure sees nothing (t_eb of a heat cure added
-  //    to the clock, EN 1992-1-1 §10.3.2)
   if (phases_run > 0 && ph.time > prev_time)
     for (const Tendon& t : model.tendons) {
       TendonState& ts = tstate[t.id];
@@ -1495,14 +1418,13 @@ void PhasingSession::Impl::step(const Phase& ph, std::size_t run_i, std::size_t 
       double dsig = 0;
       if (t.losses.relaxation_bpel) {
         const double sigma_now = ts.frac_eff * t.jack_force / t.losses.Ap;
-        // heat cure (BPEL 99 annexe 6 §4.1): the loss is that of t + t_eb
-        // from the tensioning — the first interval runs t_eb longer
         const double teb = ts.relax_cum == 0 ? t.losses.relax_teb_days : 0.0;
-        dsig = bpel_relaxation_step(ph.time - prev_time + teb, sigma_now, ts.relax_cum,
+        const double te = relax_end(t.losses, ts.t_tension, t.losses.relax_teb_days, prev_time, ph.time,
+                                    opt.legacy_cables, prev_time);
+        dsig = bpel_relaxation_step(te - prev_time + teb, sigma_now, ts.relax_cum,
                                     t.losses.fpk, t.losses.rho1000);
         ts.relax_cum += dsig;
       } else {
-        // cumulated r(t + t_eb) since the tensioning (none at t = 0)
         const double teb = t.losses.relax_teb_days;
         auto r = [&](double t_abs) {
           const double dt = t_abs - ts.t_tension;
@@ -1510,14 +1432,16 @@ void PhasingSession::Impl::step(const Phase& ph, std::size_t run_i, std::size_t 
                                                t.losses.relaxation_class, t.losses.rho1000)
                         : 0.0;
         };
-        dsig = ts.sigma_pi * std::max(0.0, r(ph.time) - r(prev_time));
+        dsig = ts.sigma_pi *
+               std::max(0.0, r(relax_end(t.losses, ts.t_tension, teb, prev_time, ph.time, opt.legacy_cables,
+                                         prev_time)) -
+                                 r(prev_time));
       }
       ts.frac_eff -= dsig * t.losses.Ap / t.jack_force;
     }
 
-  // 1. activations (stress-free) — supports first, as a deck orders them
   for (const Support& s : ph.add_supports) add_support(s);
-  std::vector<Id> cable_activations;  // catenary cables: their own coupled increments (below)
+  std::vector<Id> cable_activations;
   for (Id b : ph.activate_bars) {
     if (model.bar(b).kind == BarKind::Cable) {
       cable_activations.push_back(b);
@@ -1525,12 +1449,6 @@ void PhasingSession::Impl::step(const Phase& ph, std::size_t run_i, std::size_t 
     }
     require(!active_bars.count(b), "phasing: bar " + std::to_string(b) + " already active");
     if (ph.activate_rel.count(b)) {
-      // Prolongation of the deformed structure: a node not yet in it takes
-      // the rigid continuation of the bar's other end, so do the stations.
-      // (an implicit support is the out-of-plane restraint of EVERY node
-      // of a PLANE / GRILL model: it does not put the node in the structure)
-      // — the degree of the node in the active structure, kept by
-      // activate_bar / deactivate_bar / add_support (O(1) a query)
       auto in_structure = [&](Id node) {
         const auto it = struct_deg.find(node);
         return it != struct_deg.end() && it->second > 0;
@@ -1539,7 +1457,6 @@ void PhasingSession::Impl::step(const Phase& ph, std::size_t run_i, std::size_t 
       bool in_i = in_structure(bar.ni), in_j = in_structure(bar.nj);
       if (in_i != in_j) {
         Id from = in_i ? bar.ni : bar.nj, to = in_i ? bar.nj : bar.ni;
-        // linear in the state: applied to master and to each origin ledger
         for_states([&](CaseResult& cs) {
           const Vec6 ua = cs.node_disp[static_cast<std::size_t>(model.node_index(from))];
           const Vec3 xa = model.node(from).x;
@@ -1564,13 +1481,6 @@ void PhasingSession::Impl::step(const Phase& ph, std::size_t run_i, std::size_t 
       }
     }
     if (opt.born_deformed) {
-      // A bar cast between nodes that have already moved is born
-      // stress-free and STRAIGHT on their displaced positions: its stations
-      // start from the chord of the end translations (rotations: the
-      // chord's, twist interpolated), so the printed station displacements
-      // are totals, continuous with the nodes in translation, with a kink
-      // at a node the structure had already rotated (ST1, Fontenoy bar 4
-      // at node 301: Dz equal, Ry -0.00103 against the node's +0.00046).
       const Bar& bar = model.bar(b);
       const Vec3 xi = model.node(bar.ni).x, xj = model.node(bar.nj).x;
       const Mat3 R = bar_rotation(xi, xj, bar.roll);
@@ -1581,7 +1491,6 @@ void PhasingSession::Impl::step(const Phase& ph, std::size_t run_i, std::size_t 
         if (L > 0 && (gi.squaredNorm() > 0 || gj.squaredNorm() > 0)) {
           const Vec3 ui = R * gi.head<3>(), uj = R * gj.head<3>();
           const double rxi = (R * gi.tail<3>())(0), rxj = (R * gj.tail<3>())(0);
-          // theta_z = v', theta_y = -w' of the chord
           const Vec3 chord_rot(0.0, -(uj(2) - ui(2)) / L, (uj(1) - ui(1)) / L);
           for (Station& stn : cs.bars[static_cast<std::size_t>(model.bar_index(b))].stations) {
             const double t = std::clamp(stn.x / L, 0.0, 1.0);
@@ -1592,8 +1501,6 @@ void PhasingSession::Impl::step(const Phase& ph, std::size_t run_i, std::size_t 
       });
     }
     activate_bar(b);
-    // The concrete age at activation is independent of the activation
-    // date (ST1 AGE, p.187): a bar activated at age a was cast a days ago.
     auto age = ph.activate_age.find(b);
     cast_time[b] = ph.time - (age != ph.activate_age.end() ? age->second : 0.0);
     init_parts(b, cast_time[b]);
@@ -1612,24 +1519,19 @@ void PhasingSession::Impl::step(const Phase& ph, std::size_t run_i, std::size_t 
     require(active_rigid.insert(l).second, "phasing: rigid link " + std::to_string(l) + " already active");
   }
 
-  // The modulus of an active bar for this phase's increments: E at its age
-  // (PhasingOptions::modulus_at), else its material's.
-  // (the phase date and the casting dates are fixed within a phase: each
-  // bar's modulus is evaluated once)
   std::unordered_map<Id, double> e_now_cache;
   auto E_now = [&](const Bar& b) {
     const Material& mat = model.material(b.material);
-    if (!opt.modulus_at || !aging(mat)) return mat.E;
+    if (!opt.modulus_at || (!aging(mat) && !opt.modulus_every_bar)) return mat.E;
     auto it = e_now_cache.find(b.id);
     if (it != e_now_cache.end()) return it->second;
     const double age = cast_time.count(b.id) ? ph.time - cast_time[b.id] : 28.0;
-    const double E = opt.modulus_at(b.id, std::max(0.5, age));
+    const double E = opt.modulus_at(b.id, opt.modulus_every_bar ? std::max(1e-6, age)
+                                                                : std::max(0.5, age));
     e_now_cache.emplace(b.id, E);
     return E;
   };
 
-  // The section at abscissa x of a bar: a CARA VAR bar's own law at x / L
-  // (Model::tapered props), else its constant section.
   auto props_at = [&](const Bar& b, double x) {
     const TaperedBar* tb = model.tapered_of(b.id);
     if (tb && tb->props) {
@@ -1639,9 +1541,8 @@ void PhasingSession::Impl::step(const Phase& ph, std::size_t run_i, std::size_t 
     return model.section(b.section).props;
   };
 
-  // Working model of the CURRENT active substructure.
   auto build_work = [&]() {
-    Model w = model_lite;  // the model without its cases, tendons and bars
+    Model w = model_lite;
     Id next_mat = 0;
     for (const Material& mm : model.materials) next_mat = std::max(next_mat, mm.id);
     for (const Bar& b : model.bars) {
@@ -1649,7 +1550,7 @@ void PhasingSession::Impl::step(const Phase& ph, std::size_t run_i, std::size_t 
       w.bars.push_back(b);
       const Material& mat = model.material(b.material);
       const double E = E_now(b);
-      if (E != mat.E) {  // its own material at the modulus of its age
+      if (E != mat.E) {
         Material aged = mat;
         aged.id = ++next_mat;
         aged.E = E;
@@ -1657,6 +1558,11 @@ void PhasingSession::Impl::step(const Phase& ph, std::size_t run_i, std::size_t 
         w.bars.back().material = aged.id;
       }
     }
+    for (auto it = w.tapered.begin(); it != w.tapered.end();)
+      it = active_bars.count(it->first) ? std::next(it) : w.tapered.erase(it);
+    w.bar_masses.erase(std::remove_if(w.bar_masses.begin(), w.bar_masses.end(),
+                                      [&](const BarMass& bm) { return !active_bars.count(bm.bar); }),
+                       w.bar_masses.end());
     w.supports = active_supports;
     w.links.clear();
     for (const ElasticLink& l : model.links)
@@ -1667,7 +1573,6 @@ void PhasingSession::Impl::step(const Phase& ph, std::size_t run_i, std::size_t 
     for (const auto& [bid, ps] : parts)
       if (active_bars.count(bid)) lower_composite_bar(w, bid, composite_state(model, bid, part_E(bid)));
     w.composite.clear();
-    // the facets of a creep step at their effective modulus (own materials)
     for (const auto& [mid, E] : shell_E) {
       Material m2 = model.material(mid);
       m2.id = ++next_mat;
@@ -1680,10 +1585,6 @@ void PhasingSession::Impl::step(const Phase& ph, std::size_t run_i, std::size_t 
     return w;
   };
 
-  // The work structure assembled and factorised once per state of the
-  // substructure (active bars, their moduli, the supports): an increment
-  // then costs its load lowering, one back-substitution and the recovery.
-  // Unilateral supports keep the general path (an active set per solve).
   struct Prepared {
     std::vector<std::pair<Id, double>> sig;
     std::vector<Support> sups;
@@ -1691,9 +1592,9 @@ void PhasingSession::Impl::step(const Phase& ph, std::size_t run_i, std::size_t 
     std::vector<double> psig;
     Model w;
     std::unique_ptr<Assembled> asm_;
-    SpMat K;  // extended stiffness (kept when rigid links reduce the solve)
+    SpMat K;
     FactorCache* fac = nullptr;
-    bool general = false;  // unilateral supports: solve_static_cached
+    bool general = false;
   };
   std::unique_ptr<Prepared> prep;
   auto prepared = [&]() -> Prepared& {
@@ -1701,7 +1602,7 @@ void PhasingSession::Impl::step(const Phase& ph, std::size_t run_i, std::size_t 
     sig.reserve(active_bars.size());
     for (const Bar& b : model.bars)
       if (active_bars.count(b.id)) sig.emplace_back(b.id, E_now(b));
-    std::vector<double> psig;  // the parts' moduli (0 = not cast; E_eff in a creep step)
+    std::vector<double> psig;
     for (const auto& [bid, ps] : parts)
       if (active_bars.count(bid))
         for (double e : part_E(bid)) psig.push_back(e);
@@ -1730,7 +1631,7 @@ void PhasingSession::Impl::step(const Phase& ph, std::size_t run_i, std::size_t 
     for (const Support& sup : P->w.supports)
       if (sup.decol_axis >= 0) P->general = true;
     PhasedFactorCache::Key key;
-    key.first.assign(active_bars.begin(), active_bars.end());  // std::set: sorted
+    key.first.assign(active_bars.begin(), active_bars.end());
     for (const Support& sup : active_supports) key.second.push_back(sup.node);
     std::sort(key.second.begin(), key.second.end());
     P->fac = &cache.slot(key);
@@ -1744,7 +1645,6 @@ void PhasingSession::Impl::step(const Phase& ph, std::size_t run_i, std::size_t 
     prep = std::move(P);
     return *prep;
   };
-  // one increment on the prepared structure: its lowered loads and result
   auto solve_prepared = [&](Prepared& P, const std::vector<Load>& loads, const StaticOptions& so,
                             CaseLoads& cl) {
     auto t0 = std::chrono::steady_clock::now();
@@ -1764,16 +1664,6 @@ void PhasingSession::Impl::step(const Phase& ph, std::size_t run_i, std::size_t 
     return res;
   };
 
-  // The coupled cable + frame increment: the frame linear about
-  // the accumulated state, every active cable its exact catenary at the
-  // true anchor positions x = X + u_acc + du,
-  //     K du = dF + sum_c [f_c(x + du; L0') - f_c(x; L0)]   (f = force ON the nodes),
-  // solved by modified Newton on K + K_t (K_t the cables' tangent at du = 0,
-  // factorised once): (K + K_t) du_k+1 = dF + df(du_k) + K_t du_k, until the
-  // true residual is at round-off. The converged cable force change is then a
-  // nodal load of the increment, so the recovery (bar forces, reactions at a
-  // supported anchor) is the linear one. A cable activated by this increment
-  // has no baseline, a ruptured one no final force.
   auto solve_cable_increment = [&](Prepared& P, const std::vector<Load>& loads, const StaticOptions& so,
                                     CaseLoads& cf) {
     const DofMap& dm = P.asm_->dofs;
@@ -1808,7 +1698,6 @@ void PhasingSession::Impl::step(const Phase& ph, std::size_t run_i, std::size_t 
     }
     const SpMat K = assemble_stiffness(P.w, *P.asm_);
     const int n = static_cast<int>(K.rows());
-    // K + K_t: the pair blocks [k3 -k3; -k3 k3] on the free translations
     std::vector<Triplet> tr;
     tr.reserve(static_cast<std::size_t>(K.nonZeros()) + 36 * cs.size());
     for (int k = 0; k < K.outerSize(); ++k)
@@ -1838,7 +1727,6 @@ void PhasingSession::Impl::step(const Phase& ph, std::size_t run_i, std::size_t 
         if (d[static_cast<std::size_t>(k)] >= 0) v(k) = u(d[static_cast<std::size_t>(k)]);
       return v;
     };
-    // df at du: the cable force change on the nodes, per cable (node 1, node 2)
     std::vector<std::pair<Vec3, Vec3>> df(cs.size());
     auto eval_df = [&](const VecX& u) {
       for (std::size_t i = 0; i < cs.size(); ++i) {
@@ -1867,7 +1755,7 @@ void PhasingSession::Impl::step(const Phase& ph, std::size_t run_i, std::size_t 
         scatter(rhs, cs[i].d2, df[i].second);
         scatter(res, cs[i].d1, df[i].first);
         scatter(res, cs[i].d2, df[i].second);
-        const Vec3 rel = trans(cs[i].d2, du) - trans(cs[i].d1, du);  // K_t du on the pair
+        const Vec3 rel = trans(cs[i].d2, du) - trans(cs[i].d1, du);
         if (cs[i].after) {
           scatter(rhs, cs[i].d1, -cs[i].k3 * rel);
           scatter(rhs, cs[i].d2, cs[i].k3 * rel);
@@ -1881,13 +1769,9 @@ void PhasingSession::Impl::step(const Phase& ph, std::size_t run_i, std::size_t 
       }
       if (n > 0) du = fc.solve(rhs);
     }
-    require(ok, "phasing: the coupled cable + frame increment does not converge");
+    require_converged(ok, "phasing: the coupled cable + frame increment does not converge");
     };
     newton();
-    // force targets: L0 such that the target holds at the converged anchors —
-    // a secant on g(L0) = L0 - l0_target(anchors(L0)) per targeted cable
-    // (its first step the fixed point), each evaluation one warm-started
-    // coupled solve on the same factorisation
     if (!cab_target.empty()) {
       std::vector<std::size_t> ti;
       for (std::size_t i = 0; i < cs.size(); ++i)
@@ -1917,7 +1801,6 @@ void PhasingSession::Impl::step(const Phase& ph, std::size_t run_i, std::size_t 
       require(done, "phasing: the cable force target is not reached at equilibrium");
       for (std::size_t q : ti) cab_next[cs[q].bid] = cs[q].L0a;
     }
-    // the converged cable force change as nodal loads of the increment
     std::vector<Load> all = loads;
     for (std::size_t i = 0; i < cs.size(); ++i) {
       all.push_back(Load::nodal(cs[i].n1, df[i].first));
@@ -1929,14 +1812,6 @@ void PhasingSession::Impl::step(const Phase& ph, std::size_t run_i, std::size_t 
     return recover_case(P.w, *P.asm_, cf, du, so, 1, "incr");
   };
 
-  // The second-order increment (Phase::regime), about the
-  // accumulated state: [K + Kg(N1)] du = dF - sum_e [kg_e(N1) - kg_e(N0)] d_e,
-  // N0 the accumulated axial force of each bar, N1 = N0 + N(du) (fixed
-  // point, linear recovery of du as solve_second_order), d_e the bar's
-  // displacement since its activation plus the imperfection. Bar stations
-  // are the linear recovery of du (the solve_second_order convention: the
-  // P-Delta moments come through the nodal displacements); the reactions
-  // gain the geometric terms sum_e kg_e(N1)(d_e + du_e) - kg_e(N0) d_e.
   auto solve_so_increment = [&](Prepared& P, const std::vector<Load>& loads, const StaticOptions& so,
                                 CaseLoads& cl) {
     const Model& w = P.w;
@@ -1990,9 +1865,8 @@ void PhasingSession::Impl::step(const Phase& ph, std::size_t run_i, std::size_t 
       du = du1;
       ok = ch <= 1e-12 * std::max(un, 1e-300);
     }
-    require(ok, "phasing: the second-order increment does not converge");
+    require_converged(ok, "phasing: the second-order increment does not converge");
     CaseResult res = recover_case(w, as, cl, du, so, 1, "incr");
-    // the geometric reaction terms (final N1 of the converged du)
     {
       const CaseResult tmp = recover_case(w, as, cl, du, s2, 0, "");
       for (std::size_t e = 0; e < ne; ++e) N1[e] = N0[e] - tmp.bars[e].end_forces_local(0);
@@ -2013,7 +1887,6 @@ void PhasingSession::Impl::step(const Phase& ph, std::size_t run_i, std::size_t 
     return res;
   };
 
-  // Solve one increment given loads; accumulate into master + incremental.
   auto solve_increment_raw = [&](const std::vector<Load>& loads) {
     const bool cable_event = !cab_next.empty() || !cab_new.empty() || !cab_off.empty();
     if (loads.empty() && !cable_event) return CaseResult{};
@@ -2034,10 +1907,9 @@ void PhasingSession::Impl::step(const Phase& ph, std::size_t run_i, std::size_t 
     so.stations_abs = opt.stations_abs;
     StaticResults r;
     Model w;
-    const Model* W = &w;            // the work structure of this increment
-    const Assembled* A = nullptr;   // its assembly, when prepared
+    const Model* W = &w;
+    const Assembled* A = nullptr;
     CaseLoads cl_prep;
-    // Pseudo-plastic soil: iterate on the bed states of the increment.
     std::map<Id, PseBar> trial;
     for (auto& [bid, pb] : pse)
       if (active_bars.count(bid)) {
@@ -2046,6 +1918,13 @@ void PhasingSession::Impl::step(const Phase& ph, std::size_t run_i, std::size_t 
         pb.u.resize(n, {});
         pb.p.resize(n, {});
         trial[bid] = pb;
+        if (opt.pse_states)
+          if (auto im = opt.pse_states->find(bid); im != opt.pse_states->end())
+            for (int c : {kBedFx, kBedFy, kBedFz})
+              if (im->second[static_cast<std::size_t>(c)] >= 0) {
+                trial[bid].st[c] = static_cast<BedState>(im->second[static_cast<std::size_t>(c)]);
+                trial[bid].sign[c] = 0;
+              }
       }
     if (so_now) {
       require(trial.empty(), "phasing: nonlinear soil springs in a second-order phase are not supported");
@@ -2072,7 +1951,6 @@ void PhasingSession::Impl::step(const Phase& ph, std::size_t run_i, std::size_t 
         W = &P.w;
         A = P.asm_.get();
       } else {
-        // This substructure's factor slot (see PhasedFactorCache).
         w = P.w;
         w.cases.push_back({1, "incr", merge_bar_loads(loads)});
         r = solve_static_cached(w, so, *P.fac);
@@ -2096,8 +1974,6 @@ void PhasingSession::Impl::step(const Phase& ph, std::size_t run_i, std::size_t 
           zs.push_back(bz);
         }
         install_bef(w, bid, zs);
-        // The soil force that changes with the state at the start of the
-        // increment, released as a line load (p_prev - p_new on the bar).
         const auto& sts = master.bars[static_cast<std::size_t>(model.bar_index(bid))].stations;
         std::vector<Vec3> q(sts.size(), Vec3::Zero());
         bool any = false;
@@ -2119,10 +1995,7 @@ void PhasingSession::Impl::step(const Phase& ph, std::size_t run_i, std::size_t 
       }
       w.cases.push_back({1, "incr", lw});
       r = solve_static(w, so);
-      // the states the total displacement asks for (ST1: the mean pressure);
-      // an active set still moving after 100 passes is an error, not a
-      // silently accepted state
-      require(it < 100, "phasing: the pseudo-plastic soil states do not converge (EXEC PHASAGE PSE)");
+      require_converged(it < 100, "phasing: the pseudo-plastic soil states do not converge (EXEC PHASAGE PSE)", it);
       bool changed = false;
       for (auto& [bid, tb] : trial) {
         const PseBar& pb = pse.at(bid);
@@ -2130,7 +2003,11 @@ void PhasingSession::Impl::step(const Phase& ph, std::size_t run_i, std::size_t 
         if (!br) continue;
         const SoilPlastic& pl = *tb.soil->plastic;
         const std::size_t n = std::min(br->stations.size(), pb.u.size());
+        const PseImposed* imp = nullptr;
+        if (opt.pse_states)
+          if (auto im = opt.pse_states->find(bid); im != opt.pse_states->end()) imp = &im->second;
         for (int c : {kBedFx, kBedFy, kBedFz}) {
+          if (imp && (*imp)[static_cast<std::size_t>(c)] >= 0) continue;
           double sum = 0, len = 0;
           for (std::size_t k = 0; k + 1 < n; ++k) {
             const double x0 = br->stations[k].x, x1 = br->stations[k + 1].x;
@@ -2151,10 +2028,6 @@ void PhasingSession::Impl::step(const Phase& ph, std::size_t run_i, std::size_t 
             want = BedState::Capped;
             sg = pm >= 0 ? 1.0 : -1.0;
           }
-          // One state at a time, through the elastic one: the trial pressure
-          // of a lifted (or capped) bar comes from a structure without its
-          // soil stiffness and overshoots — jumping straight to the opposite
-          // state would make the active set swing between the two.
           if (tb.st[c] != BedState::Elastic && want != BedState::Elastic && want != tb.st[c]) {
             want = BedState::Elastic;
             sg = 0;
@@ -2169,8 +2042,6 @@ void PhasingSession::Impl::step(const Phase& ph, std::size_t run_i, std::size_t 
       if (!changed) break;
     }
     CaseResult& inc = r.cases[0];
-    // commit the soil: displacement since activation and the pressure of the
-    // converged states
     for (auto& [bid, tb] : trial) {
       PseBar& pb = pse.at(bid);
       pb.st = tb.st;
@@ -2187,7 +2058,6 @@ void PhasingSession::Impl::step(const Phase& ph, std::size_t run_i, std::size_t 
     if (!parts.empty()) composite_increment(inc);
     accumulate(master, model, inc, *W);
     if (led_on) accumulate(led[static_cast<std::size_t>(origin_now)], model, inc, *W);
-    // the cable event of this increment is done: commit the cable states
     for (Id b : cab_new) cab[b].active = true;
     for (Id b : cab_off) cab[b].active = false;
     for (const auto& [b, L0] : cab_next) cab[b].L0 = L0;
@@ -2197,7 +2067,7 @@ void PhasingSession::Impl::step(const Phase& ph, std::size_t run_i, std::size_t 
     cab_target.clear();
     accumulate(incremental, model, inc, *W);
     shell_increment(inc);
-    shell_dstar.clear();  // the imposed field belongs to this increment only
+    shell_dstar.clear();
     for (const auto& [bid, tb] : trial) {
       (void)tb;
       const PseBar& pb = pse.at(bid);
@@ -2209,7 +2079,6 @@ void PhasingSession::Impl::step(const Phase& ph, std::size_t run_i, std::size_t 
         mb.soil_m[k] = pb.p[k][kBedMx];
       }
     }
-    // bar nodal force accumulation for future spring-back
     Assembled asm_own;
     CaseLoads cl_own;
     if (!A) {
@@ -2239,12 +2108,6 @@ void PhasingSession::Impl::step(const Phase& ph, std::size_t run_i, std::size_t 
       if (it == link_nodal_acc.end()) it = link_nodal_acc.emplace(le.id, Vec12::Zero()).first;
       it->second += le.K * ue;
     }
-    // NOTE: `reaction_acc[node] += R` would DEFAULT-CONSTRUCT the Vec6 on a
-    // node absent from the map, and a default-constructed Eigen matrix is
-    // UNINITIALISED — the running sum would start from heap garbage. Nodes
-    // supported only from a later phase (`Phase::add_supports`) are not in
-    // the pre-seeded set, so this really happens: a support added by a phase
-    // and removed by a later one sprang back with a garbage force.
     for (const auto& re : inc.reactions) {
       auto it = reaction_acc.find(re.node);
       if (it == reaction_acc.end()) it = reaction_acc.emplace(re.node, Vec6::Zero()).first;
@@ -2253,29 +2116,19 @@ void PhasingSession::Impl::step(const Phase& ph, std::size_t run_i, std::size_t 
     return inc;
   };
 
-  // A recorded increment, then the bonded losses of the live shell tendons
-  // it strains: the loss loads lose again in every one of them, iterated
-  // (each a recorded increment: their creep follows).
   auto solve_increment = [&](const std::vector<Load>& loads) {
     CaseResult inc = solve_increment_raw(loads);
     if (in_shell_loss || model.shell_tendons.empty()) return inc;
     in_shell_loss = true;
     std::vector<Load> ll = shell_losses(inc);
     for (int it = 0; !ll.empty(); ++it) {
-      require(it < 200, "phasing: the shell tendon losses do not converge (coupling >= 1)");
+      require_converged(it < 200, "phasing: the shell tendon losses do not converge (coupling >= 1)", it);
       ll = shell_losses(solve_increment_raw(ll));
     }
     in_shell_loss = false;
     return inc;
   };
 
-  // Length-weighted mean, over the ACTIVE part of a tendon between its
-  // anchors, of f(bar, its record in `res`, station index, e_y, e_z) sampled
-  // at the stations of `res` (trapezoid rule along each bar). Returns false
-  // when the tendon has no active anchored station. Mid-bar scheme: the
-  // mid station of every active chain bar, weighted by the bar length.
-  // the tendon's eccentricities at the stations (fixed geometry), per
-  // (tendon, chain bar, station abscissa)
   std::unordered_map<Id, std::vector<std::vector<std::array<double, 3>>>> ecc_cache;
   auto ecc_at = [&](const Tendon& t, std::size_t bi, std::size_t k, double x, double s) {
     auto& per_bar = ecc_cache[t.id];
@@ -2320,26 +2173,18 @@ void PhasingSession::Impl::step(const Phase& ph, std::size_t run_i, std::size_t 
     return true;
   };
 
-  // The loads of a loss field increment dL (force lost at each grid point)
-  // on the active bars: the tendon with that field as its authored profile.
-  // The equivalent loads of a loss field are LINEAR in its grid values (the
-  // positions depend on the geometry only): the loads of a unit loss at
-  // each grid node are computed once per tendon and combined — the same
-  // loads as `tendon_loads` on the field, without re-sampling the trace at
-  // every pass of the losses.
-  auto local_loss_loads = [&](const Tendon& t, const std::vector<double>& dL, double sign) {
-    std::vector<Load> lf;
+  auto local_loss_loads_into = [&](const Tendon& t, const std::vector<double>& dL, double sign,
+                                   std::vector<Load>& lf) {
     bool any = false;
     for (double d : dL) any = any || std::fabs(d) > 1e-12 * std::max(1.0, t.jack_force);
-    if (!any) return lf;
+    if (!any) return;
     const std::vector<std::pair<double, double>> prof = grid_profile(t.id, dL);
     auto direct = [&]() {
       Tendon tc = t;
       tc.force_profile = prof;
-      std::vector<Load> o;
-      for (const Load& l : tendon_loads(model, tc, sign))
-        if (active_bars.count(l.bar)) o.push_back(l);
-      return o;
+      for (Load& l : opt.tendon_loads_fn ? opt.tendon_loads_fn(model, tc, sign)
+                                          : tendon_loads(model, tc, sign))
+        if (active_bars.count(l.bar)) lf.push_back(std::move(l));
     };
     LossBasis& lb = loss_basis[t.id];
     if (!lb.built) {
@@ -2350,16 +2195,15 @@ void PhasingSession::Impl::step(const Phase& ph, std::size_t run_i, std::size_t 
         tc.force_profile = prof;
         for (std::size_t q = 0; q < prof.size(); ++q) tc.force_profile[q].second = q == j ? 1.0 : 0.0;
         lb.s.push_back(prof[j].first);
-        // the unit loss at node j is a hat between its neighbours
         const double lo = j > 0 ? prof[j - 1].first : -std::numeric_limits<double>::infinity();
         const double hi = j + 1 < prof.size() ? prof[j + 1].first : std::numeric_limits<double>::infinity();
-        lb.loads.push_back(tendon_loads(model, tc, 1.0, 8, lo, hi));
+        lb.loads.push_back(opt.tendon_loads_fn ? opt.tendon_loads_fn(model, tc, 1.0)
+                                               : tendon_loads(model, tc, 1.0, 8, lo, hi));
         lb.ok = lb.loads.back().size() == lb.loads.front().size();
         for (std::size_t q = 0; q < lb.loads.back().size() && lb.ok; ++q)
           lb.ok = lb.loads.back()[q].kind == lb.loads.front()[q].kind &&
                   lb.loads.back()[q].bar == lb.loads.front()[q].bar;
       }
-      // a unit loss at a node only loads the spans around it: keep those
       if (lb.ok) {
         lb.nz.resize(lb.loads.size());
         for (std::size_t j = 0; j < lb.loads.size(); ++j)
@@ -2378,25 +2222,36 @@ void PhasingSession::Impl::step(const Phase& ph, std::size_t run_i, std::size_t 
         lb.bix.push_back(model.bar_index(l.bar));
       }
     }
-    std::vector<Load> sum = lb.zero;
-    for (std::size_t j = 0; j < prof.size(); ++j) {
+    for (std::size_t j = 0; j < prof.size(); ++j)
       if (std::fabs(prof[j].first - lb.s[j]) > 1e-9) return direct();
+    std::vector<std::array<Vec3, 4>> sum(lb.zero.size(), {Vec3::Zero(), Vec3::Zero(), Vec3::Zero(), Vec3::Zero()});
+    for (std::size_t j = 0; j < prof.size(); ++j) {
       const double c = sign * prof[j].second;
       if (c == 0) continue;
       for (const LossBasis::Nz& z : lb.nz[j]) {
-        Load& o = sum[z.q];
-        o.F += c * z.F;
-        o.M += c * z.M;
-        o.F2 += c * z.F2;
-        o.M2 += c * z.M2;
+        std::array<Vec3, 4>& o = sum[z.q];
+        o[0] += c * z.F;
+        o[1] += c * z.M;
+        o[2] += c * z.F2;
+        o[3] += c * z.M2;
       }
     }
-    lf.reserve(sum.size());
-    for (std::size_t q = 0; q < sum.size(); ++q)
-      if (active_ix[static_cast<std::size_t>(lb.bix[q])]) lf.push_back(sum[q]);
-    return lf;
+    for (std::size_t q = 0; q < sum.size(); ++q) {
+      if (!active_ix[static_cast<std::size_t>(lb.bix[q])]) continue;
+      lf.push_back(lb.zero[q]);
+      Load& l = lf.back();
+      l.F = sum[q][0];
+      l.M = sum[q][1];
+      l.F2 = sum[q][2];
+      l.M2 = sum[q][3];
+    }
   };
-  // the bar records of a result by bar id (active bars only)
+  auto lower_losses = [&](const LossSet& ls) {
+    std::vector<Load> out;
+    for (const LossSet::Local& l : ls.local) local_loss_loads_into(*l.t, l.dL, -1.0, out);
+    for (const LossSet::Mean& m : ls.mean) tendon_loads_scaled(*m.t, m.dfrac, out, &active_bars);
+    return out;
+  };
   auto bar_records = [&](const CaseResult& res) {
     std::unordered_map<Id, const BarResult*> m;
     for (const BarResult& br : res.bars)
@@ -2404,13 +2259,113 @@ void PhasingSession::Impl::step(const Phase& ph, std::size_t run_i, std::size_t 
     return m;
   };
 
-  // K=1 elastic redistribution on previously-live tendons after an increment:
-  // each loses Ep Ap times the mean concrete strain change at tendon level
-  // (PhasingOptions::local_losses: the strain at each point of its grid).
-  // `scale` (when given) weighs each tendon's loss — the non-simultaneous
-  // jacking share of a tendon's own shortening; absent tendons take none.
-  // One pass of the bonded-tendon (K = 1) losses of an increment: each live
-  // tendon follows the concrete strain at its level; returns the loss loads.
+  auto k1_between_stations = [&](const Tendon& t, const TendonGrid& g,
+                                 const std::vector<const BarResult*>& recv, double w,
+                                 std::vector<double>& dL) {
+    const std::size_t n = g.s.size();
+    if (n < 2) return;
+    std::vector<std::size_t> node(n, 0);
+    std::vector<double> ns;
+    for (std::size_t k = 0; k < n; ++k) {
+      if (!ns.empty() && g.s[k] <= ns.back() + 1e-9) {
+        node[k] = ns.size() - 1;
+        continue;
+      }
+      ns.push_back(g.s[k]);
+      node[k] = ns.size() - 1;
+    }
+    const std::size_t m = ns.size();
+    if (m < 2) return;
+    std::vector<double> half(m, 0.0), wt(m, 0.0);
+    for (std::size_t j = 0; j + 1 < m; ++j) {
+      wt[j] += 0.5 * (ns[j + 1] - ns[j]);
+      wt[j + 1] += 0.5 * (ns[j + 1] - ns[j]);
+    }
+    bool any = false;
+    for (std::size_t k = 0; k + 1 < n; ++k) {
+      const std::size_t q = k + 1;
+      if (g.bar[k] != g.bar[q] || node[q] != node[k] + 1) continue;
+      if (g.shape[k] <= 1e-12 * t.jack_force || g.shape[q] <= 1e-12 * t.jack_force) continue;
+      const BarResult* r = recv[static_cast<std::size_t>(g.bix[k])];
+      if (!r || g.st[k] >= r->stations.size() || g.st[q] >= r->stations.size()) continue;
+      const bool asc = r->stations[g.st[k]].x <= r->stations[g.st[q]].x;
+      const std::size_t ka = asc ? k : q, kb = asc ? q : k;
+      const Station& sa = r->stations[g.st[ka]];
+      const Station& sb = r->stations[g.st[kb]];
+      const double h = sb.x - sa.x;
+      if (h <= 1e-12) continue;
+      const SectionProps& pa = g.props[ka];
+      const SectionProps& pb = g.props[kb];
+      const double dey = (g.ey[kb] - g.ey[ka]) / h, dez = (g.ez[kb] - g.ez[ka]) / h;
+      auto slope = [&](const Station& s, const SectionProps& sp, double ey, double ez) {
+        double f = 0;
+        if (sp.Iy > 0) f += (s.Vz * ez + s.My * dez) / sp.Iy;
+        if (sp.Iz > 0) f -= (-s.Vy * ey + s.Mz * dey) / sp.Iz;
+        return f;
+      };
+      const double fa = slope(sa, pa, g.ey[ka], g.ez[ka]);
+      const double fb = slope(sb, pb, g.ey[kb], g.ez[kb]);
+      const double excess = h * h * (fa - fb) / 12.0 / E_now(*g.bp[k]);
+      half[node[k]] += 0.5 * excess;
+      half[node[q]] += 0.5 * excess;
+      any = true;
+    }
+    if (!any) return;
+    for (std::size_t k = 0; k < n; ++k) {
+      if (g.shape[k] <= 1e-12 * t.jack_force) continue;
+      const std::size_t j = node[k];
+      if (wt[j] <= 0 || half[j] == 0) continue;
+      dL[k] += -w * t.losses.Ep * t.losses.Ap * half[j] / wt[j];
+    }
+  };
+  auto vertex_k1 = [&](const Tendon& t, const TendonGrid& g, const CaseResult& inc, double w) {
+    const std::size_t n = g.s.size();
+    std::vector<double> dL(n, 0.0);
+    std::vector<Vec3> X(n), D(n);
+    std::vector<char> ok(n, 0);
+    for (std::size_t k = 0; k < n; ++k) {
+      if (g.shape[k] <= 1e-12 * t.jack_force) continue;
+      const Bar& b = model.bar(g.bar[k]);
+      const std::size_t bi = g.vbi[k];
+      const bool on = active_bars.count(b.id) ||
+                      (g.vnode[k] >= 0 && bi + 1 < t.bars.size() && active_bars.count(t.bars[bi + 1]));
+      if (!on) continue;
+      const Vec3 xi = model.node(b.ni).x, xj = model.node(b.nj).x;
+      const Mat3 R = bar_rotation(xi, xj, b.roll);
+      const Vec3 rl(0.0, g.ey[k], g.ez[k]);
+      X[k] = xi + R.transpose() * Vec3(g.vxl[k], g.ey[k], g.ez[k]);
+      if (g.vnode[k] >= 0) {
+        const Vec6& u = inc.node_disp[static_cast<std::size_t>(g.vnode[k])];
+        D[k] = u.head<3>() + u.tail<3>().cross(R.transpose() * rl);
+      } else {
+        const BarResult* r = record_of(inc, b.id);
+        if (!r || r->stations.empty()) continue;
+        const auto& sts = r->stations;
+        const double x = g.vxl[k];
+        std::size_t q = 0;
+        while (q + 2 < sts.size() && sts[q + 1].x < x) ++q;
+        Vec3 u = sts[q].defl, th = sts[q].rot;
+        if (q + 1 < sts.size() && sts[q + 1].x > sts[q].x) {
+          const double a = std::clamp((x - sts[q].x) / (sts[q + 1].x - sts[q].x), 0.0, 1.0);
+          u = (1 - a) * sts[q].defl + a * sts[q + 1].defl;
+          th = (1 - a) * sts[q].rot + a * sts[q + 1].rot;
+        }
+        D[k] = R.transpose() * Vec3(u + th.cross(rl));
+      }
+      ok[k] = 1;
+    }
+    const double E = w * t.losses.Ep;
+    for (std::size_t k = 0; k + 1 < n; ++k) {
+      if (!ok[k] || !ok[k + 1]) continue;
+      const Vec3 dX = X[k + 1] - X[k];
+      const double l2 = dX.squaredNorm();
+      if (l2 <= 0) continue;
+      const double ds = E * (D[k + 1] - D[k]).dot(dX) / l2;
+      dL[k] -= (k == 0 ? 1.0 : 0.5) * ds * t.losses.Ap;
+      dL[k + 1] -= (k + 2 == n ? 1.0 : 0.5) * ds * t.losses.Ap;
+    }
+    return dL;
+  };
   auto k1_pass = [&](const CaseResult& inc, const std::map<Id, double>* scale) {
     const auto tk0 = std::chrono::steady_clock::now();
     struct AccL {
@@ -2419,11 +2374,11 @@ void PhasingSession::Impl::step(const Phase& ph, std::size_t run_i, std::size_t 
       decltype(since)& f;
       ~AccL() { acc += f(t); }
     } accl{ph_timer.loss, tk0, since};
-    std::vector<Load> out;
+    LossSet out;
     if (inc.node_disp.empty()) return out;
-    std::unordered_map<Id, const BarResult*> recs;  // built at the first local tendon
+    std::unordered_map<Id, const BarResult*> recs;
     bool recs_built = false;
-    std::vector<const BarResult*> recv;  // the same, by dense bar index
+    std::vector<const BarResult*> recv;
     for (const Tendon& t : model.tendons) {
       TendonState& st = tstate[t.id];
       if (!st.live || t.losses.Ap <= 0 || t.jack_force <= 0) continue;
@@ -2444,6 +2399,21 @@ void PhasingSession::Impl::step(const Phase& ph, std::size_t run_i, std::size_t 
       };
       if (local) {
         TendonGrid& g = tgrid.at(t.id);
+        if (g.vertices) {
+          std::vector<double> dL = vertex_k1(t, g, inc, w);
+          double big = 0;
+          for (double v : dL) big = std::max(big, std::fabs(v));
+          if (big < 1e-9 * std::max(1.0, t.jack_force)) continue;
+          st.L.resize(g.s.size(), 0.0);
+          for (std::size_t k = 0; k < dL.size(); ++k) {
+            const double N = st.frac_eff * g.shape[k] - st.L[k];
+            if (N - dL[k] < 0) dL[k] = std::max(0.0, N);
+          }
+          smear(t.id, dL);
+          for (std::size_t k = 0; k < dL.size(); ++k) st.L[k] += dL[k];
+          out.add_local(t, std::move(dL));
+          continue;
+        }
         if (!recs_built) {
           recs = bar_records(inc);
           recv.assign(model.bars.size(), nullptr);
@@ -2463,13 +2433,11 @@ void PhasingSession::Impl::step(const Phase& ph, std::size_t run_i, std::size_t 
             g.props.push_back(props_at(b, x));
           }
         }
-        // strain() point by point, its lookups hoisted: the section of the
-        // grid point (the same station abscissa), E per bar run
         std::vector<double> dL(g.s.size(), 0.0);
         const Bar* eb = nullptr;
         double E = 0;
         for (std::size_t k = 0; k < g.s.size(); ++k) {
-          if (g.shape[k] <= 1e-12 * t.jack_force) continue;  // not bonded there
+          if (g.shape[k] <= 1e-12 * t.jack_force) continue;
           const BarResult* r = recv[static_cast<std::size_t>(g.bix[k])];
           if (!r || g.st[k] >= r->stations.size()) continue;
           const Station& stn = r->stations[g.st[k]];
@@ -2489,36 +2457,25 @@ void PhasingSession::Impl::step(const Phase& ph, std::size_t run_i, std::size_t 
           }
           dL[k] = -w * t.losses.Ep * t.losses.Ap * sv;
         }
+        k1_between_stations(t, g, recv, w, dL);
         double big = 0;
         for (double v : dL) big = std::max(big, std::fabs(v));
         if (big < 1e-9 * std::max(1.0, t.jack_force)) continue;
         smear(t.id, dL);
         st.L.resize(g.s.size(), 0.0);
         for (std::size_t k = 0; k < dL.size(); ++k) st.L[k] += dL[k];
-        {
-          const std::vector<Load> ll = local_loss_loads(t, dL, -1.0);
-          out.insert(out.end(), ll.begin(), ll.end());
-        }
+        out.add_local(t, std::move(dL));
         continue;
       }
       if (!tendon_mean(t, inc, strain, eps)) continue;
-      double dp = -w * t.losses.Ep * t.losses.Ap * eps;  // compression shortens the tendon
+      double dp = -w * t.losses.Ep * t.losses.Ap * eps;
       if (std::fabs(dp) < 1e-9 * std::max(1.0, t.jack_force)) continue;
       double dfrac = -dp / t.jack_force;
       st.frac_eff += dfrac;
-      tendon_loads_scaled(t, dfrac, out, &active_bars);
+      out.add_mean(t, dfrac);
     }
     return out;
   };
-  // The exact bonded-tendon losses of an increment: the losses load the
-  // structure, whose response loses again in every tendon (coupling
-  // included), iterated to convergence (the factor 1 / (1 + sum rho) of the
-  // section formulas, without their isolated-section hypothesis);
-  // PhasingOptions::exact_losses false keeps the single pass.
-  // The structure is linear between two recorded states (no pseudo-plastic
-  // soil in play): the passes read only the internal forces of their loss
-  // increments, solved on the cached factor without recording, and the
-  // state takes the summed losses once — the same total, one recovery.
   auto pse_live = [&]() {
     for (const auto& kv : pse)
       if (active_bars.count(kv.first)) return true;
@@ -2551,9 +2508,6 @@ void PhasingSession::Impl::step(const Phase& ph, std::size_t run_i, std::size_t 
     StaticResults r = solve_static_cached(w, so, *P.fac);
     return std::move(r.cases[0]);
   };
-  // the elastic (K = 1) losses an increment causes: instantaneous (S(Po))
-  // unless the increment is deferred (origin 2: the re-losses of a deferred
-  // loss, the shortening of the tendons by the structural creep)
   auto k1_losses = [&](const CaseResult& inc, const std::map<Id, double>* scale = nullptr, int origin = 1) {
     const int saved = origin_now;
     origin_now = origin;
@@ -2562,44 +2516,47 @@ void PhasingSession::Impl::step(const Phase& ph, std::size_t run_i, std::size_t 
       int v;
       ~Restore() { o = v; }
     } restore{origin_now, saved};
-    std::vector<Load> ll = k1_pass(inc, scale);
+    LossSet ll = k1_pass(inc, scale);
     ++ph_timer.nk1;
-    // (with live cables the inner passes must be the coupled increments too)
-    if (opt.exact_losses && !pse_live() && !cab_live() && !so_now) {
-      std::vector<Load> total;
-      for (int it = 0; !ll.empty(); ++it) {
-        ++ph_timer.nk1it;
-        require(it < 200, "phasing: the tendon losses do not converge (coupling >= 1)");
-        total.insert(total.end(), ll.begin(), ll.end());
-        ll = k1_pass(solve_forces(ll), scale);
+    if (opt.legacy_cables) {
+      if (!ll.empty()) {
+        std::vector<Load> lo = lower_losses(ll);
+        k1_pending.insert(k1_pending.end(), std::make_move_iterator(lo.begin()),
+                          std::make_move_iterator(lo.end()));
       }
-      if (!total.empty()) solve_increment(total);
       return;
     }
-    // the same tendons, with the same weights, lose again at every pass
+    if (opt.exact_losses && !pse_live() && !cab_live() && !so_now) {
+      LossSet total;
+      for (int it = 0; !ll.empty(); ++it) {
+        ++ph_timer.nk1it;
+        require_converged(it < 200, "phasing: the tendon losses do not converge (coupling >= 1)", it);
+        total.add(ll);
+        ll = k1_pass(solve_forces(lower_losses(ll)), scale);
+      }
+      if (!total.empty()) solve_increment(lower_losses(total));
+      return;
+    }
     for (int it = 0; !ll.empty(); ++it) {
       ++ph_timer.nk1it;
-      require(it < 200, "phasing: the tendon losses do not converge (coupling >= 1)");
-      const CaseResult r = solve_increment(ll);
+      require_converged(it < 200, "phasing: the tendon losses do not converge (coupling >= 1)", it);
+      const CaseResult r = solve_increment(lower_losses(ll));
       if (!opt.exact_losses) break;
       ll = k1_pass(r, scale);
     }
   };
 
-  // 2. creep + shrinkage over [previous phase date, this phase date] —
-  //    applied FIRST, on the substructure as it stood entering this phase.
-  //    Mid-bar scheme: one stress per bar, a uniform imposed strain. Along
-  //    the bar (PhasingOptions::creep_along_bar): the creep strain is
-  //    computed at EVERY station from the stress there (a span-long bar of a
-  //    continuous deck changes sign along its length) and lowered as the
-  //    imposed-strain field it is — two concentrated dislocations at the
-  //    Gauss points of each segment (exact for the piecewise-linear field),
-  //    on every bar (CARA VAR and soil kernels take dislocations exactly).
-  // The exact engine follows the hereditary integral through the interval:
-  // log-spaced sub-steps (PhasingOptions::creep_substeps_per_decade from
-  // 0.1 day after the interval start), the stress — redistribution of the
-  // previous sub-steps included — re-evaluated at each, so the result
-  // converges on the Volterra solution; ST1's method keeps one step.
+  constexpr int kLegacyK1Passes = 1;
+  auto flush_k1 = [&]() {
+    for (int pass = 0; pass < kLegacyK1Passes && !k1_pending.empty(); ++pass) {
+      std::vector<Load> ll;
+      ll.swap(k1_pending);
+      const CaseResult r = solve_increment(ll);
+      k1_pending = lower_losses(k1_pass(r, nullptr));
+    }
+  };
+  if (opt.legacy_cables && do_creep) flush_k1();
+
   std::vector<double> creep_ends;
   if (do_creep) {
     const int m = opt.creep_engine == CreepEngine::Exact ? opt.creep_substeps_per_decade : 0;
@@ -2618,23 +2575,16 @@ void PhasingSession::Impl::step(const Phase& ph, std::size_t run_i, std::size_t 
       std::chrono::steady_clock::time_point t = std::chrono::steady_clock::now();
       ~SubT() { acc += std::chrono::duration<double>(std::chrono::steady_clock::now() - t).count(); }
     } sub_t{ph_timer.creep};
-    // superposition: per (material, interval ages), the creep increment of
-    // each past event date — shared by the bars cast together
     std::map<std::tuple<const Material*, double, double>, std::unordered_map<double, double>>
         dph_groups;
     double t1 = sub == 0 ? creep_t1 : creep_ends[sub - 1], t2 = creep_ends[sub];
     std::vector<Load> loads;
-    // Per-bar interval quantities kept for the tendon deferred-loss pass:
-    // per-station creep strains (axial, kappa_y, kappa_z), the free
-    // shrinkage increment and the interval creep coefficient phi(a2, a1)
-    // used in the eq. 5.46 interaction denominator.
     struct BarDe {
       std::vector<std::array<double, 3>> de;
       double sh = 0, dphi = 0;
     };
     std::unordered_map<Id, BarDe> bar_de;
-    std::map<Id, CompPending> comp_free;  // composite bars of this interval
-    // the facets: their creep and shrinkage over the step, their modulus
+    std::map<Id, CompPending> comp_free;
     std::vector<Vec18> sh_dstar;
     for (std::size_t i = 0; i < shell_mem.size(); ++i) {
       if (!shell_aging(i) || t2 <= 0.5) continue;
@@ -2651,8 +2601,6 @@ void PhasingSession::Impl::step(const Phase& ph, std::size_t run_i, std::size_t 
       }
       const double esh = shrinkage_increment(mat, t1, t2, 0.0);
       if (esh != 0) {
-        // u = eps_cs (x, y) in the facet plane about its centroid: the
-        // uniform in-plane strain, no curvature, no shear, no spin
         const ShellElem& se = shell_els[i];
         Vec3 xc = Vec3::Zero();
         for (int c = 0; c < 3; ++c) xc += model.nodes[static_cast<std::size_t>(se.nodes[static_cast<std::size_t>(c)])].x / 3.0;
@@ -2667,8 +2615,6 @@ void PhasingSession::Impl::step(const Phase& ph, std::size_t run_i, std::size_t 
       sh_dstar[i] = ds;
       loads.push_back(Load::shell_imposed(sh.id, ds));
     }
-    // the shell tendons' relaxation over the step (EC2, equivalent time on
-    // the current stress): a loss load with the creep increment
     for (const ShellTendon& t : model.shell_tendons) {
       ShellTendonState& st = sh_t[t.id];
       if (!st.live || t.Ap <= 0 || t.fpk <= 0 || t.rho1000 <= 0) continue;
@@ -2681,29 +2627,23 @@ void PhasingSession::Impl::step(const Phase& ph, std::size_t run_i, std::size_t 
       st.frac_eff += dfrac;
       if (dfrac != 0) loads.push_back(Load::shell_prestress(t.id, dfrac));
     }
-    std::set<Id> bed_bars;  // bars carrying a strand still on its bed
+    std::set<Id> bed_bars;
     for (const Tendon& t : model.tendons)
       if (tstate[t.id].on_bed) bed_bars.insert(t.bars.begin(), t.bars.end());
     for (const Bar& b : model.bars) {
       if (!active_bars.count(b.id)) continue;
-      if (cast_now.count(b.id)) continue;  // cast this phase: no creep over the preceding interval
-      if (model.composite.count(b.id)) {   // its parts creep (keta/composite.h)
+      if (cast_now.count(b.id)) continue;
+      if (model.composite.count(b.id)) {
         composite_creep(b.id, t1, t2, loads, comp_free);
         continue;
       }
       const Material& mat = model.material(b.material);
       if (!aging(mat)) continue;
       double cast_t = cast_time.count(b.id) ? cast_time[b.id] : t1;
-      // not cast yet (ST1 `ACTIVER BARRE AGE` < 0): no creep, no shrinkage
       if (t2 - cast_t <= 0) continue;
       double a1 = std::max(0.5, t1 - cast_t);
       double a2 = std::max(a1 + 1e-6, t2 - cast_t);
       double deps_sh = shrinkage_increment(mat, t1, t2, cast_t);
-      // bonded to a strand still held by its bed: the concrete slides on the
-      // bed and the strand restrains it by Ep Ap / (Ec Ac) only (about 3 %),
-      // so it shrinks freely (as in ST1: Dx = free shrinkage at the
-      // real age, the heat-cure shift t_eb coming with the release),
-      // unloaded, hence without creep
       if (bed_bars.count(b.id)) {
         const double sh = mat.concrete_law ? mat.concrete_law->age_shift : 0.0;
         const double d = shrinkage_increment(mat, t1, t2, cast_t, sh);
@@ -2720,19 +2660,12 @@ void PhasingSession::Impl::step(const Phase& ph, std::size_t run_i, std::size_t 
       bd.de.assign(n, {0.0, 0.0, 0.0});
       bd.sh = deps_sh;
       bd.dphi = dphi;
-      // this bar's engine: St1 only where it applies (st1_creep_bars), the
-      // superposition elsewhere
       CreepEngine engine = opt.creep_engine;
-      if (engine == CreepEngine::St1 && opt.st1_creep_bars && !opt.st1_creep_bars->count(b.id))
+      if (engine == CreepEngine::Legacy && opt.legacy_creep_bars && !opt.legacy_creep_bars->count(b.id))
         engine = CreepEngine::Exact;
       std::vector<StationCreep>& memory = bar_creep[b.id];
       if (engine == CreepEngine::Kelvin || engine == CreepEngine::Exact) memory.resize(along ? n : 1);
-      // stations evaluated: every one along the bar, else the mid station
       const std::size_t kb = along ? 0 : n / 2, ke = along ? n : n / 2 + 1;
-      // Section fibres (y, z) for the fibre-wise creep options of the law
-      // (ConcreteLaw::creep_tension / nonlinear_fcm): the CARA fibres, else
-      // the centroid. A fibre's stress is s0 + s1 z - s2 y, its creep strain
-      // d0 + d1 z - d2 y.
       const Section& sec = model.section(b.section);
       std::vector<std::array<double, 2>> fibres;
       for (const StressPoint& p : sec.stress_points) fibres.push_back({p.y, p.z});
@@ -2741,58 +2674,98 @@ void PhasingSession::Impl::step(const Phase& ph, std::size_t run_i, std::size_t 
       auto fibre_value = [](const std::array<double, 3>& v, const std::array<double, 2>& f) {
         return v[0] + v[1] * f[1] - v[2] * f[0];
       };
-      // St1 engine: the distinct fibres, the law's final value A(t0) and its
-      // time function f(tau) = phi(t_ref + tau, t_ref) / A(t_ref), inverted
-      // by bisection on log(tau) (f increases from 0 to 1)
-      // ST1's fibres (annex B3.1): 2 in a plane section, 4 in space, at the
-      // radii of gyration — equal shares of the area that carry N and M
-      // exactly (the CARA fibres VY/WY crept too fast)
-      std::vector<std::array<double, 2>> st1_fibres;
+      std::vector<std::array<double, 2>> legacy_fibres;
+      std::vector<double> legacy_w;
       {
-        const double iy = sp_bar.A > 0 && sp_bar.Iz > 0 ? std::sqrt(sp_bar.Iz / sp_bar.A) : 0.0;
-        const double iz = sp_bar.A > 0 && sp_bar.Iy > 0 ? std::sqrt(sp_bar.Iy / sp_bar.A) : 0.0;
-        const int lay = opt.st1_fibre_layout;
-        for (double y : lay == 1 ? std::vector<double>{0.0} : std::vector<double>{iy, -iy})
-          for (double z : lay == 0 ? std::vector<double>{0.0} : std::vector<double>{iz, -iz})
-            st1_fibres.push_back({y, z});
+        double vy = 0, wy = 0, vz = 0, wz = 0;
+        for (const StressPoint& p : sec.stress_points) {
+          vy = std::max(vy, p.y);
+          wy = std::max(wy, -p.y);
+          vz = std::max(vz, p.z);
+          wz = std::max(wz, -p.z);
+        }
+        using Fib = std::vector<std::pair<double, double>>;
+        auto layout = [&](double I, double v, double w) -> Fib {
+          const double r = sp_bar.A > 0 && I > 0 ? std::sqrt(I / sp_bar.A) : 0.0;
+          if (v > 0 && w > 0 && r > 0) {
+            const double k = r / std::sqrt(v * w);
+            return {{k * v, w / (v + w)}, {-k * w, v / (v + w)}};
+          }
+          return {{r, 0.5}, {-r, 0.5}};
+        };
+        const int lay = opt.legacy_fibre_layout;
+        const Fib ys = lay == 1 ? Fib{{0.0, 1.0}} : layout(sp_bar.Iz, vy, wy);
+        const Fib zs = lay == 0 ? Fib{{0.0, 1.0}} : layout(sp_bar.Iy, vz, wz);
+        for (const auto& y : ys)
+          for (const auto& z : zs) {
+            legacy_fibres.push_back({y.first, z.first});
+            legacy_w.push_back(y.second * z.second);
+          }
       }
-      constexpr double kSt1Inf = 1e15;  // days: the final value of phi (BPEL
-                                        // converges as 1/sqrt: f(1e9) = 0.9993)
-      auto st1_amp = [&](double t0) { return phi_of(mat, t0 + kSt1Inf, t0); };
-      auto st1_f = [&](double t_ref, double tau) {
+      constexpr double kLegacyInf = 1e15;
+      auto legacy_amp = [&](double t0) { return phi_of(mat, t0 + kLegacyInf, t0); };
+      auto legacy_f = [&](double t_ref, double tau) {
         if (tau <= 0) return 0.0;
-        const double a = st1_amp(t_ref);
+        const double a = legacy_amp(t_ref);
         return a > 0 ? phi_of(mat, t_ref + tau, t_ref) / a : 0.0;
       };
-      auto st1_inv = [&](double t_ref, double r) {
-        double lo = -8, hi = 14;  // log10 of the duration
+      auto legacy_inv = [&](double t_ref, double r) {
+        double lo = -8, hi = 14;
         for (int it = 0; it < 80; ++it) {
           const double mid = 0.5 * (lo + hi);
-          (st1_f(t_ref, std::pow(10.0, mid)) < r ? lo : hi) = mid;
+          (legacy_f(t_ref, std::pow(10.0, mid)) < r ? lo : hi) = mid;
         }
         return std::pow(10.0, 0.5 * (lo + hi));
       };
-      // tension creep (BPEL family) or none (EC2 family)
-      const bool tension_creep = opt.st1_tension_creep_bars && opt.st1_tension_creep_bars->count(b.id);
-      std::vector<std::vector<St1Fibre>>& st1_mem = bar_st1[b.id];
-      if (engine == CreepEngine::St1) st1_mem.resize(along ? n : 1);
-      // the most compressed fibre's stress (<= 0), for the non-linear factor
+      const bool tension_creep = opt.legacy_tension_creep_bars && opt.legacy_tension_creep_bars->count(b.id);
+      std::vector<std::vector<LegacyFibre>>& legacy_mem = bar_legacy[b.id];
+      if (engine == CreepEngine::Legacy) legacy_mem.resize(along ? n : 1);
       auto min_fibre = [&](const std::array<double, 3>& v) {
         double m = 0;
         for (const auto& f : fibres) m = std::min(m, fibre_value(v, f));
         return m;
       };
-      // superposition: per event date, its creep increment over the interval
+      const bool fibre_wise = claw && (!claw->creep_tension || claw->nonlinear_fcm);
       std::unordered_map<double, double>& dph_group = dph_groups[std::make_tuple(&mat, a1, a2)];
       for (std::size_t k = kb; k < ke; ++k) {
         const Station& stn = br.stations[k];
-        // Generalized stresses (N/A, My/Iy, Mz/Iz) and their elastic
-        // strains e = s/E: axial strain and the two curvatures.
-        const SectionProps sp = props_at(b, stn.x);  // CARA VAR: the section at x
+        const SectionProps sp = props_at(b, stn.x);
         std::array<double, 3> s{stn.N / sp.A, sp.Iy > 0 ? stn.My / sp.Iy : 0.0,
                                 sp.Iz > 0 ? stn.Mz / sp.Iz : 0.0};
         std::array<double, 3>& de = bd.de[k];
-        if (engine == CreepEngine::Exact) {
+        if (engine == CreepEngine::Exact && fibre_wise) {
+          StationCreep& sc = memory[along ? k : 0];
+          const std::size_t nf = legacy_fibres.size();
+          sc.fibre_events.resize(nf);
+          sc.fibre_carried.resize(nf, 0.0);
+          Eigen::Matrix3d A = 1e-12 * Eigen::Matrix3d::Identity();
+          Eigen::Vector3d rhs = Eigen::Vector3d::Zero();
+          for (std::size_t j = 0; j < nf; ++j) {
+            const double sig = fibre_value(s, legacy_fibres[j]);
+            const double eff = claw->creep_tension ? sig : std::min(sig, 0.0);
+            const double step = eff - sc.fibre_carried[j];
+            if (step != 0) {
+              ExactEvent ev;
+              ev.t = a1;
+              ev.e_ref = e_ref;
+              ev.ds[0] = step;
+              if (claw->nonlinear_fcm) ev.scale = nonlinear_creep_factor(std::min(sig, 0.0), claw->nonlinear_fcm(a1));
+              sc.fibre_events[j].push_back(ev);
+            }
+            sc.fibre_carried[j] = eff;
+            double dej = 0;
+            for (const ExactEvent& x : sc.fibre_events[j]) {
+              auto [it, fresh] = dph_group.try_emplace(x.t, 0.0);
+              if (fresh) it->second = phi_of(mat, a2, x.t) - (a1 > x.t ? phi_of(mat, a1, x.t) : 0.0);
+              dej += x.scale * x.ds[0] * it->second / x.e_ref;
+            }
+            const Eigen::Vector3d rr(1.0, legacy_fibres[j][1], -legacy_fibres[j][0]);
+            A += legacy_w[j] * rr * rr.transpose();
+            rhs += legacy_w[j] * rr * dej;
+          }
+          const Eigen::Vector3d d = A.ldlt().solve(rhs);
+          for (std::size_t c = 0; c < 3; ++c) de[c] = d[static_cast<int>(c)];
+        } else if (engine == CreepEngine::Exact) {
           StationCreep& sc = memory[along ? k : 0];
           ExactEvent ev;
           ev.t = a1;
@@ -2808,9 +2781,6 @@ void PhasingSession::Impl::step(const Phase& ph, std::size_t run_i, std::size_t 
             sc.exact.push_back(ev);
           }
           sc.carried = s;
-          // the event dates are the bar's, shared by its stations: their
-          // creep increments are computed once per group (material,
-          // interval) — hashed on the exact date, O(1) an event
           for (const ExactEvent& x : sc.exact) {
             auto [it, fresh] = dph_group.try_emplace(x.t, 0.0);
             if (fresh) it->second = phi_of(mat, a2, x.t) - (a1 > x.t ? phi_of(mat, a1, x.t) : 0.0);
@@ -2819,9 +2789,6 @@ void PhasingSession::Impl::step(const Phase& ph, std::size_t run_i, std::size_t 
           }
         } else if (engine == CreepEngine::Kelvin) {
           StationCreep& sc = memory[along ? k : 0];
-          // Stress increment since the last event: above the threshold it
-          // gets its own chain fitted at THIS age (Boltzmann superposition);
-          // below, it is folded into the latest chain (sub-fit-error drift).
           std::array<double, 3> ds{0, 0, 0};
           bool event = false;
           for (std::size_t c = 0; c < 3; ++c) {
@@ -2836,7 +2803,7 @@ void PhasingSession::Impl::step(const Phase& ph, std::size_t run_i, std::size_t 
               ev.scale = nonlinear_creep_factor(min_fibre(s), claw->nonlinear_fcm(a1));
             for (std::size_t c = 0; c < 3; ++c) {
               ev.state[c] = kelvin_state(*ev.chain, a1);
-              ev.state[c].sigma = ds[c];  // stress step at the event date
+              ev.state[c].sigma = ds[c];
             }
             sc.events.push_back(std::move(ev));
           } else if (!sc.events.empty()) {
@@ -2846,50 +2813,46 @@ void PhasingSession::Impl::step(const Phase& ph, std::size_t run_i, std::size_t 
           for (CreepEvent& ev : sc.events)
             for (std::size_t c = 0; c < 3; ++c)
               de[c] += ev.scale * kelvin_creep(ev.state[c], *ev.chain, a2);
-        } else if (engine == CreepEngine::St1) {
-          // ST1's incremental method, fibre by fibre (CreepEngine::St1)
-          std::vector<St1Fibre>& fs = st1_mem[along ? k : 0];
-          fs.resize(st1_fibres.size());
-          const double scale = claw && claw->nonlinear_fcm
-                                   ? nonlinear_creep_factor(min_fibre(s), claw->nonlinear_fcm(a1))
-                                   : 1.0;
+        } else if (engine == CreepEngine::Legacy) {
+          std::vector<LegacyFibre>& fs = legacy_mem[along ? k : 0];
+          fs.resize(legacy_fibres.size());
+          auto fibre_scale = [&](double sig) {
+            return claw && claw->nonlinear_fcm
+                       ? nonlinear_creep_factor(std::min(sig, 0.0), claw->nonlinear_fcm(a1))
+                       : 1.0;
+          };
           Eigen::Matrix3d A = 1e-12 * Eigen::Matrix3d::Identity();
           Eigen::Vector3d rhs = Eigen::Vector3d::Zero();
-          // Plane sections (annex B3.1): the part of the fibre creep strains
-          // a plane cannot follow (4 fibres, 3 section strains: SPATIALE)
-          // is restrained, a self-equilibrated stress -E (e - plane fit)
-          // added to each fibre (nil with 2 fibres)
-          std::vector<double> eig(st1_fibres.size(), 0.0);
-          if (st1_fibres.size() > 3) {
+          std::vector<double> eig(legacy_fibres.size(), 0.0);
+          if (legacy_fibres.size() > 3) {
             Eigen::Matrix3d M = 1e-12 * Eigen::Matrix3d::Identity();
             Eigen::Vector3d v = Eigen::Vector3d::Zero();
-            for (std::size_t j = 0; j < st1_fibres.size(); ++j) {
-              const Eigen::Vector3d rr(1.0, st1_fibres[j][1], -st1_fibres[j][0]);
-              M += rr * rr.transpose();
-              v += rr * fs[j].e;
+            for (std::size_t j = 0; j < legacy_fibres.size(); ++j) {
+              const Eigen::Vector3d rr(1.0, legacy_fibres[j][1], -legacy_fibres[j][0]);
+              M += legacy_w[j] * rr * rr.transpose();
+              v += legacy_w[j] * rr * fs[j].e;
             }
             const Eigen::Vector3d p = M.ldlt().solve(v);
             const double En = E_now(b);
-            for (std::size_t j = 0; j < st1_fibres.size(); ++j) {
-              const Eigen::Vector3d rr(1.0, st1_fibres[j][1], -st1_fibres[j][0]);
+            for (std::size_t j = 0; j < legacy_fibres.size(); ++j) {
+              const Eigen::Vector3d rr(1.0, legacy_fibres[j][1], -legacy_fibres[j][0]);
               eig[j] = -En * (fs[j].e - rr.dot(p));
             }
           }
-          for (std::size_t j = 0; j < st1_fibres.size(); ++j) {
-            St1Fibre& F = fs[j];
-            const double sig = fibre_value(s, st1_fibres[j]) + eig[j];
+          for (std::size_t j = 0; j < legacy_fibres.size(); ++j) {
+            LegacyFibre& F = fs[j];
+            const double sig = fibre_value(s, legacy_fibres[j]) + eig[j];
             const double ds = sig - F.sigma;
+            const double scale = fibre_scale(sig);
             double dej = 0;
-            if (!(claw && !claw->creep_tension && sig > 0)) {
+            {
               F.smax = std::max(F.smax, std::fabs(sig));
-              // a continuous recovery towards `target`: the equivalent
-              // duration on the recovery curve, else a new one
               auto recover = [&](double target) {
                 const double u = target != F.e1 ? (F.e - F.e1) / (target - F.e1) : -1.0;
-                if (F.mode == St1Fibre::Mode::Recovery && u > 0 && u < 1) {
-                  F.te = st1_inv(F.t_ref, u);
+                if (F.mode == LegacyFibre::Mode::Recovery && u > 0 && u < 1) {
+                  F.te = legacy_inv(F.t_ref, u);
                 } else {
-                  F.mode = St1Fibre::Mode::Recovery;
+                  F.mode = LegacyFibre::Mode::Recovery;
                   F.e1 = F.e;
                   F.te = 0;
                 }
@@ -2897,7 +2860,7 @@ void PhasingSession::Impl::step(const Phase& ph, std::size_t run_i, std::size_t 
               };
               if (F.reversal) {
                 F.reversal = false;
-                F.mode = St1Fibre::Mode::Recovery;
+                F.mode = LegacyFibre::Mode::Recovery;
                 F.e1 = F.e;
                 F.te = 0;
                 F.target = F.S;
@@ -2906,61 +2869,49 @@ void PhasingSession::Impl::step(const Phase& ph, std::size_t run_i, std::size_t 
                 if (F.t_ref < 0) F.t_ref = a1;
                 F.sigma = sig;
                 if (!tension_creep && sig > 1e-6 * F.smax) {
-                  // EC2 family: no creep in tension. A virgin fibre keeps
-                  // no amplitude; a crept one recovers towards
-                  // S while S keeps the sign of its creep,
-                  // towards 0 once S changes sign; with
-                  // 0 < r < 1 (no data) it is held
                   if (F.e == 0) {
                     F.S = 0;
-                    F.mode = St1Fibre::Mode::Virgin;
+                    F.mode = LegacyFibre::Mode::Virgin;
                   } else {
-                    F.S += scale * ds * st1_amp(a1) / law_E_ref(mat, a1);
+                    F.S += scale * ds * legacy_amp(a1) / law_E_ref(mat, a1);
                     const double r = F.S != 0 ? F.e / F.S : 0.0;
                     if (r >= 1) recover(F.S);
                     else if (r <= 0) recover(0.0);
-                    else F.mode = St1Fibre::Mode::Virgin;
+                    else F.mode = LegacyFibre::Mode::Virgin;
                   }
                 } else {
-                  F.S += scale * ds * st1_amp(a1) / law_E_ref(mat, a1);
+                  F.S += scale * ds * legacy_amp(a1) / law_E_ref(mat, a1);
                   const double r = F.S != 0 ? F.e / F.S : 0.0;
                   if (F.e > 0 && sig < 0 && sig - ds > 0 && F.S < F.e) {
-                    // a tension creep under compression: a loading
-                    // of S from the equivalent duration f(te) = e/(2e - S);
-                    // if S stays positive, a recovery towards
-                    // S from the next step. A compression creep going into
-                    // tension recovers towards S
-                    F.mode = St1Fibre::Mode::Loading;
-                    F.te = st1_inv(F.t_ref, F.e / (2 * F.e - F.S));
+                    F.mode = LegacyFibre::Mode::Loading;
+                    F.te = legacy_inv(F.t_ref, F.e / (2 * F.e - F.S));
                     F.reversal = F.S * F.e > 0;
-                  } else if (F.mode == St1Fibre::Mode::Recovery &&
+                  } else if (F.mode == LegacyFibre::Mode::Recovery &&
                              (F.e - F.e1) * (F.S - F.e1) > 0 &&
                              std::fabs(F.e - F.e1) < std::fabs(F.S - F.e1)) {
-                    // a recovery towards S goes on while e lies between
-                    // e1 and S, though e may change sign
                     recover(F.S);
                   } else if (F.e == 0 || (r > 0 && r < 1)) {
-                    F.mode = St1Fibre::Mode::Loading;
-                    F.te = F.e == 0 ? 0.0 : st1_inv(F.t_ref, r);
+                    F.mode = LegacyFibre::Mode::Loading;
+                    F.te = F.e == 0 ? 0.0 : legacy_inv(F.t_ref, r);
                   } else {
                     recover(F.S);
                   }
                 }
               }
               double e_new = F.e;
-              if (F.mode == St1Fibre::Mode::Loading) {
+              if (F.mode == LegacyFibre::Mode::Loading) {
                 F.te += a2 - a1;
-                e_new = F.S * st1_f(F.t_ref, F.te);
-              } else if (F.mode == St1Fibre::Mode::Recovery) {
+                e_new = F.S * legacy_f(F.t_ref, F.te);
+              } else if (F.mode == LegacyFibre::Mode::Recovery) {
                 F.te += a2 - a1;
-                e_new = F.e1 + (F.target - F.e1) * st1_f(F.t_ref, F.te);
+                e_new = F.e1 + (F.target - F.e1) * legacy_f(F.t_ref, F.te);
               }
               dej = e_new - F.e;
               F.e = e_new;
             }
-            const Eigen::Vector3d rr(1.0, st1_fibres[j][1], -st1_fibres[j][0]);
-            A += rr * rr.transpose();
-            rhs += rr * dej;
+            const Eigen::Vector3d rr(1.0, legacy_fibres[j][1], -legacy_fibres[j][0]);
+            A += legacy_w[j] * rr * rr.transpose();
+            rhs += legacy_w[j] * rr * dej;
           }
           const Eigen::Vector3d d = A.ldlt().solve(rhs);
           for (std::size_t c = 0; c < 3; ++c) de[c] = d[static_cast<int>(c)];
@@ -2970,11 +2921,8 @@ void PhasingSession::Impl::step(const Phase& ph, std::size_t run_i, std::size_t 
                                : 1.0;
           for (std::size_t c = 0; c < 3; ++c) de[c] = f * dphi * s[c] / e_ref;
         }
-        // Compression-only creep (ST1 TRACTION NON): a fibre in tension takes
-        // no increment; the section's increment is refitted (least squares,
-        // anchored on the unrestricted one for what the fibres leave free).
-        // (The St1 engine applies it fibre by fibre above.)
-        if (claw && !claw->creep_tension && engine != CreepEngine::St1) {
+        if (claw && !claw->creep_tension && engine != CreepEngine::Legacy &&
+            !(engine == CreepEngine::Exact && fibre_wise)) {
           bool any_tension = false;
           for (const auto& fb : fibres) any_tension |= fibre_value(s, fb) > 0;
           if (any_tension) {
@@ -2991,20 +2939,12 @@ void PhasingSession::Impl::step(const Phase& ph, std::size_t run_i, std::size_t 
           }
         }
       }
-      // `de` holds the creep strains in the sign of the stresses (fibre
-      // strain d0 + d1 ez - d2 ey, as the tendon pass reads them); the
-      // imposed curvature of a Load is the opposite measure — kappa = +M/EI
-      // bows a beam AGAINST its elastic deflection under M — so the
-      // curvatures are lowered negated: creep then adds to the elastic
-      // deflection and the redistributions take their true sign (Fontenoy
-      // bar 23, creep from day 202 to 250: ST1 x1.30 on the deflection).
       auto lowered = [](std::array<double, 3> v) {
         v[1] = -v[1];
         v[2] = -v[2];
         return v;
       };
       if (!along) {
-        // mid-bar scheme: one uniform imposed strain, shrinkage included
         const std::array<double, 3> de = lowered(bd.de[n / 2]);
         Load l = Load::prestrain(b.id, de[0] + deps_sh, de[1], de[2]);
         if (l.strain != 0 || l.kappa_y != 0 || l.kappa_z != 0) loads.push_back(l);
@@ -3018,10 +2958,6 @@ void PhasingSession::Impl::step(const Phase& ph, std::size_t run_i, std::size_t 
         const std::array<double, 3> de = lowered(bd.de[0]);
         if (nonzero(de)) loads.push_back(Load::prestrain(b.id, de[0], de[1], de[2]));
       } else {
-        // the linear field of each segment as two dislocations at its Gauss
-        // points (weights dx/2): the nodal loads (integrand of degree 3)
-        // and the station displacements and rotations (degree <= 2) of the
-        // distributed field, exactly
         const double g = 0.5 / std::sqrt(3.0);
         for (std::size_t k = 0; k + 1 < n; ++k) {
           double xa = br.stations[k].x, xb = br.stations[k + 1].x, dx = xb - xa;
@@ -3036,32 +2972,6 @@ void PhasingSession::Impl::step(const Phase& ph, std::size_t run_i, std::size_t 
       }
     }
 
-    // Deferred prestress losses over the interval — EN 1992-1-1 eq. 5.46
-    // applied INCREMENTALLY: every live tendon loses
-    //     dsigma_p = (Ep |d_eps_cs| + c_r dsigma_pr + Ep |d_eps_creep|) / den
-    //     den      = 1 + (Ep Ap / (E Ac)) (1 + Ac zcp^2 / Ic) (1 + 0.8 dphi)
-    // where d_eps_creep is the interval's concrete creep strain AT TENDON
-    // LEVEL from the creep engine above (Kelvin or AAEM — the same strains
-    // that load the structure), d_eps_cs the interval's free shrinkage, and
-    // dsigma_pr the relaxation of the interval: the EC2 §3.3.2 curve
-    // evaluated at the time since the last tensioning and DIFFERENCED over
-    // [t1, t2] (c_r = 0.8, eq. 5.46), or the BPEL 91 law by the equivalent-
-    // time method on the CURRENT tendon stress, which already carries the
-    // reduction 0.8 stands for (c_r = 1, ST1). The tendon stress is its jack
-    // fraction times P0, or the mean of its friction / draw-in profile along
-    // the bar. All section terms are length-weighted means over the
-    // tendon's active chain — mid-bar values, or the stations of its
-    // anchored length along the bar (biaxial zcp^2/Ic generalization:
-    // Ac (ez^2/Iy + ey^2/Iz)); the interaction denominator uses the
-    // interval's own phi(a2, a1). The loss is applied to the cable force
-    // BEFORE the K = 1 redistribution of the concrete creep increment below;
-    // the loss increment itself takes NO K = 1 pass — its elastic + creep
-    // feedback on the tendon is exactly what the 5.46 denominator carries
-    // (cross-tendon coupling within the interval is second-order and picked
-    // up by the next interval's state). A tendon with Ap = 0 (force-only) is
-    // skipped; with fpk = 0 the relaxation term alone is disabled. An inert
-    // configuration (no creep, no shrinkage, no relaxation) yields an exact
-    // zero loss.
     {
       std::vector<Load> loss_loads;
       std::unordered_map<Id, const BarResult*> recs;
@@ -3069,9 +2979,44 @@ void PhasingSession::Impl::step(const Phase& ph, std::size_t run_i, std::size_t 
       for (const Tendon& t : model.tendons) {
         TendonState& ts = tstate[t.id];
         if (!ts.live || t.losses.Ap <= 0 || t.jack_force <= 0) continue;
+        const double t2e =
+            relax_end(t.losses, ts.t_tension, t.losses.relax_teb_days, t1, t2, opt.legacy_cables, creep_t1);
+        if (local && tgrid.at(t.id).vertices) {
+          const TendonGrid& g = tgrid.at(t.id);
+          ts.L.resize(g.s.size(), 0.0);
+          ts.relax_k.resize(g.s.size(), 0.0);
+          std::vector<double> dL(g.s.size(), 0.0);
+          const bool relaxes =
+              t.losses.fpk > 0 && (t.losses.rho1000 > 0 || t.losses.relax_kp > 0) && ts.sigma_pi > 0;
+          for (std::size_t k = 0; k < g.s.size() && relaxes; ++k) {
+            if (g.shape[k] <= 1e-12 * t.jack_force || !active_bars.count(g.bar[k])) continue;
+            const double sig = (ts.frac_eff * g.shape[k] - ts.L[k]) / t.losses.Ap;
+            if (sig <= 0) continue;
+            double dsig_pr = 0;
+            if (t.losses.relax_kp > 0) {
+              const double dt = std::max(0.0, t2e - std::max(t1, ts.t_tension));
+              dsig_pr = ec2_2027_relaxation_step(24.0 * dt, sig, ts.relax_k[k], t.losses.fpk,
+                                                 t.losses.relax_kp, t.losses.relax_taux,
+                                                 t.losses.relax_r, true);
+            } else if (t.losses.relaxation_bpel) {
+              const double dt = t2e - std::max(t1, ts.t_tension);
+              dsig_pr = bpel_relaxation_step(std::max(0.0, dt), sig, ts.relax_k[k], t.losses.fpk,
+                                             t.losses.rho1000);
+            } else {
+              const double dt = std::max(0.0, t2e - std::max(t1, ts.t_tension)) +
+                                (ts.relax_k[k] == 0 ? t.losses.relax_teb_days : 0.0);
+              dsig_pr = ec2_relaxation_step(24.0 * dt, sig, ts.relax_k[k], t.losses.fpk,
+                                            t.losses.relaxation_class, t.losses.rho1000);
+            }
+            ts.relax_k[k] += dsig_pr;
+            dL[k] = dsig_pr * t.losses.Ap;
+          }
+          smear(t.id, dL);
+          for (std::size_t k = 0; k < dL.size(); ++k) ts.L[k] += dL[k];
+          local_loss_loads_into(t, dL, -1.0, k1_pending);
+          continue;
+        }
         if (local) {
-          // eq. 5.46 at each point of the grid, from the creep, shrinkage
-          // and stress there; the relaxation of the local stress
           const TendonGrid& g = tgrid.at(t.id);
           ts.L.resize(g.s.size(), 0.0);
           ts.relax_k.resize(g.s.size(), 0.0);
@@ -3084,7 +3029,7 @@ void PhasingSession::Impl::step(const Phase& ph, std::size_t run_i, std::size_t 
             const double teb = t.losses.relax_teb_days;
             const double h1 = t1 > ts.t_tension ? (t1 - ts.t_tension + teb) * 24.0 : 0.0;
             const double h2 =
-                std::max(h1, t2 > ts.t_tension ? (t2 - ts.t_tension + teb) * 24.0 : 0.0);
+                std::max(h1, t2e > ts.t_tension ? (t2e - ts.t_tension + teb) * 24.0 : 0.0);
             auto r = [&](double h) {
               return h > 0 ? ec2_relaxation_ratio(h, ts.sigma_pi, t.losses.fpk,
                                                   t.losses.relaxation_class, t.losses.rho1000)
@@ -3100,9 +3045,6 @@ void PhasingSession::Impl::step(const Phase& ph, std::size_t run_i, std::size_t 
             if (rr == recs.end()) continue;
             const Bar& b = model.bar(g.bar[k]);
             const Material& mat = model.material(b.material);
-            // an aging bar absent from the interval (cast this phase, not
-            // cast yet, on a bed) carries no loss here; a bar whose
-            // material does not age (steel) carries the relaxation alone
             const bool crept = bd != bar_de.end() && g.st[k] < bd->second.de.size();
             if (!crept && aging(mat)) continue;
             const SectionProps sp = props_at(b, rr->second->stations[g.st[k]].x);
@@ -3116,10 +3058,15 @@ void PhasingSession::Impl::step(const Phase& ph, std::size_t run_i, std::size_t 
                                 (sp.Iz > 0 ? sp.A * g.ey[k] * g.ey[k] / sp.Iz : 0.0));
             const double sig = (ts.frac_eff * g.shape[k] - ts.L[k]) / t.losses.Ap;
             double dsig_pr = 0, c_r = 0.8;
-            if (opt.exact_losses && ec2_relax && sig > 0) {
-              // EC2 relaxation on the current local stress, equivalent time
-              // (annex D); t_eb (heat cure) on the first interval
-              const double dt = std::max(0.0, t2 - std::max(t1, ts.t_tension)) +
+            if (t.losses.relax_kp > 0 && t.losses.fpk > 0 && ts.sigma_pi > 0 && sig > 0) {
+              const double dt = std::max(0.0, t2e - std::max(t1, ts.t_tension));
+              dsig_pr = ec2_2027_relaxation_step(24.0 * dt, sig, ts.relax_k[k], t.losses.fpk,
+                                                 t.losses.relax_kp, t.losses.relax_taux,
+                                                 t.losses.relax_r);
+              ts.relax_k[k] += dsig_pr;
+              c_r = 1.0;
+            } else if (opt.exact_losses && ec2_relax && sig > 0) {
+              const double dt = std::max(0.0, t2e - std::max(t1, ts.t_tension)) +
                                 (ts.relax_k[k] == 0 ? t.losses.relax_teb_days : 0.0);
               dsig_pr = ec2_relaxation_step(24.0 * dt, sig, ts.relax_k[k], t.losses.fpk,
                                             t.losses.relaxation_class, t.losses.rho1000);
@@ -3127,25 +3074,22 @@ void PhasingSession::Impl::step(const Phase& ph, std::size_t run_i, std::size_t 
               c_r = 1.0;
             } else if (t.losses.fpk > 0 && t.losses.rho1000 > 0 && sig > 0 &&
                 t.losses.relaxation_bpel) {
-              const double dt = t2 - std::max(t1, ts.t_tension);
+              const double dt = t2e - std::max(t1, ts.t_tension);
               dsig_pr = bpel_relaxation_step(std::max(0.0, dt), sig, ts.relax_k[k],
                                              t.losses.fpk, t.losses.rho1000);
               ts.relax_k[k] += dsig_pr;
               c_r = 1.0;
             } else if (ec2_relax) {
-              // the stress the clock started from, at this point
               const double spi = mf > 0 ? ts.sigma_pi * g.shape[k] / mf : ts.sigma_pi;
               dsig_pr = spi * std::max(0.0, r2 - r1);
             }
             const double num = -t.losses.Ep * (ec + esh) + c_r * dsig_pr;
-            // exact: the loss's own feedback through the structure (K = 1
-            // iterated) and its creep (the exact engine's sub-steps)
             const double den = opt.exact_losses ? 1.0 : 1.0 + rho * (1.0 + 0.8 * dphi_k);
             dL[k] = (num / den) * t.losses.Ap;
           }
           smear(t.id, dL);
           for (std::size_t k = 0; k < dL.size(); ++k) ts.L[k] += dL[k];
-          for (const Load& l : local_loss_loads(t, dL, -1.0)) loss_loads.push_back(l);
+          local_loss_loads_into(t, dL, -1.0, loss_loads);
           continue;
         }
         double eps_c = 0, eps_sh = 0, rho = 0, dphi_m = 0;
@@ -3178,23 +3122,22 @@ void PhasingSession::Impl::step(const Phase& ph, std::size_t run_i, std::size_t 
         double dsig_pr = 0, c_r = 0.8;
         if (opt.exact_losses && t.losses.fpk > 0 && t.losses.rho1000 > 0 && sigma_now > 0 &&
             !t.losses.relaxation_bpel && ts.sigma_pi > 0) {
-          const double dt = std::max(0.0, t2 - std::max(t1, ts.t_tension)) +
+          const double dt = std::max(0.0, t2e - std::max(t1, ts.t_tension)) +
                             (ts.relax_cum == 0 ? t.losses.relax_teb_days : 0.0);
           dsig_pr = ec2_relaxation_step(24.0 * dt, sigma_now, ts.relax_cum, t.losses.fpk,
                                         t.losses.relaxation_class, t.losses.rho1000);
           ts.relax_cum += dsig_pr;
           c_r = 1.0;
         } else if (t.losses.fpk > 0 && t.losses.rho1000 > 0 && sigma_now > 0 && t.losses.relaxation_bpel) {
-          double dt = t2 - std::max(t1, ts.t_tension);
+          double dt = t2e - std::max(t1, ts.t_tension);
           dsig_pr = bpel_relaxation_step(std::max(0.0, dt), sigma_now, ts.relax_cum,
                                          t.losses.fpk, t.losses.rho1000);
           ts.relax_cum += dsig_pr;
           c_r = 1.0;
         } else if (t.losses.fpk > 0 && t.losses.rho1000 > 0 && ts.sigma_pi > 0) {
-          // t_eb (heat cure) shifts the clock from the tensioning on
           const double teb = t.losses.relax_teb_days;
           double h1 = t1 > ts.t_tension ? (t1 - ts.t_tension + teb) * 24.0 : 0.0;
-          double h2 = std::max(h1, t2 > ts.t_tension ? (t2 - ts.t_tension + teb) * 24.0 : 0.0);
+          double h2 = std::max(h1, t2e > ts.t_tension ? (t2e - ts.t_tension + teb) * 24.0 : 0.0);
           double r1 = h1 > 0 ? ec2_relaxation_ratio(h1, ts.sigma_pi, t.losses.fpk,
                                                     t.losses.relaxation_class, t.losses.rho1000)
                              : 0.0;
@@ -3203,9 +3146,6 @@ void PhasingSession::Impl::step(const Phase& ph, std::size_t run_i, std::size_t 
                              : 0.0;
           dsig_pr = ts.sigma_pi * std::max(0.0, r2 - r1);
         }
-        // creep + shrinkage shorten the concrete (negative strain at tendon
-        // level) -> positive loss; algebraic throughout, so a net extension
-        // (creep recovery) is a gain, symmetrically.
         double num = -t.losses.Ep * (eps_c + eps_sh) + c_r * dsig_pr;
         double den = opt.exact_losses ? 1.0 : 1.0 + rho * (1.0 + 0.8 * dphi_m);
         double dp = (num / den) * t.losses.Ap;
@@ -3217,16 +3157,20 @@ void PhasingSession::Impl::step(const Phase& ph, std::size_t run_i, std::size_t 
       if (!loss_loads.empty()) {
         origin_now = 2;
         const CaseResult r = solve_increment(loss_loads);
-        if (opt.exact_losses) k1_losses(r, nullptr, 2);  // the losses lose again, iterated
+        if (opt.exact_losses) k1_losses(r, nullptr, 2);
       }
     }
 
     if (!loads.empty()) {
-      comp_pending = std::move(comp_free);  // the parts' strains of THIS increment
-      shell_dstar = std::move(sh_dstar);    // the facets' imposed fields of THIS increment
-      origin_now = 0;  // structural creep and shrinkage: with the permanent effects
+      comp_pending = std::move(comp_free);
+      shell_dstar = std::move(sh_dstar);
+      origin_now = 0;
       CaseResult inc = solve_increment(loads);
-      k1_losses(inc, nullptr, 2);  // the tendons shortened by creep: a deferred loss
+      k1_losses(inc, nullptr, 2);
+    }
+    if (opt.legacy_cables) {
+      flush_k1();
+      flush_k1();
     }
     comp_pending.clear();
     shell_dstar.clear();
@@ -3234,8 +3178,6 @@ void PhasingSession::Impl::step(const Phase& ph, std::size_t run_i, std::size_t 
     shell_step.clear();
   }
 
-  // 2b. section parts cast in this phase (stress-free, after the creep of
-  //     the interval: a part cast now neither crept nor restrained it)
   for (const auto& [bid, pi] : ph.activate_parts) {
     require(model.composite.count(bid), "phasing: bar " + std::to_string(bid) + " is not composite");
     require(active_bars.count(bid), "phasing: casting a part of inactive bar " + std::to_string(bid));
@@ -3250,7 +3192,6 @@ void PhasingSession::Impl::step(const Phase& ph, std::size_t run_i, std::size_t 
     p.mem.clear();
   }
 
-  // 3. deactivations (spring-back, one increment)
   {
     std::vector<Load> rel;
     for (Id bid : ph.deactivate_bars) {
@@ -3259,14 +3200,11 @@ void PhasingSession::Impl::step(const Phase& ph, std::size_t run_i, std::size_t 
       require(!b.soil.any(), "phasing: deactivating a soiled bar is not supported");
       std::size_t ix = static_cast<std::size_t>(model.bar_index(bid));
       const Vec12& f = bar_nodal_acc[ix];
-      // the removed bar was exerting -f on its nodes; releasing it applies +f
       rel.push_back(Load::nodal(b.ni, f.segment<3>(0), f.segment<3>(3)));
       rel.push_back(Load::nodal(b.nj, f.segment<3>(6), f.segment<3>(9)));
       deactivate_bar(bid);
-      // The bar's accumulated state is released with it: wipe its creep
-      // memory so a later re-activation starts stress-free AND memory-free.
       bar_creep.erase(bid);
-      bar_st1.erase(bid);
+      bar_legacy.erase(bid);
       parts.erase(bid);
     }
     for (Id lid : ph.deactivate_links) {
@@ -3298,7 +3236,6 @@ void PhasingSession::Impl::step(const Phase& ph, std::size_t run_i, std::size_t 
       reaction_acc[nid].setZero();
     }
     if (!rel.empty()) {
-      // zero the removed bars' accumulated state AFTER building the release
       for (Id lid : ph.deactivate_links) {
         link_nodal_acc.erase(lid);
         for_states([&](CaseResult& cs) {
@@ -3309,8 +3246,6 @@ void PhasingSession::Impl::step(const Phase& ph, std::size_t run_i, std::size_t 
             }
         });
       }
-      // a removed support reacts no more: its recorded reaction is released
-      // with the support (the release load carries it into the structure)
       for (Id nid : ph.remove_support_nodes)
         for_states([&](CaseResult& cs) {
           for (Reaction& re : cs.reactions)
@@ -3319,15 +3254,12 @@ void PhasingSession::Impl::step(const Phase& ph, std::size_t run_i, std::size_t 
       for (Id bid : ph.deactivate_bars) {
         std::size_t ix = static_cast<std::size_t>(model.bar_index(bid));
         bar_nodal_acc[ix].setZero();
-        // wipe master's bar record (it no longer carries force)
         for_states([&](CaseResult& cs) {
           BarResult& bb = cs.bars[ix];
           bb.end_forces_local.setZero();
           for (auto& st : bb.stations) st.N = st.Vy = st.Vz = st.T = st.My = st.Mz = 0;
         });
       }
-      // the release is a MIXED-origin locked-in state: one increment that
-      // cannot be split, kept in S(G) (the ledgers still sum to master)
       invalidate_ledgers("phase " + ph.name + " : liberation de barres, liaisons ou appuis");
       origin_now = 0;
       CaseResult inc = solve_increment(rel);
@@ -3335,10 +3267,9 @@ void PhasingSession::Impl::step(const Phase& ph, std::size_t run_i, std::size_t 
     }
   }
 
-  // 3c. section changes and phase hinges
   for (const auto& [bid, sid] : ph.modify_sections) {
     require(active_bars.count(bid), "phasing: changing the section of inactive bar " + std::to_string(bid));
-    (void)model.section(sid);  // throws on an unknown section
+    (void)model.section(sid);
     Bar& b = model.bars[static_cast<std::size_t>(model.bar_index(bid))];
     const Material& mt = model.material(b.material);
     require(!mt.concrete && !mt.concrete_law,
@@ -3349,7 +3280,6 @@ void PhasingSession::Impl::step(const Phase& ph, std::size_t run_i, std::size_t 
             "phasing: section change of a tapered or composite bar " + std::to_string(bid));
     if (b.section == sid) continue;
     b.section = sid;
-    // the tendon grids cache the section at their points
     for (auto& [tid, g] : tgrid)
       if (std::find(g.bar.begin(), g.bar.end(), bid) != g.bar.end()) {
         g.cached = false;
@@ -3400,13 +3330,12 @@ void PhasingSession::Impl::step(const Phase& ph, std::size_t run_i, std::size_t 
       d.dthx = h.jump[1];
       d.kappa_y = h.jump[2];
       d.kappa_z = h.jump[3];
-      origin_now = 0;  // an external imposed action
+      origin_now = 0;
       CaseResult inc = solve_increment({d});
       k1_losses(inc);
     }
   }
 
-  // 3d. catenary cables: each event one coupled cable + frame increment
   for (Id b : cable_activations) {
     CableSt& c = cable_init(b);
     require(!c.active, "phasing: cable " + std::to_string(b) + " already active");
@@ -3436,8 +3365,6 @@ void PhasingSession::Impl::step(const Phase& ph, std::size_t run_i, std::size_t 
         require(a.value > 0, "phasing: cable length > 0");
         cab_next[a.bar] = a.value;
         break;
-      // the force targets: first guess at the anchors as they stand, met at
-      // the equilibrium of the increment (solve_cable_increment)
       case K::Horizontal:
         cab_next[a.bar] = catenary_l0_for_tension(dxh, d.z(), c.EA, c.w, a.value);
         cab_target[a.bar] = {0, a.value};
@@ -3455,13 +3382,10 @@ void PhasingSession::Impl::step(const Phase& ph, std::size_t run_i, std::size_t 
         cab_off = {a.bar};
         break;
     }
-    // ledgers: a re-tension is a tensioning, S(Po);
-    // a thermal change or a rupture an action on the structure, S(G)
     origin_now = (a.kind == K::Length || a.kind == K::Horizontal || a.kind == K::EndTension) ? 1 : 0;
     CaseResult inc = solve_increment({});
     k1_losses(inc);
     if (a.kind == K::Rupture && a.value > 1) {
-      // the accidental peak: (phi - 1) x the static release, on top of the state
       const double f = a.value - 1;
       CaseResult pk = inc;
       scale_result(pk, f);
@@ -3471,13 +3395,10 @@ void PhasingSession::Impl::step(const Phase& ph, std::size_t run_i, std::size_t 
     }
   }
 
-  // grouting (INJECTER CABLE): the tendon is bonded from now on
   for (Id tid : ph.inject) {
     tstate[tid].unbonded = false;
     tstate[tid].grouted.clear();
   }
-  // partial grouting (INJECTER CABLE PARTIELLEMENT): bonded on the
-  // interval, sliding elsewhere
   for (const Phase::PartialGrout& pg : ph.inject_partial) {
     TendonState& ts = tstate[pg.tendon];
     require(ts.unbonded, "phasing: partial grouting of tendon " + std::to_string(pg.tendon) +
@@ -3487,7 +3408,6 @@ void PhasingSession::Impl::step(const Phase& ph, std::size_t run_i, std::size_t 
     ts.grouted.push_back({pg.s0, pg.s1});
   }
 
-  // 3b. support modifications (MODIFIER APPUI) then jacking (VERINER APPUI)
   {
     std::vector<Load> rel;
     for (const Support& ns : ph.modify_supports) {
@@ -3503,7 +3423,7 @@ void PhasingSession::Impl::step(const Phase& ph, std::size_t run_i, std::size_t 
           freed(c) = R(c);
           if (ra != reaction_acc.end()) ra->second(c) = 0;
           for_states([&](CaseResult& cs) {
-            for (Reaction& re : cs.reactions)  // a free component reacts no more
+            for (Reaction& re : cs.reactions)
               if (re.node == ns.node) re.R(c) = 0;
           });
         }
@@ -3542,12 +3462,10 @@ void PhasingSession::Impl::step(const Phase& ph, std::size_t run_i, std::size_t 
     }
   }
 
-  // 4. case loads
   {
     std::vector<Load> loads;
     for (Id cid : ph.cases) {
       const LoadCase& lc = model.load_case(cid);
-      // a span load on a bar not (yet / any more) active loads nothing
       for (const Load& l : lc.loads) {
         using K = Load::Kind;
         bool on_bar = l.kind == K::BarUdl || l.kind == K::BarLinear || l.kind == K::BarParabolic || l.kind == K::BarPoint ||
@@ -3563,11 +3481,7 @@ void PhasingSession::Impl::step(const Phase& ph, std::size_t run_i, std::size_t 
     }
   }
 
-  // 5. tensioning / detensioning, group after group (TensionAction::group):
-  //    simultaneous within a group (K = 0 among the acted-on tendons — the
-  //    jack compensates its own action) while the OTHER live tendons, those
-  //    of the earlier groups included, take the K = 1 elastic pass
-  std::vector<int> groups;  // in order of first occurrence
+  std::vector<int> groups;
   {
     std::unordered_set<int> seen_groups;
     for (const TensionAction& ta : ph.tension)
@@ -3575,20 +3489,13 @@ void PhasingSession::Impl::step(const Phase& ph, std::size_t run_i, std::size_t 
   }
   for (int grp : groups) {
     std::vector<Load> loads;
-    // (tendon id, live-after-this-phase): acted-on tendons are excluded
-    // from the K = 1 pass of their own increment, then set to this state.
     std::vector<std::pair<Id, bool>> acted;
-    std::map<Id, std::pair<double, int>> units;  // NON SIMUL tendons: unit fraction, n
-    // released pretension strands: bonded, so their own shortening in the
-    // release increment is a loss (they take the K = 1 pass below)
+    std::map<Id, std::pair<double, int>> units;
     std::vector<Id> released;
-    std::vector<std::pair<Id, bool>> sh_acted;  // shell tendons acted on (K = 0 among the group)
+    std::vector<std::pair<Id, bool>> sh_acted;
     for (const TensionAction& ta : ph.tension) {
       if (ta.group != grp) continue;
       if (ta.shell) {
-        // a SHELL tendon (bonded, jacked): the share of its P0 profile; a
-        // target below the applied fraction releases the same share of the
-        // current effective force (the spring-back of tensioning)
         const ShellTendon& t = shell_tendon(ta.tendon);
         require(ta.mode == TensionAction::Mode::Jack, "phasing: shell tendon " + std::to_string(t.id) +
                                                           ": jacking only (no bed, no release)");
@@ -3614,8 +3521,6 @@ void PhasingSession::Impl::step(const Phase& ph, std::size_t run_i, std::size_t 
       const Tendon& t = model.tendon(ta.tendon);
       TendonState& st = tstate[t.id];
       if (ta.mode == TensionAction::Mode::Bed) {
-        // tensioned against the bed: the strand carries P0, the structure
-        // nothing; its relaxation clock starts now
         require(!st.live && !st.on_bed,
                 "phasing: TENDRE_BANC on tendon " + std::to_string(t.id) + " already tensioned");
         st.on_bed = true;
@@ -3630,9 +3535,6 @@ void PhasingSession::Impl::step(const Phase& ph, std::size_t run_i, std::size_t 
         require(active_bars.count(bid),
                 "phasing: tensioning tendon on inactive bar " + std::to_string(bid));
       if (ta.mode == TensionAction::Mode::Release) {
-        // released from the bed: the strand force, less the thermal loss of
-        // a heat cure (EN 1992-1-1 §10.5.2), is transmitted by bond along
-        // the tendon's force profile; the relaxation clock runs on
         require(st.on_bed, "phasing: RELACHER_BANC on tendon " + std::to_string(t.id) +
                                " not tensioned on a bed");
         st.on_bed = false;
@@ -3644,26 +3546,16 @@ void PhasingSession::Impl::step(const Phase& ph, std::size_t run_i, std::size_t 
         continue;
       }
       if (ta.fraction < st.frac_applied - 1e-12) {
-        // DETENSION down to the target fraction (a negative target = full
-        // release, the ST1 `DETENDRE` marker). The jack lets go of the
-        // released share of the CURRENT EFFECTIVE force: the structure
-        // receives the exact opposite of the equivalent loads it carries for
-        // that share — the spring-back symmetric to tensioning. In an inert
-        // (creep-free) history a tension -> full-detension cycle therefore
-        // cancels exactly. A partial detension keeps the tendon live and
-        // restarts its relaxation clock at the new effective stress; a full
-        // detension takes it out of service (it may be re-tensioned later,
-        // which is a fresh jacking).
         require(st.frac_applied > 0, "phasing: detensioning tendon " + std::to_string(t.id) +
                                          " that was never tensioned");
         double target = std::max(0.0, ta.fraction);
         double share = (st.frac_applied - target) / st.frac_applied;
         double dfrac_eff = -share * st.frac_eff;
         tendon_loads_scaled(t, dfrac_eff, loads);
-        if (local && !st.L.empty()) {  // the same share of the local losses comes back
+        if (local && !st.L.empty()) {
           std::vector<double> back(st.L.size());
           for (std::size_t k = 0; k < back.size(); ++k) back[k] = share * st.L[k];
-          for (const Load& l : local_loss_loads(t, back, 1.0)) loads.push_back(l);
+          local_loss_loads_into(t, back, 1.0, loads);
           for (double& v : st.L) v *= 1.0 - share;
           for (double& v : st.relax_k) v *= 1.0 - share;
         }
@@ -3681,29 +3573,19 @@ void PhasingSession::Impl::step(const Phase& ph, std::size_t run_i, std::size_t 
       double dfrac = ta.fraction - st.frac_applied;
       if (dfrac <= 0) continue;
       st.unbonded = ta.unbonded;
-      if (opt.exact_losses && t.losses.non_simul > 1 && t.losses.Ap > 0) {
-        // NON SIMUL n, exact: its units jacked one after the other (below)
+      if (opt.exact_losses && !opt.legacy_cables && t.losses.non_simul > 1 && t.losses.Ap > 0) {
         units[t.id] = {dfrac / t.losses.non_simul, t.losses.non_simul};
       } else {
         tendon_loads_scaled(t, dfrac, loads);
       }
       st.frac_applied = ta.fraction;
       st.frac_eff += dfrac;
-      // relaxation base: mean effective stress just after this jacking, and
-      // the date its relaxation clock starts from
       st.t_tension = ph.time;
       st.sigma_pi = t.losses.Ap > 0 ? st.frac_eff * mean_force[t.id] / t.losses.Ap : 0.0;
       st.relax_cum = 0;
       acted.push_back({t.id, true});
     }
     if (!units.empty()) {
-      // NON SIMUL n (annex B1.1.3), exact: unit j of n is jacked while the
-      // j - 1 units before it are anchored. They follow the concrete at the
-      // tendon's level with (j - 1) / n of its area — they lose, and their
-      // stiffness takes part in what the next unit shortens (the
-      // (n - 1) / (2 n) of ST1 is the limit Ep Ap << E A of this sequence).
-      // The first units go with the phase's other jackings; the tendons
-      // acted on simultaneously are held by their jacks meanwhile.
       for (const auto& [id, u] : units)
         tendon_loads_scaled(model.tendon(id), u.first, loads);
     }
@@ -3711,15 +3593,13 @@ void PhasingSession::Impl::step(const Phase& ph, std::size_t run_i, std::size_t 
       for (const auto& a : sh_acted) sh_t[a.first].live = false;
       origin_now = 1;
       CaseResult inc = solve_increment(loads);
-      // K = 1 elastic losses for the live tendons NOT acted on in this phase
-      // (a released pretension strand is bonded: it takes its own)
       for (const auto& a : acted) tstate[a.first].live = false;
       for (Id r : released) tstate[r].live = true;
       k1_losses(inc);
       int jmax = 0;
       for (const auto& [id, u] : units) jmax = std::max(jmax, u.second);
       for (int j = 2; j <= jmax; ++j) {
-        std::map<Id, double> w;  // who loses: the live tendons, the anchored units
+        std::map<Id, double> w;
         for (const Tendon& tt : model.tendons)
           if (tstate[tt.id].live) w[tt.id] = 1.0;
         std::vector<Load> lj;
@@ -3733,19 +3613,22 @@ void PhasingSession::Impl::step(const Phase& ph, std::size_t run_i, std::size_t 
       }
       for (const auto& a : acted) tstate[a.first].live = a.second;
       for (const auto& a : sh_acted) sh_t[a.first].live = a.second;
-      // NON SIMUL n (annex B1.1.3): the units jacked one after the other —
-      // each the shortening of those jacked after it, (n - 1) / (2 n) of
-      // the tendon's own elastic loss on average
       std::map<Id, double> ns;
       for (const auto& a : acted) {
         const int n = model.tendon(a.first).losses.non_simul;
         if (a.second && n > 1 && !units.count(a.first)) ns[a.first] = (n - 1.0) / (2.0 * n);
       }
-      if (!ns.empty()) k1_losses(inc, &ns);
+      if (!ns.empty() && opt.legacy_cables) {
+        const std::vector<Load> ll = lower_losses(k1_pass(inc, &ns));
+        if (!ll.empty()) solve_increment(ll);
+      } else if (!ns.empty()) {
+        k1_losses(inc, &ns);
+      }
     }
   }
 
-  // record phase
+  if (opt.legacy_cables && ph.flush_k1) flush_k1();
+
   PhaseResult pr;
   pr.name = ph.name;
   pr.time = ph.time;
@@ -3802,14 +3685,6 @@ void PhasingSession::Impl::step(const Phase& ph, std::size_t run_i, std::size_t 
   ++phases_run;
 }
 
-// The primary (isostatic) prestress of the tendons acting on the structure at
-// the stations of their chain — the section resultant of the tendon force cut
-// there: N = -P c, My = -P c e_z, Mz = +P c e_y, Vz = -P c e_z', Vy = -P c
-// e_y' (the transverse components of the force; keta's sign convention), c =
-// cos(alpha) for an exact-angle tendon, 1 otherwise; P = the effective force
-// (the profile fraction, minus the local loss field when kept). Under
-// friction dMy/dx is NOT Vz: the drag acts at the tendon, a distributed couple
-// P' e on the section. O(points log breakpoints) per tendon.
 CaseResult PhasingSession::Impl::isostatic_state() {
   CaseResult iso = zero_result(model, opt.stations_per_bar, opt.stations_abs, plan_supports);
   for (const Tendon& t : model.tendons) {
@@ -3822,16 +3697,28 @@ CaseResult PhasingSession::Impl::isostatic_state() {
       const auto it = tgrid.find(t.id);
       if (it != tgrid.end()) g = &it->second;
     }
+    std::vector<std::pair<double, double>> vloss;
+    if (g && g->vertices) {
+      if (!st.L.empty()) vloss = grid_profile(t.id, st.L);
+      g = nullptr;
+    }
     if (!g) {
       own = build_grid(model, t, fp, iso);
       g = &own;
     }
-    std::unordered_map<Id, double> sense;  // +1 along the bar, -1 flipped
+    auto vertex_loss = [&](double s) {
+      if (vloss.empty()) return 0.0;
+      if (s <= vloss.front().first) return vloss.front().second;
+      if (s >= vloss.back().first) return vloss.back().second;
+      const auto it = std::lower_bound(vloss.begin(), vloss.end(), s,
+                                       [](const auto& p, double v) { return p.first < v; });
+      const auto& b = *it;
+      const auto& a = *(it - 1);
+      return a.second + (s - a.first) / (b.first - a.first) * (b.second - a.second);
+    };
+    std::unordered_map<Id, double> sense;
     for (std::size_t i = 0; i < t.bars.size(); ++i) sense[t.bars[i]] = i < t.flips.size() && t.flips[i] ? -1.0 : 1.0;
     const std::size_t n = g->s.size();
-    // each point read from INSIDE its own bar: at a bar end shared with the
-    // next bar the trace may kink and the force drop (a concentrated
-    // deviation), so the slope and the force are the one-sided values
     const double eps = 1e-9 * std::max(1.0, tendon_chain_length(model, t));
     std::vector<double> se(n);
     for (std::size_t k = 0; k < n; ++k) {
@@ -3839,12 +3726,12 @@ CaseResult PhasingSession::Impl::isostatic_state() {
       const bool last = k + 1 == n || g->bar[k + 1] != g->bar[k];
       se[k] = g->s[k] + (first && !last ? eps : 0.0) - (last && !first ? eps : 0.0);
     }
-    const bool use_L = local && st.L.size() == n;
+    const bool use_L = local && g != &own && st.L.size() == n;
     for (std::size_t k = 0; k < n; ++k) {
       const double s = se[k];
       const double dey = tendon_dey(t, s), dez = tendon_dez(t, s);
       const double c = t.exact_angle ? 1.0 / std::sqrt(1.0 + dey * dey + dez * dez) : 1.0;
-      const double P = st.frac_eff * fp.at(s) - (use_L ? st.L[k] : 0.0);
+      const double P = st.frac_eff * fp.at(s) - (use_L ? st.L[k] : vertex_loss(s));
       const double Pc = P * c, sg = sense.at(g->bar[k]);
       Station& o = iso.bars[static_cast<std::size_t>(model.bar_index(g->bar[k]))].stations[g->st[k]];
       o.N += -Pc;
@@ -3857,10 +3744,7 @@ CaseResult PhasingSession::Impl::isostatic_state() {
   return iso;
 }
 
-// ----------------------------------------------------------------- fork --
 std::string PhasingSession::Impl::fork_reject(const Model& m2, const PhasingOptions& o2) const {
-  // nodes: every node of the footprint, with its coordinates, in the same
-  // relative order (the free-DOF numbering of a substructure follows it)
   {
     std::unordered_map<Id, std::size_t> at;
     at.reserve(m2.nodes.size());
@@ -3875,7 +3759,6 @@ std::string PhasingSession::Impl::fork_reject(const Model& m2, const PhasingOpti
       last = it->second;
     }
   }
-  // bars: the same, with their section, material constants and kernels
   {
     std::unordered_map<Id, std::size_t> at;
     at.reserve(m2.bars.size());
@@ -3895,14 +3778,12 @@ std::string PhasingSession::Impl::fork_reject(const Model& m2, const PhasingOpti
         return "barre " + std::to_string(b.id) + " : noyau exact change";
       if (k > 0 && it->second <= last) return "ordre des barres change (barre " + std::to_string(b.id) + ")";
       last = it->second;
-      // the bar's creep engine and the sets the options point at
       auto in = [&](const std::set<Id>* s, bool dflt) { return s ? s->count(b.id) > 0 : dflt; };
-      if (in(opt.st1_creep_bars, true) != in(o2.st1_creep_bars, true) ||
-          in(opt.st1_tension_creep_bars, false) != in(o2.st1_tension_creep_bars, false))
+      if (in(opt.legacy_creep_bars, true) != in(o2.legacy_creep_bars, true) ||
+          in(opt.legacy_tension_creep_bars, false) != in(o2.legacy_tension_creep_bars, false))
         return "barre " + std::to_string(b.id) + " : moteur de fluage change";
     }
   }
-  // the model's own supports (the active ones carry over as they stand)
   if (model.supports.size() != m2.supports.size()) return "appuis du modele changes";
   for (std::size_t k = 0; k < model.supports.size(); ++k)
     if (!equal_support(model.supports[k], m2.supports[k])) return "appuis du modele changes";
@@ -3937,15 +3818,16 @@ std::string PhasingSession::Impl::fork_reject(const Model& m2, const PhasingOpti
                            a.slab != b.slab || a.Ap != b.Ap || a.Ep != b.Ep || a.fpk != b.fpk ||
                            a.rho1000 != b.rho1000 || a.relaxation_class != b.relaxation_class))
         return "cable de coque " + std::to_string(a.id) + " change";
-  // the options the increments depend on
   if (opt.stations_per_bar != o2.stations_per_bar || opt.creep_engine != o2.creep_engine ||
       opt.kelvin_units != o2.kelvin_units || opt.creep_along_bar != o2.creep_along_bar ||
       opt.creep_substeps_per_decade != o2.creep_substeps_per_decade ||
       opt.exact_losses != o2.exact_losses || opt.born_deformed != o2.born_deformed ||
-      opt.local_losses != o2.local_losses || opt.st1_fibre_layout != o2.st1_fibre_layout ||
+      opt.local_losses != o2.local_losses || opt.legacy_fibre_layout != o2.legacy_fibre_layout ||
+      opt.legacy_cables != o2.legacy_cables || opt.modulus_every_bar != o2.modulus_every_bar ||
+      (opt.tendon_loads_fn != nullptr) != (o2.tendon_loads_fn != nullptr) ||
+      (opt.pse_states != nullptr) != (o2.pse_states != nullptr) ||
       (opt.modulus_at != nullptr) != (o2.modulus_at != nullptr))
     return "options du phasage changees";
-  // the station layout of every bar of the footprint
   const CaseResult layout = zero_result(m2, o2.stations_per_bar, o2.stations_abs, plan_supports);
   for (const BarResult& br : master.bars) {
     const BarResult& c = layout.bars[static_cast<std::size_t>(m2.bar_index(br.bar))];
@@ -3955,7 +3837,6 @@ std::string PhasingSession::Impl::fork_reject(const Model& m2, const PhasingOpti
       if (c.stations[q].x != br.stations[q].x)
         return "barre " + std::to_string(br.bar) + " : sections d'etude changees";
   }
-  // the tendons already acted on: same tendon, same loss grid
   for (const Tendon& t : model.tendons) {
     const TendonState& ts = tstate.at(t.id);
     const bool acted = ts.frac_applied != 0 || ts.frac_eff != 0 || ts.live || ts.on_bed ||
@@ -3967,11 +3848,10 @@ std::string PhasingSession::Impl::fork_reject(const Model& m2, const PhasingOpti
     if (!c) return "cable " + std::to_string(t.id) + " absent du modele repris";
     if (!same_tendon(t, *c)) return "cable " + std::to_string(t.id) + " redefini";
     if (local && !ts.L.empty()) {
-      const TendonGrid g = build_grid(m2, *c, tendon_force_profile(m2, *c), layout);
+      const TendonGrid g = make_grid(m2, *c, tendon_force_profile(m2, *c), layout, o2);
       if (g.s.size() != ts.L.size()) return "cable " + std::to_string(t.id) + " : grille de pertes changee";
     }
   }
-  // the pseudo-plastic beds with a state
   for (const auto& [bid, pb] : pse) {
     (void)pb;
     if (!o2.pse || !o2.pse->count(bid)) return "barre " + std::to_string(bid) + " : sol plastique absent";
@@ -3984,9 +3864,7 @@ std::unique_ptr<PhasingSession::Impl> PhasingSession::Impl::fork(const Model& m2
   const std::string why = fork_reject(m2, o2);
   require(why.empty(), "phasing: reprise impossible — " + why);
   auto c = std::make_unique<Impl>(m2, o2, nullptr);
-  // the state, re-keyed on the new model where it was dense
   c->plan_supports = plan_supports;
-  // a full-layout state re-keyed on the new model (master and each ledger)
   auto rekey = [&](const CaseResult& src) {
     CaseResult out = zero_result(c->model, c->opt.stations_per_bar, c->opt.stations_abs, c->plan_supports);
     for (std::size_t k = 0; k < model.nodes.size(); ++k)
@@ -4027,17 +3905,15 @@ std::unique_ptr<PhasingSession::Impl> PhasingSession::Impl::fork(const Model& m2
     if (!s.implicit) ++c->struct_deg[s.node];
   c->cast_time = cast_time;
   c->bar_creep = bar_creep;
-  c->bar_st1 = bar_st1;
+  c->bar_legacy = bar_legacy;
   c->prev_time = prev_time;
+  c->k1_pending = k1_pending;
   c->phases_run = phases_run;
   for (const auto& [bid, pb] : pse) {
     PseBar& q = c->pse[bid];
     q = pb;
     q.soil = &c->opt.pse->at(bid);
   }
-  // the tendons: their states, and the derived data of the unchanged ones
-  // (profiles, unit loads, loss bases — pure functions of the tendon and
-  // its chain, the costly part of a phasing's set-up)
   {
     std::unordered_map<Id, const Tendon*> mine;
     for (const Tendon& t : model.tendons) mine.emplace(t.id, &t);
@@ -4051,8 +3927,6 @@ std::unique_ptr<PhasingSession::Impl> PhasingSession::Impl::fork(const Model& m2
     }
   }
   c->init_tendons();
-  // the facets' creep memory and the shell tendons (same facets, same
-  // tendons: fork_reject compares the shells)
   c->init_shells();
   c->shell_mem = shell_mem;
   for (const auto& [id, st] : sh_t)
@@ -4060,7 +3934,6 @@ std::unique_ptr<PhasingSession::Impl> PhasingSession::Impl::fork(const Model& m2
   return c;
 }
 
-// ------------------------------------------------------------- the API --
 PhasingSession::PhasingSession(const Model& model, const PhasingOptions& opt,
                                const std::set<Id>& active_from_start, PhasedFactorCache* cache)
     : impl_(std::make_unique<Impl>(model, opt, cache)) {
@@ -4099,6 +3972,37 @@ std::string PhasingSession::fork_reject(const Model& model, const PhasingOptions
 const ForceProfile& PhasingSession::force_profile(Id tendon) {
   return impl_->profile_of(impl_->model.tendon(tendon));
 }
+std::map<Id, PseImposed> PhasingSession::pse_final_states() const {
+  std::map<Id, PseImposed> out;
+  const Impl& I = *impl_;
+  for (const auto& [bid, pb] : I.pse) {
+    if (!pb.soil || !pb.soil->plastic || pb.u.empty()) continue;
+    const auto& sts = I.master.bars[static_cast<std::size_t>(I.model.bar_index(bid))].stations;
+    const SoilPlastic& pl = *pb.soil->plastic;
+    PseImposed st;
+    st.fill(-1);
+    const std::size_t n = std::min(sts.size(), pb.u.size());
+    for (int c : {kBedFx, kBedFy, kBedFz}) {
+      double sum = 0, len = 0;
+      for (std::size_t k = 0; k + 1 < n; ++k) {
+        const double x0 = sts[k].x, x1 = sts[k + 1].x;
+        sum += 0.5 * (x1 - x0) *
+               (pse_k(*pb.soil, c, x0) * pb.u[k][c] + pse_k(*pb.soil, c, x1) * pb.u[k + 1][c]);
+        len += x1 - x0;
+      }
+      if (len <= 0) continue;
+      const double pm = sum / len, ff = pse_ff(pl, c);
+      const double tol = 1e-9 * std::max(std::fabs(pm), 1.0);
+      if (!pl.bilateral() && (pl.pos ? pm < -tol : pm > tol))
+        st[static_cast<std::size_t>(c)] = static_cast<int>(BedState::Inactive);
+      else if (!(ff > 0 && std::fabs(pm) > ff))
+        st[static_cast<std::size_t>(c)] = static_cast<int>(BedState::Elastic);
+    }
+    out[bid] = st;
+  }
+  return out;
+}
+
 int PhasingSession::kelvin_fits() const { return impl_->fit_cache.fits; }
 FactorCache::Stats PhasingSession::cache_stats() const { return impl_->cache_->stats(); }
 const Model& PhasingSession::model() const { return impl_->model; }
@@ -4115,7 +4019,6 @@ PhasedResults solve_phased_cached(const Model& model, const PhasePlan& plan,
   hooks_check(opt.hooks);
   model.validate();
   require(!plan.phases.empty(), "phasing: empty plan");
-  // Bars never named in any activate list are active from the start.
   std::set<Id> ever_activated;
   for (const Phase& ph : plan.phases)
     for (Id b : ph.activate_bars) ever_activated.insert(b);
@@ -4140,9 +4043,7 @@ PhasedResults solve_phased_cached(const Model& model, const PhasePlan& plan,
   return out;
 }
 
-// ------------------------------------------------- weighted states (ETAT PONDERE)
 namespace {
-// o (op) s, scalar by scalar, over the fields the ledgers accumulate (same layout)
 template <class F>
 void zip_state(CaseResult& o, const CaseResult& s, F f) {
   require(o.node_disp.size() == s.node_disp.size() && o.reactions.size() == s.reactions.size() &&
@@ -4182,7 +4083,7 @@ void check_ledgers(const PhaseResult& ph) {
   require(ph.origins.size() == 3, "phasing: phase " + ph.name + " run without PhasingOptions::origin_ledgers");
   require(ph.origins_invalid.empty(), "phasing: origins no longer separable — " + ph.origins_invalid);
 }
-}  // namespace
+}
 
 CaseResult weighted_state(const PhaseResult& phase, double w_g, double w_po, double w_dp) {
   check_ledgers(phase);
@@ -4236,5 +4137,4 @@ CaseResult hyperstatic_prestress(const PhaseResult& phase) {
   return h;
 }
 
-}  // namespace keta
-
+}

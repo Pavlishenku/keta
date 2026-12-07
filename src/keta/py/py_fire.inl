@@ -1,20 +1,3 @@
-// keta Python bindings — fire: EN 1991-1-2 curves, EN 1993-1-2 /
-// EN 1992-1-2 reduction factors and thermal strains, steel member heating,
-// and the frame fire analysis (section heat conduction, hot rigidities and
-// thermal strains, frame iteration). Included by keta_py.cpp inside its
-// anonymous namespace.
-//
-// Section frame: the thickness runs along the bar's local y (face 'sup' = +y,
-// 'inf' = -y), the width along local z (faces 'pz', 'mz'). A beam bending in
-// a vertical plane is rolled so its local y is vertical: beta = pi/2 on a
-// horizontal bar puts local y on +Z, 'sup' on top.
-//
-//   b = m.add_beam(n1, n2, section=s, material=c, beta=math.pi / 2)
-//   r = m.fire(bars=[dict(bar=b, section=dict(kind="rectangle", thickness=0.6,
-//               width=0.3, exposures=dict(inf=0, pz=0, mz=0)), fck=30e6,
-//               rebars=[dict(diameter=0.02, count=3, placement="inf", cover=0.04)])],
-//              exposures=[dict(kind="iso834")], duration=90, preload_case=1)
-
 struct PyFire {
   ModelPtr model;
   std::shared_ptr<const FireOutcome> r;
@@ -50,6 +33,7 @@ SteelForming forming_of(const std::string& s) {
 }
 
 Exposure exposure_of(const py::dict& d) {
+  check_keys(d, {"kind", "temp", "table", "protection", "convection"}, "fire exposure");
   Exposure e;
   const std::string k = opt_get<std::string>(d, "kind", "iso834");
   if (k == "iso834") e.kind = Exposure::Kind::Standard;
@@ -71,9 +55,11 @@ Exposure exposure_of(const py::dict& d) {
 }
 
 FireBarSpec fire_bar_of(const py::dict& d) {
+  check_keys(d, {"bar", "section", "fck", "tension", "aggregate", "moisture", "lambda_alpha", "rebars"}, "fire bar");
   FireBarSpec b;
   b.bar = d["bar"].cast<Id>();
   const py::dict s = d["section"].cast<py::dict>();
+  check_keys(s, {"kind", "thickness", "width", "mesh", "exposures", "polygon", "segment_exposures"}, "fire section");
   const std::string kind = opt_get<std::string>(s, "kind", "rectangle");
   FireSection& f = b.section;
   if (kind == "slab") f.kind = FireSection::Kind::Slab;
@@ -91,6 +77,7 @@ FireBarSpec fire_bar_of(const py::dict& d) {
       if (e.contains(k))
         throw py::value_error("fire section faces are 'sup', 'inf' (+y / -y, the thickness) and 'pz', 'mz' "
                               "(+z / -z, the width)");
+    check_keys(e, {"sup", "inf", "pz", "mz"}, "fire section exposures");
     f.expo_vz = opt_get<int>(e, "pz", -1);
     f.expo_wz = opt_get<int>(e, "mz", -1);
   }
@@ -105,6 +92,8 @@ FireBarSpec fire_bar_of(const py::dict& d) {
   if (d.contains("rebars"))
     for (const py::handle h : d["rebars"]) {
       const py::dict r = h.cast<py::dict>();
+      check_keys(r, {"diameter", "area", "E", "fyk", "cls", "forming", "count", "placement", "cover", "y", "z"},
+                 "fire rebar");
       RebarLayer L;
       L.steel.diameter = opt_get<double>(r, "diameter", 0.0);
       L.steel.area = opt_get<double>(r, "area", 0.0);
@@ -201,8 +190,9 @@ void bind_fire(py::module_& mod) {
       "horizontal beam by beta = pi/2 to put its thickness vertical.");
 
   py::class_<PyFire>(mod, "FireResult", "Hot equilibrium of a fire analysis.")
-      .def("displacement", [](const PyFire& s, Id node) { return dof6(s.r->result.node_disp.at(node_pos(*s.model, node))); })
-      .def("bar_forces", [](const PyFire& s, Id bar) { return stations_of(bar_of(s.r->result, bar)); })
+      .def("displacement", [](const PyFire& s, Id node) { return dof6(s.r->result.node_disp.at(node_pos(*s.model, node))); },
+           py::arg("node"))
+      .def("bar_forces", [](const PyFire& s, Id bar) { return stations_of(bar_of(s.r->result, bar)); }, py::arg("bar"))
       .def("reactions", [](const PyFire& s) { return reactions_of(s.r->result); })
       .def_property_readonly("iterations", [](const PyFire& s) { return s.r->iterations; })
       .def("sections",

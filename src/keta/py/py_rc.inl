@@ -1,14 +1,3 @@
-// keta Python bindings — reinforced-concrete section analysis to EN 1992-1-1:
-// SLS states I and II, cracking moment, crack width, tension
-// stiffening and deflection, shrinkage curvature, ULS bending resistance and
-// the N-M interaction curve; shear, torsion and punching resistances.
-// Raw numbers only, never a verdict. Included by keta_py.cpp inside its
-// anonymous namespace.
-//
-//   s = keta.RcSection(b=0.3, h=0.6, d=0.55, As=12.57e-4, fck=30e6)
-//   s.cracked(N=0, M=150e3, phi=2.0)["sigma_s"], s.crack_width(0, 150e3)["wk"]
-//   s.mrd(N=-500e3)["M_Rd"]
-
 struct PyRc {
   RcSection s;
   RcMaterials m;
@@ -182,7 +171,6 @@ void bind_rc(py::module_& mod) {
           "interaction",
           [](const PyRc& r, int n) {
             if (n < 2) throw py::value_error("interaction: n >= 2 points");
-            // bounds: full tension of the steel, full compression of the block
             const RcUls u = engine([&] { return rc_mrd(r.s, r.m, 0.0); });
             const double Nt = (r.s.As + r.s.As2) * u.fyd;
             const double Nc = -(u.eta * u.fcd * r.s.area() + (r.s.As + r.s.As2) * u.fyd);
@@ -192,7 +180,6 @@ void bind_rc(py::module_& mod) {
               try {
                 out.emplace_back(N, rc_mrd(r.s, r.m, N).M_Rd);
               } catch (const std::exception&) {
-                // beyond the capacity the section has no equilibrium: skipped
               }
             }
             return out;
@@ -201,7 +188,6 @@ void bind_rc(py::module_& mod) {
           "Sagging branch of the N-M interaction curve: (N, M_Rd) at n axial forces spread between the squash "
           "and the tension capacities (points with no equilibrium are skipped).");
 
-  // ---- shear, torsion, punching (raw resistances, ec2_design.h) ----
   mod.def(
       "vrd_c",
       [](double bw, double d, double Asl, double fck, double gamma_c, double sigma_cp, double fcd, bool din) {
@@ -264,12 +250,9 @@ void bind_rc(py::module_& mod) {
       "§6.4 punching of an interior a x b column: u1 = 2 (a + b) + 4 pi d, vRd,c (eq. 6.47), vEd = beta VEd / "
       "(u1 d) [Pa].");
 
-  // ---- prestressed sections (ec2_section.h and fiber.h) ----
-  // a memoryless law from {'kind': ..., params}: 'elastic' (E), 'concrete_pr'
-  // (fcd, eps_c2, eps_cu2, n), 'steel' (E, fy, eps_u) or a design law of
-  // design_law_of ('strand', 'sargin', 'steel_hardening', ...)
   auto law_of = [](const py::dict& d, const char* what) {
     if (!d.contains("kind")) throw py::value_error(std::string(what) + ": the law dict needs a 'kind'");
+    check_keys(d, keys_plus(kDesignLawKeys, {"kind", "eps_u"}), std::string(what) + " law");
     const std::string k = d["kind"].cast<std::string>();
     auto g = [&](const char* key) {
       if (!d.contains(key)) throw py::value_error(std::string(what) + ": law '" + k + "' needs '" + key + "'");
@@ -286,7 +269,6 @@ void bind_rc(py::module_& mod) {
                             "'steel_hardening', 'sargin', 'concrete_tension_softening' or 'bfup_t3'");
     });
   };
-  // the exact section with its bars and tendons
   auto poly_section = [law_of](const std::vector<std::vector<std::pair<double, double>>>& rings,
                                const std::vector<std::vector<double>>& bars, double fck, double fcd,
                                const py::list& tendons, const py::object& strand, double fyd, double ftd,
@@ -297,7 +279,6 @@ void bind_rc(py::module_& mod) {
       for (const auto& [y, z] : r) ring.emplace_back(y, z);
       s.rings.push_back(ring);
     }
-    // a bar is (y, z, weight) or (y, z, weight, eps0), eps0 its initial strain
     for (const std::vector<double>& b : bars) {
       if (b.size() != 3 && b.size() != 4) throw py::value_error("bars: (y, z, weight) or (y, z, weight, eps0)");
       s.bars.push_back({b[0], b[1], b[2], b.size() == 4 ? b[3] : 0.0});
@@ -311,6 +292,9 @@ void bind_rc(py::module_& mod) {
     if (!strand.is_none()) s.strand = law_of(strand.cast<py::dict>(), "prestressed section");
     for (const py::handle& h : tendons) {
       const py::dict t = py::reinterpret_borrow<py::dict>(h);
+      check_keys(t,
+                 {"y", "z", "Ap", "eps_p0", "bonded", "dsigma_uls", "displaced_area", "displaced_dy", "displaced_dz"},
+                 "prestressed section tendon");
       ec2::RcPolySection::Tendon tt;
       tt.y = t["y"].cast<double>();
       tt.z = t["z"].cast<double>();
@@ -424,8 +408,6 @@ void bind_rc(py::module_& mod) {
       py::arg("sigma_pm"), py::arg("sigma_cp") = 0.0, py::arg("Ecm") = 0.0, py::arg("strand") = py::none(),
       "Initial strain Delta eps_p(0) of a tendon at stress sigma_pm next to concrete at sigma_cp (< 0 in "
       "compression): the strain of sigma_pm on the law plus -sigma_cp / Ecm.");
-  // The prestressed fiber rectangle of the Python calls: rect = (b, h, ny, nz), a concrete law dict,
-  // tendons [dict(y, z, A, eps_p0, bonded=True, law=strand dict)] and rebars [dict(y, z, A, law, eps0=0)].
   const auto fiber_rectangle = [law_of](const std::tuple<double, double, int, int>& rect, const py::dict& concrete,
                                         const py::list& tendons, const py::list& rebars, const char* who) {
     FiberSection f = engine([&] {
@@ -434,6 +416,7 @@ void bind_rc(py::module_& mod) {
     });
     for (const py::handle& h : rebars) {
       const py::dict r = py::reinterpret_borrow<py::dict>(h);
+      check_keys(r, {"y", "z", "A", "law", "eps0"}, std::string(who) + " rebar");
       const UniaxialLaw l = law_of(r["law"].cast<py::dict>(), who);
       engine([&] {
         f.add_rebar(r["y"].cast<double>(), r["z"].cast<double>(), r["A"].cast<double>(), l,
@@ -443,6 +426,7 @@ void bind_rc(py::module_& mod) {
     }
     for (const py::handle& h : tendons) {
       const py::dict t = py::reinterpret_borrow<py::dict>(h);
+      check_keys(t, {"y", "z", "A", "eps_p0", "bonded", "law"}, std::string(who) + " tendon");
       const UniaxialLaw l = t.contains("law") ? law_of(t["law"].cast<py::dict>(), who) : ec2::RcPolySection{}.strand;
       engine([&] {
         f.add_tendon(t["y"].cast<double>(), t["z"].cast<double>(), t["A"].cast<double>(), l,
@@ -533,8 +517,6 @@ void bind_rc(py::module_& mod) {
       "point of n_alpha bending directions spread over the turn, alpha = 2 pi i / n_alpha (kappa_y = k cos alpha, "
       "kappa_z = k sin alpha). eps_steel_max bounds the strain of the plateau steels. Returns [(alpha, My, Mz)].");
 
-  // ---- prestress losses at the level of a section (keta/section_losses.h)
-  // the concrete rings and the tendons, without reinforcement or design strengths
   const auto loss_section = [poly_section](const Rings& rings, const py::list& tendons, const py::object& strand) {
     return poly_section(rings, {}, 30e6, 20e6, tendons, strand, 500e6 / 1.15, 525e6 / 1.15, 0.025, 200e9);
   };
@@ -553,8 +535,6 @@ void bind_rc(py::module_& mod) {
     }
     return out;
   };
-  // ---- service states of a section (keta/section_losses.h, keta/section_service.h)
-  // the section of a service state: rings, tendons, bars [(y, z, weight)] of area omega weight
   const auto service_section = [poly_section](const Rings& rings, const py::list& tendons, const py::object& strand,
                                               const Bars& bars, double fy, double ft, double eps_ud, double Es) {
     return poly_section(rings, bars, 30e6, 20e6, tendons, strand, fy, ft, eps_ud, Es);
@@ -642,7 +622,6 @@ void bind_rc(py::module_& mod) {
           const py::object& strand, const Points& points, const Bars& bars, double omega, double Es, double fy,
           double ft, double eps_ud, bool bars_displace_concrete) {
         ec2::RcPolySection s = service_section(rings, tendons, strand, bars, fy, ft, eps_ud, Es);
-        // a service state reads the strand at its characteristic strengths
         if (strand.is_none()) s.strand = UniaxialLaw::strand(195e9, 1640e6, 1860e6, 0.035, 0.0315, true, 1.0);
         const UniaxialLaw law = law_of(concrete, "nonlinear service state");
         return state_dict(engine([&] {
@@ -724,7 +703,6 @@ void bind_rc(py::module_& mod) {
       "omega weight: the passive bars counted in the section and in the compatibility (as section_losses). "
       "Returns [(age, [loss dict per tendon])] with the dicts of section_prestress_losses.");
 
-  // ---- time-dependent losses with the passive bars in the compatibility
   mod.def(
       "section_losses",
       [service_section, passive, loss_dicts](const Rings& rings, const py::list& tendons, double Ecm, double phi,
@@ -764,7 +742,6 @@ void bind_rc(py::module_& mod) {
       "concrete_change = (s0, sz, sy) is the change of the concrete stress s0 + sz z + sy y between t0 and t "
       "(positive where the compression decreases).");
 
-  // ---- serviceability values of a section (keta/section_sls.h)
   mod.def(
       "stress_limits",
       [](double fck, double fyk, double fpk, double k1, double k2, double k3, double k4, double k5) {
@@ -784,6 +761,8 @@ void bind_rc(py::module_& mod) {
   mod.def(
       "stress_ratios",
       [](const py::dict& state, const py::dict& limits) {
+        check_keys(limits, {"concrete_characteristic", "concrete_quasi_permanent", "bar", "bar_imposed", "tendon"},
+                   "stress_ratios limits");
         ec2::PrestressServiceState st;
         st.fibre_min.stress = state["fibre_min"].cast<py::dict>()["stress"].cast<double>();
         st.bar_stress = state["bar_stress"].cast<std::vector<double>>();
@@ -972,11 +951,11 @@ void bind_rc(py::module_& mod) {
       "bars As and bonded tendons Ap within Ac_eff, stretched depth h_minus_x (read by Expr. (7.14)), modulus Es "
       "of the bars. Returns the dict of section_crack_width (h, d, x and hc_ef zero).");
 
-  // ---- composite section: several materials, each on its law over its rings
   const auto composite_of = [law_of](const py::list& parts, const py::list& steels) {
     ec2::CompositeSection s;
     for (const py::handle& h : parts) {
       const py::dict d = py::reinterpret_borrow<py::dict>(h);
+      check_keys(d, {"rings", "law"}, "composite section part");
       ec2::MaterialPart part;
       for (const auto& r : d["rings"].cast<Rings>()) {
         std::vector<Vec2> ring;
@@ -988,6 +967,7 @@ void bind_rc(py::module_& mod) {
     }
     for (const py::handle& h : steels) {
       const py::dict d = py::reinterpret_borrow<py::dict>(h);
+      check_keys(d, {"y", "z", "A", "law", "eps0"}, "composite section steel");
       ec2::PointSteel t;
       t.y = d["y"].cast<double>();
       t.z = d["z"].cast<double>();

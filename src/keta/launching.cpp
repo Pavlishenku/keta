@@ -14,11 +14,6 @@ namespace keta {
 namespace {
 
 constexpr double kPi = 3.14159265358979323846;
-// A contact closer to a chain node than this fraction of its bar bears on
-// the node. A cut at a distance d (fraction of the bar) loses about
-// 1e-16 / d of the reactions to round-off (the short piece is a near-rigid
-// element), bearing on the node misplaces them by about d: measured on a
-// 20 m girder of 4 m bars, both stay near 1e-7 of the weight at 1e-7.
 constexpr double kContactSnap = 1e-7;
 
 void check_path(const LaunchPath& p) {
@@ -37,33 +32,27 @@ void check_path(const LaunchPath& p) {
   }
 }
 
-// 3-D arc length per plan length
 double stretch(const LaunchPath& p) { return std::sqrt(1.0 + p.grade * p.grade); }
 
-// centre of the plan circle
 Vec3 centre(const LaunchPath& p) {
   return p.origin + p.radius * Vec3(-std::sin(p.heading), std::cos(p.heading), 0.0);
 }
 
-// The path abscissa of a point on it and its distance to the path; `near`:
-// the plan angle (curved paths) or abscissa to stay closest to.
 double abscissa_of(const LaunchPath& p, const Vec3& x, double near_s) {
   const double k = stretch(p);
   if (p.kind == LaunchPath::Kind::Straight) {
     const Vec3 tp(std::cos(p.heading), std::sin(p.heading), 0.0);
     return (x - p.origin).dot(tp) * k;
   }
-  // angle of (x - C) in plan = heading + phi - sgn(R) pi/2, phi = s_plan / R
   const Vec3 r = x - centre(p);
   const double sgn = p.radius > 0 ? 1.0 : -1.0;
   double phi = std::atan2(r.y(), r.x()) - p.heading + sgn * kPi / 2;
-  // the branch closest to the expected angle (unwraps a helix turn by turn)
   const double phi_near = near_s / k / p.radius;
   phi += 2 * kPi * std::round((phi_near - phi) / (2 * kPi));
   return p.radius * phi * k;
 }
 
-}  // namespace
+}
 
 LaunchPoint launch_path_point(const LaunchPath& p, double s) {
   check_path(p);
@@ -83,23 +72,14 @@ LaunchPoint launch_path_point(const LaunchPath& p, double s) {
 
 namespace {
 
-// A bearing of one position: its contact abscissa on the girder (from the
-// first chain node), the chain interval holding it, the node it lands on in
-// the working model, the first pier of the list that bears there.
 struct Bearing {
   double s = 0;
-  std::size_t interval = 0;  // chain bar index k: sig[k] <= s <= sig[k + 1]
-  bool on_node = false;      // within the snap distance of chain node `interval` (or the last one)
+  std::size_t interval = 0;
+  bool on_node = false;
   Id node = 0;
   std::size_t pier = 0;
 };
 
-// Split the chain bar `bar` of `w` at the local abscissae `cuts` (from its
-// node i, ascending, strictly inside): the bar keeps its id from node i to
-// the first cut, new bars carry the rest; each piece keeps the material,
-// section, roll, bed and composite parts of the bar, the end releases go to
-// the end pieces. Returns the ids of the pieces in order from node i and
-// the new nodes at the cuts.
 void split_bar(Model& w, Id bar, const std::vector<double>& cuts, std::vector<Id>& pieces, std::vector<Id>& cut_nodes) {
   std::size_t ix = 0;
   while (w.bars[ix].id != bar) ++ix;
@@ -140,7 +120,7 @@ void split_bar(Model& w, Id bar, const std::vector<double>& cuts, std::vector<Id
   w.invalidate_index();
 }
 
-}  // namespace
+}
 
 LaunchPathResults launch_on_path(const Model& girder, const std::vector<Id>& chain, const LaunchPath& path,
                                  const std::vector<double>& pier_abscissae, const std::vector<double>& advances,
@@ -148,8 +128,6 @@ LaunchPathResults launch_on_path(const Model& girder, const std::vector<Id>& cha
   check_path(path);
   require(!chain.empty() && !pier_abscissae.empty() && !advances.empty(), "launch: empty input");
   require(opt.stations_per_bar >= 2 && opt.path_tol > 0, "launch: stations_per_bar >= 2 and path_tol > 0");
-  // the chain nodes in launching order, their path abscissae (the girder
-  // must lie on its path: it slides along it)
   const LoadPath lp = build_path(girder, chain, 2);
   std::vector<Id> nodes;
   for (const PathStation& st : lp.stations) {
@@ -159,7 +137,6 @@ LaunchPathResults launch_on_path(const Model& girder, const std::vector<Id>& cha
   require(nodes.size() == chain.size() + 1, "launch: the chain must be a simple sequence of bars");
   std::vector<double> sig(nodes.size());
   {
-    // the first node: on a helix its height fixes the turn
     const Vec3 x0 = girder.node(nodes.front()).x;
     double s_prev = 0.0;
     if (path.kind == LaunchPath::Kind::Helical && path.grade != 0.0)
@@ -192,8 +169,6 @@ LaunchPathResults launch_on_path(const Model& girder, const std::vector<Id>& cha
     pos.reaction.assign(np, 0.0);
     pos.guide.assign(np, 0.0);
     pos.moment.assign(np, 0.0);
-    // the bearings: one per distinct contact abscissa (piers closer than the
-    // snap distance share one, the first of the list carries it)
     std::vector<Bearing> bearings;
     std::vector<int> bearing_of(np, -1);
     for (std::size_t i = 0; i < np; ++i) {
@@ -212,7 +187,7 @@ LaunchPathResults launch_on_path(const Model& girder, const std::vector<Id>& cha
       } else if (sig[k + 1] - b.s <= tol) {
         b.on_node = true;
         b.s = sig[k + 1];
-        b.interval = k + 1;  // the node index
+        b.interval = k + 1;
       }
       pos.contact_s[i] = b.s;
       int same = -1;
@@ -246,10 +221,8 @@ LaunchPathResults launch_on_path(const Model& girder, const std::vector<Id>& cha
     w.skew_supports.clear();
     w.cases.clear();
     w.combos.clear();
-    // a node at every contact between two chain nodes: the chain bar is cut
-    // there (several cuts per bar if several piers bear inside it)
-    std::map<Id, std::vector<double>> stations;  // the pieces' station abscissae
-    std::map<Id, std::vector<std::pair<Id, std::size_t>>> station_of;  // original bar: (piece, station) per station
+    std::map<Id, std::vector<double>> stations;
+    std::map<Id, std::vector<std::pair<Id, std::size_t>>> station_of;
     for (std::size_t k = 0; k < nb; ++k) {
       std::vector<std::size_t> inside;
       for (std::size_t q = 0; q < bearings.size(); ++q)
@@ -258,8 +231,6 @@ LaunchPathResults launch_on_path(const Model& girder, const std::vector<Id>& cha
       const Bar& b = girder.bar(chain[k]);
       const bool forward = b.ni == nodes[k];
       const double L = girder.bar_chord_length(b);
-      // local abscissa (from node i) of each cut: the same fraction of the
-      // chord as of the path interval
       std::vector<std::pair<double, std::size_t>> cut;
       for (std::size_t q : inside) {
         const double t = (bearings[q].s - sig[k]) / (sig[k + 1] - sig[k]);
@@ -271,8 +242,6 @@ LaunchPathResults launch_on_path(const Model& girder, const std::vector<Id>& cha
       std::vector<Id> pieces, cut_nodes;
       split_bar(w, chain[k], a, pieces, cut_nodes);
       for (std::size_t c = 0; c < cut.size(); ++c) bearings[cut[c].second].node = cut_nodes[c];
-      // the original stations, each read on the piece holding it; both ends
-      // of every piece (the contacts' moments)
       std::vector<double> from(1, 0.0);
       for (double x : a) from.push_back(x);
       from.push_back(L);
@@ -298,8 +267,6 @@ LaunchPathResults launch_on_path(const Model& girder, const std::vector<Id>& cha
     }
     for (Bearing& b : bearings)
       if (b.on_node) b.node = nodes[b.interval];
-    // one bearing per contact, in the path frame there; bearings are in
-    // pier order, the first engaged pier carries the jacks
     for (std::size_t q = 0; q < bearings.size(); ++q) {
       const Vec3 t = launch_path_point(path, bearings[q].s + s0).t;
       const Vec3 tp = Vec3(t.x(), t.y(), 0.0).normalized();
@@ -308,8 +275,8 @@ LaunchPathResults launch_on_path(const Model& girder, const std::vector<Id>& cha
       axes.row(1) = Vec3(-tp.y(), tp.x(), 0.0).transpose();
       axes.row(2) = Vec3(0, 0, 1).transpose();
       std::array<bool, 6> fix{};
-      fix[1] = fix[2] = true;            // lateral guide, vertical bearing
-      if (q == 0) fix[0] = fix[3] = true;  // the jacks: longitudinal and twist
+      fix[1] = fix[2] = true;
+      if (q == 0) fix[0] = fix[3] = true;
       w.add_skew_support(bearings[q].node, axes, fix);
     }
     w.cases.push_back({1, "launch", {Load::self_weight()}});
@@ -320,7 +287,6 @@ LaunchPathResults launch_on_path(const Model& girder, const std::vector<Id>& cha
     const CaseResult& cr = r.cases.front();
     std::map<Id, const BarResult*> res;
     for (const BarResult& br : cr.bars) res[br.bar] = &br;
-    // My at a contact: on a piece of the chain starting (else ending) there
     std::set<Id> chain_pieces(chain.begin(), chain.end());
     for (const auto& [id, xs] : stations) chain_pieces.insert(id);
     auto moment_at = [&](Id n) {
@@ -341,7 +307,6 @@ LaunchPathResults launch_on_path(const Model& girder, const std::vector<Id>& cha
       if (bearing_of[i] >= 0) pos.moment[i] = moment_at(bearings[static_cast<std::size_t>(bearing_of[i])].node);
     for (std::size_t i = 0; i < np; ++i)
       if (pos.reaction[i] < -1e-9 * std::fabs(W)) pos.uplift.push_back(i);
-    // the envelope on the girder's own station grid
     std::size_t k = 0;
     for (const Bar& b : girder.bars) {
       const auto split = station_of.find(b.id);
@@ -368,4 +333,4 @@ LaunchPathResults launch_on_path(const Model& girder, const std::vector<Id>& cha
   return out;
 }
 
-}  // namespace keta
+}

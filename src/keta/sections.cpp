@@ -8,13 +8,7 @@ namespace keta {
 
 namespace {
 
-// Torsion constant of a thin rectangle strip b*t (b >> t): J = b t^3 / 3 with
-// the classical correction for finite aspect ratio when needed.
 double j_rect(double b, double h) {
-  // Saint-Venant's exact series for a solid rectangle, sides a >= c
-  // (Timoshenko & Goodier, ch. 10):
-  //   J = a c^3 / 3 [1 - 192/pi^5 (c/a) sum_(n odd) tanh(n pi a / 2c) / n^5]
-  // (Roark's 1/3 - 0.21 r (1 - r^4/12) is its fit, 0.1 % off)
   const double a = std::max(b, h), c = std::min(b, h);
   double sum = 0;
   for (int n = 1; n < 400; n += 2) {
@@ -29,14 +23,14 @@ void check_pos(double v, const char* what) {
   if (!(v > 0) || !std::isfinite(v)) fail(std::string("section: non-positive ") + what);
 }
 
-}  // namespace
+}
 
 SectionProps props_rect(const ShapeRect& s) {
   check_pos(s.b, "b");
   check_pos(s.h, "h");
   SectionProps p;
   p.A = s.b * s.h;
-  p.Iz = s.h * s.b * s.b * s.b / 12.0;  // bending about z -> fiber distance along y
+  p.Iz = s.h * s.b * s.b * s.b / 12.0;
   p.Iy = s.b * s.h * s.h * s.h / 12.0;
   p.Avy = p.A * 5.0 / 6.0;
   p.Avz = p.A * 5.0 / 6.0;
@@ -70,10 +64,10 @@ SectionProps props_tube(const ShapeTube& s) {
   p.A = kPi * (ro * ro - ri * ri);
   p.Iy = p.Iz = kPi * (std::pow(ro, 4) - std::pow(ri, 4)) / 4.0;
   p.J = 2.0 * p.Iy;
-  p.Avy = p.Avz = p.A / 2.0;  // thin tube shear area ~ A/2
+  p.Avy = p.Avz = p.A / 2.0;
   p.Wely = p.Welz = p.Iy / ro;
   double dm = s.d - s.t;
-  p.Wply = p.Wplz = dm * dm * s.t;  // thin-wall plastic modulus d_m^2 t
+  p.Wply = p.Wplz = dm * dm * s.t;
   return p;
 }
 
@@ -84,36 +78,28 @@ SectionProps props_i(const ShapeI& s) {
   check_pos(s.tf, "tf");
   if (2 * s.tf >= s.h) fail("section: I flanges overlap");
   SectionProps p;
-  double hw = s.h - 2 * s.tf;  // clear web height
+  double hw = s.h - 2 * s.tf;
   p.A = 2 * s.b * s.tf + hw * s.tw;
-  // Strong axis = y (bending in the plane of the web, fibers at +-h/2 along z).
   p.Iy = s.b * std::pow(s.h, 3) / 12.0 - (s.b - s.tw) * std::pow(hw, 3) / 12.0;
   p.Iz = 2 * s.tf * std::pow(s.b, 3) / 12.0 + hw * std::pow(s.tw, 3) / 12.0;
   p.J = (2 * s.b * std::pow(s.tf, 3) + hw * std::pow(s.tw, 3)) / 3.0;
-  p.Avz = hw * s.tw;               // web carries Vz
-  p.Avy = 2 * s.b * s.tf * 5. / 6.; // flanges carry Vy
+  p.Avz = hw * s.tw;
+  p.Avy = 2 * s.b * s.tf * 5. / 6.;
   p.Wely = p.Iy / (s.h / 2);
   p.Welz = p.Iz / (s.b / 2);
   p.Wply = s.b * s.tf * (s.h - s.tf) + s.tw * hw * hw / 4.0;
   p.Wplz = s.tf * s.b * s.b / 2.0 + hw * s.tw * s.tw / 4.0;
-  // warping constant of the doubly symmetric I on its flange mid-lines
-  // (flanges as thin rectangles, web of no warping rigidity): the tabulated
-  // EN 10365 value (IPE 300: 125.9e3 cm^6)
   p.Iw = s.tf * std::pow(s.b, 3) * std::pow(s.h - s.tf, 2) / 24.0;
   if (s.r == 0) return p;
 
-  // Root fillets: four circular spandrels in the web-flange corners. Spandrel
-  // of radius r (square r x r minus the quarter disk): area (1 - pi/4) r^2,
-  // centroid at d = (5/6 - pi/4)/(1 - pi/4) r from each corner face, second
-  // moment about a corner face (1 - 5 pi/16) r^4.
   check_pos(s.r, "r");
   if (2 * (s.tf + s.r) >= s.h || s.tw + 2 * s.r >= s.b) fail("section: I root fillets do not fit");
   const double r = s.r;
   const double As = (1.0 - kPi / 4.0) * r * r;
   const double d = (5.0 / 6.0 - kPi / 4.0) / (1.0 - kPi / 4.0) * r;
   const double I_own = (1.0 - 5.0 * kPi / 16.0) * std::pow(r, 4) - As * d * d;
-  const double zc = s.h / 2 - s.tf - d;  // spandrel centroid, strong-axis lever
-  const double yc = s.tw / 2 + d;        // weak-axis lever
+  const double zc = s.h / 2 - s.tf - d;
+  const double yc = s.tw / 2 + d;
   p.A += 4 * As;
   p.Iy += 4 * (I_own + As * zc * zc);
   p.Iz += 4 * (I_own + As * yc * yc);
@@ -121,15 +107,12 @@ SectionProps props_i(const ShapeI& s) {
   p.Welz = p.Iz / (s.b / 2);
   p.Wply += 4 * As * zc;
   p.Wplz += 4 * As * yc;
-  // St-Venant torsion with the fillet bulbs (El Darwish & Johnston 1965, the
-  // rule behind the European rolled-section tables; ~1-3 % of the tables).
   const double tw = s.tw, tf = s.tf;
   const double alpha = -0.042 + 0.2204 * tw / tf + 0.1355 * r / tf - 0.0865 * r * tw / (tf * tf) -
                        0.0725 * tw * tw / (tf * tf);
   const double D = ((tf + r) * (tf + r) + tw * (r + tw / 4.0)) / (2 * r + tf);
   p.J = 2.0 / 3.0 * s.b * std::pow(tf, 3) + (s.h - 2 * tf) * std::pow(tw, 3) / 3.0 +
         2 * alpha * std::pow(D, 4) - 0.420 * std::pow(tf, 4);
-  // Shear area along z, EN 1993-1-1 §6.2.6(3)a for rolled I/H sections.
   p.Avz = std::max(p.A - 2 * s.b * tf + (tw + 2 * r) * tf, hw * tw);
   return p;
 }
@@ -145,7 +128,6 @@ SectionProps props_box(const ShapeBox& s) {
   p.A = s.b * s.h - bi * hi;
   p.Iy = (s.b * std::pow(s.h, 3) - bi * std::pow(hi, 3)) / 12.0;
   p.Iz = (s.h * std::pow(s.b, 3) - hi * std::pow(bi, 3)) / 12.0;
-  // Closed thin-wall torsion (Bredt): J = 4 A_m^2 / (integral ds/t)
   double bm = s.b - s.tw, hm = s.h - s.tf;
   double Am = bm * hm;
   p.J = 4.0 * Am * Am / (2.0 * bm / s.tf + 2.0 * hm / s.tw);
@@ -168,7 +150,6 @@ SectionProps props_t(const ShapeT& s) {
   double hw = s.h - s.tf;
   double Af = s.b * s.tf, Aw = hw * s.tw;
   p.A = Af + Aw;
-  // z measured from the web bottom, flange on top: centroid height
   double zf = hw + s.tf / 2, zw = hw / 2;
   double zc = (Af * zf + Aw * zw) / p.A;
   p.Iy = s.b * std::pow(s.tf, 3) / 12.0 + Af * (zf - zc) * (zf - zc) +
@@ -184,7 +165,6 @@ SectionProps props_t(const ShapeT& s) {
 
 SectionProps props_polygon(const ShapePolygon& s) {
   if (s.outer.size() < 3) fail("section: polygon needs >= 3 vertices");
-  // Green's theorem integrals over a ring (y,z), CCW positive.
   auto ring_integrals = [](const std::vector<Vec3>& ring, double sign, double& A, double& Sy,
                            double& Sz, double& Iyy, double& Izz, double& Iyz) {
     std::size_t n = ring.size();
@@ -193,10 +173,10 @@ SectionProps props_polygon(const ShapePolygon& s) {
       double y1 = ring[(i + 1) % n].x(), z1 = ring[(i + 1) % n].y();
       double cr = y0 * z1 - y1 * z0;
       A += sign * cr / 2.0;
-      Sy += sign * cr * (z0 + z1) / 6.0;                              // integral z dA
-      Sz += sign * cr * (y0 + y1) / 6.0;                              // integral y dA
-      Iyy += sign * cr * (z0 * z0 + z0 * z1 + z1 * z1) / 12.0;        // integral z^2 dA
-      Izz += sign * cr * (y0 * y0 + y0 * y1 + y1 * y1) / 12.0;        // integral y^2 dA
+      Sy += sign * cr * (z0 + z1) / 6.0;
+      Sz += sign * cr * (y0 + y1) / 6.0;
+      Iyy += sign * cr * (z0 * z0 + z0 * z1 + z1 * z1) / 12.0;
+      Izz += sign * cr * (y0 * y0 + y0 * y1 + y1 * y1) / 12.0;
       Iyz += sign * cr * (y0 * z1 + 2 * y0 * z0 + 2 * y1 * z1 + y1 * z0) / 24.0;
     }
   };
@@ -224,11 +204,8 @@ SectionProps props_polygon(const ShapePolygon& s) {
   p.Iy = Iyy - A * zc * zc;
   p.Iz = Izz - A * yc * yc;
   double Pyz = Iyz - A * yc * zc;
-  // The frame element assumes principal axes; a strongly non-principal polygon
-  // is a modeling error we surface instead of silently mis-bending.
   if (std::fabs(Pyz) > 0.05 * std::max(p.Iy, p.Iz))
     fail("section: polygon axes are not principal (|Iyz| > 5% of max(Iy,Iz)); rotate the input");
-  // Extreme fibers relative to centroid.
   double ymax = 0, zmax = 0;
   for (const auto& v : outer) {
     ymax = std::max(ymax, std::fabs(v.x() - yc));
@@ -236,9 +213,7 @@ SectionProps props_polygon(const ShapePolygon& s) {
   }
   p.Wely = zmax > 0 ? p.Iy / zmax : 0;
   p.Welz = ymax > 0 ? p.Iz / ymax : 0;
-  // Compact-section heuristics for torsion/shear (documented approximations —
-  // an exact warping FE is out of scope for the polygon path).
-  p.J = std::min(p.Iy + p.Iz, 4.0 * A * A * A * A / (40.0 * (p.Iy + p.Iz)));  // Saint-Venant bound
+  p.J = std::min(p.Iy + p.Iz, 4.0 * A * A * A * A / (40.0 * (p.Iy + p.Iz)));
   p.Avy = p.Avz = A * 5.0 / 6.0;
   return p;
 }
@@ -303,7 +278,6 @@ void Section::finalize() {
     }
     void operator()(const ShapePolygon& sh) {
       s.props = props_polygon(sh);
-      // Recenter stress points on the centroid: use extreme vertices.
       double A = 0, Sy = 0, Sz = 0;
       std::size_t n = sh.outer.size();
       for (std::size_t i = 0; i < n; ++i) {
@@ -332,4 +306,4 @@ void Section::finalize() {
   }
 }
 
-}  // namespace keta
+}

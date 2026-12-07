@@ -1,29 +1,32 @@
 # Beam fixed at A, simply supported at B, cantilevering from B to C, force P at the tip C.
 import keta
+from keta.kinds import CaseKind
+from keta.units import GPa, kN, kNm, mm
 
-E, A, I = 205e9, 81.9e-4, 22964.9e-8     # 400 mm H-section, steel
-L, P = 4.0, 10e3                          # length AB = BC, downward force at C
+E, A, I = 205 * GPa, 81.9e-4, 22964.9e-8  # 400 mm H-section, steel
+L, P = 4.0, 10 * kN                       # length AB = BC, downward force at C
 
 m = keta.Model()
-steel = m.add_material(e=E, nu=0.3)
-sec = m.add_section_props(sx=A, iy=I, iz=I, ix=I)
-a, b, c = m.add_node(0, 0, 0), m.add_node(L, 0, 0), m.add_node(2 * L, 0, 0)
-ab, bc = m.add_beam(a, b, sec, steel), m.add_beam(b, c, sec, steel)   # one bar per span
-m.fix(a)
-m.add_support(b, dz=True)
-for n in (b, c):
-    m.add_support(n, dy=True, rx=True, rz=True)    # plane problem in XZ
-m.add_point_load(c, fz=-P)
-case = m.analyze().case(1)
+steel = m.materials.add(E=E, nu=0.3)
+sec = m.sections.props(A=A, Iy=I, Iz=I, J=I)
+a, b, c = m.nodes.add(0, 0, 0), m.nodes.add(L, 0, 0), m.nodes.add(2 * L, 0, 0)
+beam = m.bars.chain([a, b, c], section=sec, material=steel)     # one bar per span
+ab, bc = beam.bars
+m.supports.fix(a)
+m.supports.add(b, block="dz dy rx rz")         # simple support; dy, rx, rz: plane problem in XZ
+m.supports.add(c, block="dy rx rz")
+load = m.cases.add("force at C", kind=CaseKind.VARIABLE)
+load.point(c, fz=-P)
+case = m.analyze()[load]
 
-R = dict(case.reactions())
+R = case.reactions                               # {node: keta.results.Forces}
 values = [  # (quantity, keta, closed form)
-    ("My at A [kN.m]", case.bar_forces(ab)[0][5] / 1e3, -P * L / 2 / 1e3),
-    ("My at B [kN.m]", case.bar_forces(bc)[0][5] / 1e3, P * L / 1e3),
-    ("Vz in AB [kN]", case.bar_forces(ab)[0][3] / 1e3, 1.5 * P / 1e3),
-    ("reaction A [kN]", R[a][2] / 1e3, -1.5 * P / 1e3),
-    ("reaction B [kN]", R[b][2] / 1e3, 2.5 * P / 1e3),
-    ("deflection C [mm]", case.displacement(c)[2] * 1e3, -7 * P * L**3 / (12 * E * I) * 1e3),
+    ("My at A [kN.m]", case.forces(ab).at(xi=0).My / kNm, -P * L / 2 / kNm),
+    ("My at B [kN.m]", case.forces(bc).at(xi=0).My / kNm, P * L / kNm),
+    ("Vz in AB [kN]", case.forces(ab).at(xi=0).Vz / kN, 1.5 * P / kN),
+    ("reaction A [kN]", R[a].fz / kN, -1.5 * P / kN),
+    ("reaction B [kN]", R[b].fz / kN, 2.5 * P / kN),
+    ("deflection C [mm]", case.displacement(c).uz / mm, -7 * P * L**3 / (12 * E * I) / mm),
 ]
 for name, v, ref in values:
     diff = 100 * (v - ref) / ref

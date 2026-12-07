@@ -1,56 +1,55 @@
 """keta quickstart: a steel cantilever with a tip load.
 
 Run after building the extension:
-    cmake --build build --target _keta  # PYTHONPATH=build/python
+    cmake --build build --target keta_python  # PYTHONPATH=build/python
     python examples/python/cantilever.py
 """
 
-import keta as k
+from __future__ import annotations
 
-L = 4.0  # m
-P = -10_000.0  # N (downward)
+import keta
+from keta.kinds import CaseKind
+from keta.units import GPa, kN, kNm, mm
 
-m = k.Model()
-a = m.add_node(0, 0, 0)
-b = m.add_node(L, 0, 0)
+L = 4.0
+P = -10 * kN
 
-steel = m.steel()
-ipe = m.add_section("IPE300")
-beam = m.add_beam(a, b, section=ipe, material=steel)
+m = keta.Model()
+steel = m.materials.steel()
+ipe = m.sections.catalog("IPE300")
 
-m.fix(a)
-m.add_point_load(b, fz=P, case=1)
+root = m.nodes.add(0, 0, 0)
+tip = m.nodes.add(L, 0, 0)
+beam = m.bars.add(root, tip, section=ipe, material=steel)
+
+m.supports.fix(root)
+load = m.cases.add("tip load", kind=CaseKind.VARIABLE)
+load.point(tip, fz=P)
 
 problems = m.validate()
 assert not problems, problems
 
 r = m.analyze()
-case = r.case(1)
+state = r[load]
 
-ux, uy, uz, rx, ry, rz = case.displacement(b)
-print(f"tip deflection : {uz * 1e3:8.3f} mm")
-print(f"tip rotation   : {ry:8.6f} rad")
+u = state.displacement(tip)
+print(f"tip deflection : {u.uz / mm:8.3f} mm")
+print(f"tip rotation   : {u.ry:8.6f} rad")
 
-# Compare with the Euler-Bernoulli closed form (shear makes it slightly softer).
-props = k.section_props("IPE300")
-E, Iy = 210e9, props["Iy"]
-print(f"EB closed form : {P * L**3 / (3 * E * Iy) * 1e3:8.3f} mm")
+E, Iy = 210 * GPa, ipe.Iy
+print(f"EB closed form : {P * L**3 / (3 * E * Iy) / mm:8.3f} mm")
 
-# The tip rotation of a Timoshenko cantilever under a tip load has no shear
-# part: |theta| = |P| L^2 / (2 E I) exactly. The deflection adds the shear
-# term to the Euler-Bernoulli value, so it is larger, by a few percent here.
 theta = abs(P) * L**2 / (2 * E * Iy)
-assert abs(abs(ry) - theta) < 1e-9 * theta, f"tip rotation {ry} vs {theta}"
+assert abs(abs(u.ry) - theta) < 1e-9 * theta, f"tip rotation {u.ry} vs {theta}"
 eb = abs(P) * L**3 / (3 * E * Iy)
-assert eb < abs(uz) < 1.05 * eb, f"tip deflection {uz} vs Euler-Bernoulli {eb}"
+assert eb < abs(u.uz) < 1.05 * eb, f"tip deflection {u.uz} vs Euler-Bernoulli {eb}"
 
 print("\nsupport reactions:")
-for node, (fx, fy, fz, mx, my, mz) in case.reactions():
-    print(f"  node {node}: Fz = {fz / 1e3:.2f} kN, My = {my / 1e3:.2f} kN.m")
-    # statics of the cantilever: the clamp carries |P| and |P| L
-    assert abs(fz + P) < 1e-9 * abs(P) and abs(abs(my) - abs(P) * L) < 1e-9 * abs(P) * L
+for node, reaction in state.reactions.items():
+    print(f"  node {node.id}: Fz = {reaction.fz / kN:.2f} kN, My = {reaction.my / kNm:.2f} kN.m")
+    assert abs(reaction.fz + P) < 1e-9 * abs(P) and abs(abs(reaction.my) - abs(P) * L) < 1e-9 * abs(P) * L
 
 print("\nbending moment along the beam:")
-for xi, n, vy, vz, mt, my, mz in case.bar_forces(beam):
-    bar_txt = "#" * int(abs(my) / abs(P * L) * 40)
-    print(f"  x/L = {xi:4.2f}  My = {my / 1e3:9.2f} kN.m  {bar_txt}")
+for station in state.forces(beam):
+    bar_txt = "#" * int(abs(station.My) / abs(P * L) * 40)
+    print(f"  x/L = {station.xi:4.2f}  My = {station.My / kNm:9.2f} kN.m  {bar_txt}")

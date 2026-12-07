@@ -1,4 +1,3 @@
-// Résal effect — see resal.h.
 #include "keta/resal.h"
 
 #include <cmath>
@@ -11,7 +10,6 @@ ResalFactors resal_factors(const ResalSection& s) {
   for (const ResalChord& c : s.chords) {
     for (double v : {c.y, c.z, c.dy_dx, c.dz_dx}) require(std::isfinite(v), "resal: non-finite chord data");
     require(std::isfinite(c.area) && c.area > 0, "resal: chord area finite and > 0");
-    // chord force per unit of (N, My, Mz)
     const Vec3 force = c.area * Vec3(1.0 / s.A, c.z / s.Iy, -c.y / s.Iz);
     k.y += c.dy_dx * force;
     k.z += c.dz_dx * force;
@@ -30,4 +28,4 @@ WebShear resal_web_shear(const ResalFactors& k, double N, double Vy, double Vz, 
   return w;
 }
 
-}  // namespace keta
+}

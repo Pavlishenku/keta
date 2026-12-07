@@ -1,8 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(keta VERSION 1.0.0 LANGUAGES CXX)
-
-# keta (桁) — high-performance bar-structure analysis kernel.
-# SI units (m, N, Pa, kg, rad), right-handed global XYZ with Z up.
+project(keta VERSION 2.0.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -11,10 +8,6 @@ if(NOT CMAKE_BUILD_TYPE)
 endif()
 
 option(KETA_NATIVE "Build with -march=native" OFF)
-# AddressSanitizer + UndefinedBehaviorSanitizer on the library and the programs:
-# the runtime net behind the compile-time lifetime contract of keta/param
-# (keta/param/datatree.h). Use a separate build directory:
-#   cmake -B build-asan -G Ninja -DKETA_SANITIZE=ON && ninja -C build-asan
 option(KETA_SANITIZE "Build with -fsanitize=address,undefined" OFF)
 if(KETA_SANITIZE)
   add_compile_options(-fsanitize=address,undefined -fno-omit-frame-pointer)
@@ -57,6 +50,7 @@ add_library(keta STATIC
   src/keta/cable_tuning.cpp
   src/keta/rail_dynamics.cpp
   src/keta/nldyn_model.cpp
+  src/keta/capped_dyn.cpp
   src/keta/traffic_surface.cpp
   src/keta/link_nl.cpp
   src/keta/area_load.cpp
@@ -88,11 +82,14 @@ add_library(keta STATIC
   src/keta/fire.cpp
   src/keta/wind.cpp
   src/keta/diagnostics.cpp
-  src/keta/st1.cpp
-  src/keta/st1_lang.cpp
-  src/keta/st1_run.cpp
-  src/keta/st1_domains.cpp
-  src/keta/st1_edit.cpp
+  src/keta/legacy.cpp
+  src/keta/legacy_lang.cpp
+  src/keta/legacy_run.cpp
+  src/keta/legacy_syntaxe.cpp
+  src/keta/legacy_cables.cpp
+  src/keta/legacy_trace.cpp
+  src/keta/legacy_domains.cpp
+  src/keta/legacy_edit.cpp
   src/keta/tapered.cpp
   src/keta/bef.cpp
   src/keta/matlaws.cpp
@@ -160,12 +157,9 @@ add_library(keta STATIC
   src/keta/param/components_moving.cpp
 )
 target_include_directories(keta PUBLIC src third_party/eigen)
-# std::thread: before glibc 2.34 the thread functions live in libpthread
 find_package(Threads REQUIRED)
 target_link_libraries(keta PUBLIC Threads::Threads)
 if(MSVC)
-  # Windows / Visual Studio: big translation units (the Python bindings), M_PI,
-  # UTF-8 sources, standard conformance
   target_compile_options(keta PUBLIC /bigobj /utf-8 /permissive- /W3)
   target_compile_definitions(keta PUBLIC _USE_MATH_DEFINES NOMINMAX)
 else()
@@ -173,9 +167,6 @@ else()
 endif()
 target_compile_definitions(keta PRIVATE KETA_VERSION="${PROJECT_VERSION}")
 if(KETA_NATIVE)
-  # -ffp-contract=off: no automatic FMA contraction of scalar expressions
-  # (the rounding of the portable build is kept there; Eigen kernels still
-  # use their explicit FMA packets)
   target_compile_options(keta PUBLIC -march=native -ffp-contract=off)
 endif()
 
@@ -185,17 +176,9 @@ add_executable(keta_bench EXCLUDE_FROM_ALL bench/keta_bench.cpp)
 target_link_libraries(keta_bench PRIVATE keta)
 set_target_properties(keta_cli PROPERTIES OUTPUT_NAME keta)
 if(SKBUILD)
-  # `pip install` also puts the command-line program `keta` on the PATH
   install(TARGETS keta_cli RUNTIME DESTINATION ${SKBUILD_SCRIPTS_DIR})
 endif()
 
-
-# The Python module (`import keta`), built when
-# Python's development files are found. pybind11 is vendored (headers only,
-# third_party/pybind11). The package lands in <build>/python/keta:
-#   PYTHONPATH=build/python python3 -c "import keta"
-# Not built under the sanitizers (an instrumented module needs a preloaded
-# runtime in the interpreter).
 option(KETA_PYTHON "Build the keta Python module" ON)
 if(KETA_PYTHON AND NOT KETA_SANITIZE)
   find_package(Python3 COMPONENTS Interpreter Development.Module)
@@ -208,19 +191,15 @@ if(KETA_PYTHON AND NOT KETA_SANITIZE)
     set_target_properties(_keta PROPERTIES
       LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/python/keta
       CXX_VISIBILITY_PRESET hidden)
-    # the pure-Python part of the package and its typing stubs (tools/gen_pyi.py)
-    set(KETA_PY_FILES __init__.py __init__.pyi _keta.pyi py.typed mcp.py docs_corpus.json.gz)
-    foreach(f ${KETA_PY_FILES})
-      add_custom_command(TARGET _keta POST_BUILD
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                ${CMAKE_SOURCE_DIR}/python/keta/${f} ${CMAKE_BINARY_DIR}/python/keta/${f})
-    endforeach()
+    add_custom_target(keta_python ALL
+      COMMAND ${CMAKE_COMMAND} -E copy_directory_if_different
+              ${CMAKE_SOURCE_DIR}/python/keta ${CMAKE_BINARY_DIR}/python/keta
+      DEPENDS _keta
+      COMMENT "keta: python/keta -> build/python/keta")
     if(SKBUILD)
-      # wheel layout: site-packages/keta/{_keta.*, __init__.py, stubs}
       install(TARGETS _keta LIBRARY DESTINATION keta)
-      foreach(f ${KETA_PY_FILES})
-        install(FILES ${CMAKE_SOURCE_DIR}/python/keta/${f} DESTINATION keta)
-      endforeach()
+      install(DIRECTORY ${CMAKE_SOURCE_DIR}/python/keta/ DESTINATION keta
+              PATTERN "__pycache__" EXCLUDE PATTERN "*.pyc" EXCLUDE)
     endif()
   else()
     message(STATUS "keta: Python development files not found — the Python module is not built")

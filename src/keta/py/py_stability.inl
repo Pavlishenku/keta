@@ -1,11 +1,3 @@
-// keta Python bindings — non-uniform (Vlasov) torsion and flexural-torsional
-// buckling of thin-walled bars. Included by keta_py.cpp inside its
-// anonymous namespace.
-//
-//   r = m.warping(case=1, Iw={s: 126e-9}, warping_fixed=[n0])
-//   r.displacement(n), r.bar(b)["Mw"]
-//   factors = m.lateral_buckling(case=1, Iw={s: 126e-9}).factors
-
 using Vec7 = Eigen::Matrix<double, 7, 1>;
 
 std::array<double, 7> dof7(const Vec7& v) {
@@ -126,7 +118,7 @@ void bind_stability(py::module_& mod) {
   py::class_<PyWarping>(mod, "WarpingResult", "Static state with non-uniform torsion (7 DOFs per node).")
       .def("displacement",
            [](const PyWarping& s, Id node) { return dof7(s.r->node_disp.at(node_pos(*s.model, node))); },
-           "(ux, uy, uz, rx, ry, rz, psi) at a node, psi = theta_x' [1/m].")
+           py::arg("node"), "(ux, uy, uz, rx, ry, rz, psi) at a node, psi = theta_x' [1/m].")
       .def("bar",
            [](const PyWarping& s, Id bar) {
              for (const WarpingBarResult& b : s.r->bars)
@@ -143,6 +135,7 @@ void bind_stability(py::module_& mod) {
                }
              throw py::key_error("no bar " + std::to_string(bar));
            },
+           py::arg("bar"),
            "dict(N, MT, MT1 (Saint-Venant), MT2 (warping), MT3 (Wagner), Mw (bimoment) at ends (i, j), "
            "end_forces = 12 local member end forces + the two bimoments).")
       .def("reactions",

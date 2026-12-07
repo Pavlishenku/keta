@@ -1,0 +1,119 @@
+<!doctype html><html lang="fr"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width, initial-scale=1"/><title>Passer de la 1.0 à la 2.0 — Manuel d&#x27;utilisation de l&#x27;API Python — keta</title><meta name="description" content="La version 2.0 de l&#x27;API Python garde le même noyau : un même modèle donne, en 1.0 et en 2.0, les mêmes nombres au bit près. Ce qui change est la manière …"/><link rel="canonical" href="https://pavlishenku.github.io/keta/fr/manuel/d-passer-de-la-1-0-a-la-2-0.html"/><link rel="alternate" hreflang="fr" href="https://pavlishenku.github.io/keta/fr/manuel/d-passer-de-la-1-0-a-la-2-0.html"/><link rel="alternate" hreflang="en" href="https://pavlishenku.github.io/keta/en/manual/d-moving-from-1-0-to-2-0.html"/><link rel="stylesheet" href="../../assets/fonts.css"/><link rel="stylesheet" href="../../assets/katex/katex.min.css"/><link rel="stylesheet" href="../../assets/site.css"/></head><body><header class="bandeau"><div class="bandeau-int"><a class="nom" href="../../fr/index.html">keta</a><nav><a href="../../fr/index.html">Accueil</a><a href="../../fr/manuel/index.html" class="actif">Manuel d'utilisation</a><a href="../../fr/principes/index.html">Principes de calcul</a><a href="../../fr/manuel/commandes.html">Aide-mémoire</a></nav><span class="langue"><b>FR</b> · <a href="../../en/manual/d-moving-from-1-0-to-2-0.html" hreflang="en">English</a></span></div></header><div class="cadre"><nav class="table-nav"><div class="doc"><a href="../../fr/manuel/index.html">Manuel d'utilisation de l'API Python</a></div><div class="partie">Présentation et installation</div><ol><li><a href="../../fr/manuel/01-presentation-de-keta.html"><span class="n">1</span>Présentation de keta</a></li><li><a href="../../fr/manuel/02-installation.html"><span class="n">2</span>Installation</a></li><li><a href="../../fr/manuel/03-unites-reperes-et-conventions-de-signe.html"><span class="n">3</span>Unités, repères et conventions de signe</a></li><li><a href="../../fr/manuel/04-organisation-d-un-calcul.html"><span class="n">4</span>Organisation d'un calcul</a></li></ol><div class="partie">Description des commandes</div><ol><li><a href="../../fr/manuel/05-commandes-generales.html"><span class="n">5</span>Commandes générales</a></li><li><a href="../../fr/manuel/06-description-de-la-geometrie.html"><span class="n">6</span>Description de la géométrie</a></li><li><a href="../../fr/manuel/07-materiaux.html"><span class="n">7</span>Matériaux</a></li><li><a href="../../fr/manuel/08-precontrainte.html"><span class="n">8</span>Précontrainte</a></li><li><a href="../../fr/manuel/09-activation-selective.html"><span class="n">9</span>Activation sélective</a></li><li><a href="../../fr/manuel/10-domaine-d-etude.html"><span class="n">10</span>Domaine d'étude</a></li><li><a href="../../fr/manuel/11-chargements-fixes.html"><span class="n">11</span>Chargements fixes</a></li><li><a href="../../fr/manuel/12-charges-d-exploitation.html"><span class="n">12</span>Charges d'exploitation</a></li><li><a href="../../fr/manuel/13-phasage-de-construction.html"><span class="n">13</span>Phasage de construction</a></li><li><a href="../../fr/manuel/14-dynamique.html"><span class="n">14</span>Dynamique</a></li><li><a href="../../fr/manuel/15-vent.html"><span class="n">15</span>Vent</a></li><li><a href="../../fr/manuel/16-flambement-et-non-linearite-geometrique.html"><span class="n">16</span>Flambement et non-linéarité géométrique</a></li><li><a href="../../fr/manuel/17-liaisons-non-lineaires-sols-et-materiaux-non-lineaires.html"><span class="n">17</span>Liaisons non linéaires, sols et matériaux non linéaires</a></li><li><a href="../../fr/manuel/18-calcul-au-feu.html"><span class="n">18</span>Calcul au feu</a></li><li><a href="../../fr/manuel/19-enveloppes-et-combinaisons.html"><span class="n">19</span>Enveloppes et combinaisons</a></li><li><a href="../../fr/manuel/20-rappel-des-donnees-et-edition-des-resultats.html"><span class="n">20</span>Rappel des données et édition des résultats</a></li><li><a href="../../fr/manuel/21-programmation-des-donnees.html"><span class="n">21</span>Programmation des données</a></li><li><a href="../../fr/manuel/22-outils-de-verification-de-sections.html"><span class="n">22</span>Outils de vérification de sections</a></li></ol><div class="partie">Exemples complets commentés</div><ol><li><a href="../../fr/manuel/23-cadre-ferme-sur-sol-elastique.html"><span class="n">23</span>Cadre fermé sur sol élastique</a></li><li><a href="../../fr/manuel/24-pont-a-haubans.html"><span class="n">24</span>Pont à haubans</a></li></ol><div class="partie">Exemples d'application</div><ol><li><a href="../../fr/manuel/25-console-de-timoshenko.html"><span class="n">25</span>Console de Timoshenko</a></li><li><a href="../../fr/manuel/26-poutre-encastree-sur-appui-intermediaire.html"><span class="n">26</span>Poutre encastrée sur appui intermédiaire</a></li><li><a href="../../fr/manuel/27-portique-deux-fois-hyperstatique.html"><span class="n">27</span>Portique deux fois hyperstatique</a></li><li><a href="../../fr/manuel/28-cadre-en-l-soumis-a-un-gradient-thermique.html"><span class="n">28</span>Cadre en L soumis à un gradient thermique</a></li><li><a href="../../fr/manuel/29-treillis-plan-articule.html"><span class="n">29</span>Treillis plan articulé</a></li><li><a href="../../fr/manuel/30-fils-suspendus-sous-action-thermique.html"><span class="n">30</span>Fils suspendus sous action thermique</a></li><li><a href="../../fr/manuel/31-longrine-sur-sol-elastique-chargee-a-son-extremite.html"><span class="n">31</span>Longrine sur sol élastique chargée à son extrémité</a></li><li><a href="../../fr/manuel/32-flambement-d-une-colonne-telescopique.html"><span class="n">32</span>Flambement d'une colonne télescopique</a></li><li><a href="../../fr/manuel/33-elastica-d-un-mat-comprime.html"><span class="n">33</span>Élastica d'un mât comprimé</a></li><li><a href="../../fr/manuel/34-frequences-propres-d-une-poutre-portant-une-annexe.html"><span class="n">34</span>Fréquences propres d'une poutre portant une annexe</a></li><li><a href="../../fr/manuel/35-treillis-de-sierpinski.html"><span class="n">35</span>Treillis de Sierpiński</a></li></ol><div class="partie">Annexes</div><ol><li><a href="../../fr/manuel/a-principes-de-calcul.html"><span class="n">A</span>Principes de calcul</a></li><li><a href="../../fr/manuel/b-formats-des-resultats.html"><span class="n">B</span>Formats des résultats</a></li><li><a href="../../fr/manuel/c-fonctionnalites-en-attente-d-interface-python.html"><span class="n">C</span>Fonctionnalités en attente d'interface Python</a></li><li class="courant"><a href="../../fr/manuel/d-passer-de-la-1-0-a-la-2-0.html"><span class="n">D</span>Passer de la 1.0 à la 2.0</a><ol class="sections"><li><a href="#sD.1"><span class="n">D.1</span>Principes</a></li><li><a href="#sD.2"><span class="n">D.2</span>Modèle</a></li><li><a href="#sD.3"><span class="n">D.3</span>Charges et combinaisons</a></li><li><a href="#sD.4"><span class="n">D.4</span>Résultats</a></li><li><a href="#sD.5"><span class="n">D.5</span>Analyses</a></li><li><a href="#sD.6"><span class="n">D.6</span>Normes, sections et fichiers</a></li></ol></li></ol></nav><main><h1 class="chapitre" id="cD"><span class="chap-label">Annexe D </span><span class="chap-titre">Passer de la 1.0 à la 2.0</span></h1>
+<p>La version 2.0 de l'API Python garde le même noyau : un même modèle donne, en 1.0 et en 2.0, les
+mêmes nombres au bit près. Ce qui change est la manière d'écrire le modèle et de lire ses résultats.
+Cette annexe résume les principes du changement puis donne, domaine par domaine, la correspondance des
+appels les plus courants.</p>
+
+<h2 id="sD.1"><span class="num">D.1</span> Principes<a class="ancre" href="#sD.1" aria-hidden="true">#</a></h2>
+<p><b>Des entités au lieu d'identifiants entiers.</b> <code>m.nodes.add(x, y, z)</code> rend un
+<code>Node</code>, <code>m.bars.add(...)</code> une <code>Bar</code>, <code>m.sections.rect(b, h)</code>
+une <code>Section</code> : on passe ces objets aux appels suivants. Un entier est refusé là où une entité
+est attendue (le message indique l'écriture <code>m.nodes[12]</code>), et un matériau passé à la place
+d'une section aussi : l'erreur de 1.0 qui confondait deux identifiants égaux ne peut plus se produire.
+Les entités se relisent par leur identifiant, à partir de 1 : <code>m.nodes[12]</code>.</p>
+<p><b>Les objets du modèle sont rangés par collection.</b> <code>m.nodes</code>, <code>m.bars</code>,
+<code>m.sections</code>, <code>m.materials</code>, <code>m.supports</code>, <code>m.cases</code>,
+<code>m.combinations</code>, <code>m.cables</code>, <code>m.links</code>, <code>m.masses</code>… Chacune
+se parcourt, se compte (<code>len(m.bars)</code>) et se convertit en tableau
+(<code>m.bars.to_frame()</code>).</p>
+<p><b>Plus de cas implicite.</b> Un cas de charge se crée avec son nom et sa nature,
+<code>G = m.cases.add("G", "permanent")</code>, et porte ses charges : <code>G.point(node, fz=-1e4)</code>,
+<code>G.udl(bar, wz=-5e3)</code>. L'argument <code>case=1</code> de 1.0 disparaît.</p>
+<p><b>Les résultats se lisent par nom ou par entité.</b> <code>r = m.analyze()</code> puis
+<code>r["G"]</code> ou <code>r[G]</code> donne l'état du cas ; <code>s.displacement(node)</code> rend un
+tuple nommé (<code>.uz</code>), <code>s.reactions</code> un dictionnaire {nœud : efforts},
+<code>s.forces(bar)</code> des colonnes numpy nommées (<code>xi</code>, <code>x</code>, <code>N</code>
+… <code>Mz</code>). Les composantes se nomment (<code>"dz"</code>, <code>"My"</code>) au lieu d'être
+indicées.</p>
+<p><b>Les analyses sont rangées par famille.</b> <code>m.stability</code> (flambement, second ordre,
+grands déplacements), <code>m.dynamics</code> (modes, harmonique, spectres, temporel),
+<code>m.construction</code> (phasage, précontrainte), <code>m.cables</code>, <code>m.influence</code>,
+<code>m.wind</code>, <code>m.fire</code>, <code>m.soil</code>, <code>m.material_nonlinear</code>,
+<code>m.suspension</code>. Une analyse à cas unique accepte aussi une combinaison.</p>
+<p><b>Des objets-paramètres au lieu des dictionnaires d'options.</b> <code>keta.params.Damping</code>,
+<code>Phase</code>, <code>Tendon</code>, <code>WindSpec</code>, <code>Soil</code>… vérifient leurs champs
+à la construction ; un champ mal orthographié est refusé avec la suggestion du nom voisin. Les choix
+sont des énumérations de <code>keta.kinds</code> (<code>BarKind.TRUSS</code>, <code>Curve.B</code>),
+qui acceptent aussi leur chaîne sans tenir compte de la casse.</p>
+<p><b>Tout se numérote à partir de 1</b> : identifiants, modes, phases, points d'une trace.</p>
+<p><b>Les fonctions normatives sont rangées par domaine</b>, sans préfixe répété :
+<code>keta.ec3.epsilon(fy)</code>, <code>keta.rail.phi2(L)</code>, <code>keta.road.lm1_tandem(1)</code>,
+<code>keta.rc.resistance(section, ...)</code>. Elles rendent des enregistrements typés au lieu de
+dictionnaires.</p>
+<p><b>Les erreurs sont typées à la source.</b> <code>keta.MechanismError</code> porte le nœud et la
+composante libres (<code>e.node</code>, <code>e.dof</code>), <code>keta.ConvergenceError</code> ses
+itérations et son facteur de charge. Toutes restent des <code>ValueError</code> ou des
+<code>KeyError</code> : un <code>except ValueError</code> écrit pour la 1.0 continue de les attraper.</p>
+<p><b>Les fichiers sont sous <code>keta.files</code></b> : JSON du modèle, résultats enregistrés,
+script exporté, contour DXF, rejeu d'un jeu d'entrée.</p>
+
+<h2 id="sD.2"><span class="num">D.2</span> Modèle<a class="ancre" href="#sD.2" aria-hidden="true">#</a></h2>
+<div class="tableau"><table class="params">
+<tr><th>1.0</th><th>2.0</th></tr>
+<tr><td><code>m.add_node(x, y, z)</code></td><td><code>m.nodes.add(x, y, z)</code></td></tr>
+<tr><td><code>m.add_material(e, nu, rho=…)</code>, <code>m.steel()</code></td><td><code>m.materials.add(E=…, nu=…, rho=…)</code>, <code>m.materials.steel()</code></td></tr>
+<tr><td><code>m.add_section("IPE300")</code>, <code>m.add_section_rect(b, h)</code></td><td><code>m.sections.catalog("IPE300")</code>, <code>m.sections.rect(b, h)</code></td></tr>
+<tr><td><code>m.add_section_props(sx, iy, iz, ix, sy=, sz=)</code></td><td><code>m.sections.props(A=, Iy=, Iz=, J=, Avy=, Avz=)</code></td></tr>
+<tr><td><code>m.add_beam(n1, n2, sec, mat, beta=)</code></td><td><code>m.bars.add(n1, n2, section=, material=, roll=)</code></td></tr>
+<tr><td><code>m.add_truss(n1, n2, sec, mat)</code></td><td><code>m.bars.add(n1, n2, section=, material=, kind="truss")</code></td></tr>
+<tr><td><code>m.set_releases(b, ry_ex=True)</code></td><td><code>m.bars.release(b, end="ry")</code></td></tr>
+<tr><td><code>m.fix(n)</code>, <code>m.pin(n)</code></td><td><code>m.supports.fix(n)</code>, <code>m.supports.pin(n)</code></td></tr>
+<tr><td><code>m.add_support(n, dx=True, dz=True, kz=k)</code></td><td><code>m.supports.add(n, block="dx dz", springs={"dz": k})</code></td></tr>
+<tr><td><code>m.add_point_mass(n, mass)</code></td><td><code>m.masses.add(n, mass)</code></td></tr>
+<tr><td><code>m.add_cable(a, b, ea=, w=, l0=)</code></td><td><code>m.cables.add(a, b, ea=, w=, l0=)</code></td></tr>
+</table></div>
+
+<h2 id="sD.3"><span class="num">D.3</span> Charges et combinaisons<a class="ancre" href="#sD.3" aria-hidden="true">#</a></h2>
+<div class="tableau"><table class="params">
+<tr><th>1.0</th><th>2.0</th></tr>
+<tr><td><code>m.name_case(1, "G")</code></td><td><code>G = m.cases.add("G", "permanent")</code></td></tr>
+<tr><td><code>m.add_point_load(n, fz=…, case=1)</code></td><td><code>G.point(n, fz=…)</code></td></tr>
+<tr><td><code>m.add_udl(b, wz=…, case=1)</code></td><td><code>G.udl(b, wz=…)</code></td></tr>
+<tr><td><code>m.add_linear_load(b, w1, w2, x1=, x2=, case=1)</code></td><td><code>G.linear(b, w1=, w2=, x1=, x2=)</code></td></tr>
+<tr><td><code>m.add_bar_point_load(b, 0.4, fz=…, case=1)</code></td><td><code>G.bar_point(b, at=0.4, fz=…)</code></td></tr>
+<tr><td><code>m.add_thermal(b, dt, case=1)</code></td><td><code>G.thermal(b, dt=…)</code></td></tr>
+<tr><td><code>m.add_self_weight(case=1)</code></td><td><code>G.self_weight()</code></td></tr>
+<tr><td><code>m.add_support_disp(n, dz=…, case=4)</code></td><td><code>S.support_displacement(n, dz=…)</code></td></tr>
+<tr><td><code>m.add_combination([(1.35, 1), (1.5, 2)], name="ELU")</code></td><td><code>m.combinations.add("ELU", {G: 1.35, Q: 1.5})</code></td></tr>
+</table></div>
+
+<h2 id="sD.4"><span class="num">D.4</span> Résultats<a class="ancre" href="#sD.4" aria-hidden="true">#</a></h2>
+<div class="tableau"><table class="params">
+<tr><th>1.0</th><th>2.0</th></tr>
+<tr><td><code>r.case(1)</code>, <code>r.combo(c)</code></td><td><code>r["G"]</code>, <code>r[G]</code>, <code>r[combinaison]</code></td></tr>
+<tr><td><code>s.displacement(n)[2]</code></td><td><code>s.displacement(n).uz</code></td></tr>
+<tr><td><code>s.reactions()</code> (liste)</td><td><code>s.reactions</code> (dictionnaire {nœud : efforts})</td></tr>
+<tr><td><code>s.bar_forces(b)[k][5]</code></td><td><code>s.forces(b).My[k]</code></td></tr>
+<tr><td><code>s.bar_end_forces(b)</code></td><td><code>s.end_forces(b)</code> (<code>.origin</code>, <code>.end</code>)</td></tr>
+<tr><td><code>r.envelope(...)</code>, <code>r.concomitant(...)</code></td><td><code>r.envelope(...)</code>, <code>r.concomitant(bar, comp="My", at=…)</code></td></tr>
+</table></div>
+
+<h2 id="sD.5"><span class="num">D.5</span> Analyses<a class="ancre" href="#sD.5" aria-hidden="true">#</a></h2>
+<div class="tableau"><table class="params">
+<tr><th>1.0</th><th>2.0</th></tr>
+<tr><td><code>m.buckling(case=1)</code></td><td><code>m.stability.buckling(G)</code></td></tr>
+<tr><td><code>m.second_order(case=1)</code>, <code>m.nonlinear(case=1)</code></td><td><code>m.stability.second_order(G)</code>, <code>m.stability.nonlinear(G)</code></td></tr>
+<tr><td><code>m.modal(n_modes=6)</code>, <code>mo.mode(0)</code></td><td><code>m.dynamics.modal(6)</code>, <code>mo.mode(1)</code></td></tr>
+<tr><td><code>m.harmonic(...)</code>, <code>m.psd(...)</code>, <code>m.response_spectrum(...)</code></td><td><code>m.dynamics.harmonic(...)</code>, <code>m.dynamics.psd(...)</code>, <code>m.dynamics.response_spectrum(...)</code></td></tr>
+<tr><td><code>m.phased([dict(...), ...])</code></td><td><code>m.construction.phased([keta.params.Phase(...), ...])</code></td></tr>
+<tr><td><code>m.cable_static(case=1)</code></td><td><code>m.cables.static(G)</code></td></tr>
+<tr><td><code>m.influence_line(bars, dict(...))</code></td><td><code>m.influence.line(bars, keta.params.Response(...))</code></td></tr>
+<tr><td><code>m.pse(...)</code></td><td><code>m.soil.pse({barre: keta.params.Soil(...)})</code></td></tr>
+<tr><td><code>m.fire(...)</code></td><td><code>m.fire.analyze(...)</code></td></tr>
+</table></div>
+
+<h2 id="sD.6"><span class="num">D.6</span> Normes, sections et fichiers<a class="ancre" href="#sD.6" aria-hidden="true">#</a></h2>
+<div class="tableau"><table class="params">
+<tr><th>1.0</th><th>2.0</th></tr>
+<tr><td><code>keta.ec3_epsilon(fy)</code>, <code>keta.ec2_phi(...)</code></td><td><code>keta.ec3.epsilon(fy)</code>, <code>keta.ec2.phi(...)</code></td></tr>
+<tr><td><code>keta.lm1_tandem(1)</code>, <code>keta.rail_phi2(L)</code></td><td><code>keta.road.lm1_tandem(1)</code>, <code>keta.rail.phi2(L)</code></td></tr>
+<tr><td><code>keta.section_props("IPE300")</code> (dictionnaire)</td><td><code>keta.sections.catalog("IPE300")</code> (<code>SectionProps</code>)</td></tr>
+<tr><td><code>keta.prestressed_section_resistance(rings, ..., tendons=[dict(...)])</code></td><td><code>keta.rc.resistance(keta.rc.PolygonSection(rings, tendons=[keta.rc.Tendon(...)]), ...)</code></td></tr>
+<tr><td><code>m.to_json()</code>, <code>keta.Model.from_json(t)</code></td><td><code>keta.files.to_json(m)</code>, <code>keta.files.from_json(t)</code></td></tr>
+<tr><td><code>m.export_script(results=r)</code></td><td><code>keta.files.export_script(m, results=r)</code></td></tr>
+<tr><td><code>keta.import_dxf(text)</code></td><td><code>keta.files.import_dxf(text)</code></td></tr>
+</table></div>
+<div class="rem"><span class="rem-tag">Remarque</span>Un script 1.0 existant peut être converti progressivement : la table complète du dépôt donne la
+destination de chaque nom, et un script exporté par <code>keta.files.export_script</code> montre
+l'écriture 2.0 d'un modèle entier.</div>
+<div class="suite"><a href="c-fonctionnalites-en-attente-d-interface-python.html"><span class="lib">Précédent</span>C. Fonctionnalités en attente d'interface Python</a></div><footer class="pied">keta — licence MIT. Les résultats d'un calcul restent sous la responsabilité de la personne qui le mène.</footer></main></div></body></html>

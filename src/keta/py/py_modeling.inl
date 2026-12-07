@@ -1,14 +1,3 @@
-// keta Python bindings — modelling and result completions: end
-// eccentricities, polygonal and thin-walled sections, nodal and bar masses,
-// imposed strains, shell temperatures, global activation, tendons in a static
-// case, EN 1990 combination generation, envelopes with concomitant states,
-// EN 1998-1 spectra. Included by keta_py.cpp inside its anonymous namespace.
-//
-//   m.set_eccentricity(b, origin=(0, 0, 0.3), end=(0, 0, 0.5))
-//   s = m.add_section_polygon([(-0.5, -0.3), (0.5, -0.3), (0.5, 0.3), (-0.5, 0.3)])
-//   m.add_prestrain(b, strain=-2e-4, ky=1e-4, case=3)
-//   lo, hi = m.analyze().envelope(cases=[1, 2, 3])
-
 Vec3 vec3_of(const Vec3T& a) { return Vec3(std::get<0>(a), std::get<1>(a), std::get<2>(a)); }
 
 std::vector<Vec2> ring_of(const std::vector<std::pair<double, double>>& pts, const char* who) {
@@ -57,8 +46,6 @@ ExactInput exact_input(const std::vector<std::pair<double, double>>& outer,
   return in;
 }
 
-// The materials [dict(E, nu=0.3)] and the regions [dict(outline, material)] of a
-// composite section: material 0 is the reference and fills what no region covers.
 void exact_composite(ExactInput& in, const py::list& materials, const py::list& regions) {
   if (py::len(materials) == 0) {
     if (py::len(regions) != 0) throw py::value_error("section: regions need materials");
@@ -68,6 +55,7 @@ void exact_composite(ExactInput& in, const py::list& materials, const py::list& 
   for (const py::handle& h : materials) {
     const py::dict d = py::reinterpret_borrow<py::dict>(h);
     if (!d.contains("E")) throw py::value_error("section material: dict(E, nu=0.3)");
+    check_keys(d, {"E", "nu"}, "section material");
     ExactMaterial m;
     m.E = d["E"].cast<double>();
     if (d.contains("nu")) m.nu = d["nu"].cast<double>();
@@ -76,6 +64,7 @@ void exact_composite(ExactInput& in, const py::list& materials, const py::list& 
   for (const py::handle& h : regions) {
     const py::dict d = py::reinterpret_borrow<py::dict>(h);
     if (!d.contains("outline") || !d.contains("material")) throw py::value_error("section region: dict(outline, material)");
+    check_keys(d, {"outline", "material"}, "section region");
     ExactRegion r;
     r.outline = ring_of(d["outline"].cast<std::vector<std::pair<double, double>>>(), "section region");
     r.material = d["material"].cast<int>();
@@ -85,8 +74,6 @@ void exact_composite(ExactInput& in, const py::list& materials, const py::list& 
   }
 }
 
-// A result-like bound (envelope bound or concomitant state): every accessor of
-// CaseResult. `c` may alias into a StaticResults it keeps alive.
 struct PyBound {
   ModelPtr model;
   std::shared_ptr<const CaseResult> c;
@@ -133,6 +120,7 @@ VariableAction variable_of(const py::handle& h) {
     throw py::value_error("variable action kind '" + kind + "': 'traffic', 'wind', 'thermal' or 'snow'");
   }
   const py::dict d = py::reinterpret_borrow<py::dict>(h);
+  check_keys(d, {"case", "name", "psi0", "psi1", "psi2", "gamma_q"}, "variable action");
   VariableAction a;
   a.case_id = d["case"].cast<Id>();
   a.name = d.contains("name") ? d["name"].cast<std::string>() : "Q" + std::to_string(a.case_id);
@@ -146,7 +134,6 @@ VariableAction variable_of(const py::handle& h) {
 void bind_modeling(py::module_& mod) {
   auto M = py::reinterpret_borrow<py::class_<PyModel>>(mod.attr("Model"));
 
-  // ---------------- geometry ----------------
   M.def(
       "set_eccentricity",
       [](PyModel& self, Id bar, Vec3T origin, Vec3T end) {
@@ -217,6 +204,7 @@ void bind_modeling(py::module_& mod) {
         ExactInput in = exact_input(outer, holes, nu, mesh_size);
         exact_composite(in, materials, regions);
         SectionActions a;
+        check_keys(actions, {"N", "Vy", "Vz", "T", "My", "Mz", "B"}, "section_stress actions");
         for (const auto& [key, value] : actions) {
           const std::string name = py::str(key);
           const double v = value.cast<double>();
@@ -331,7 +319,6 @@ void bind_modeling(py::module_& mod) {
       "parts by Vlasov, closed cells by Bredt (any number of cells): dict(A, yc, zc, Iy, Iz, Iyz, I1, I2, phi, J, "
       "J_open, J_closed, cells, ys, zs, Iw, Avy, Avz, Wely, Welz) [m].");
 
-  // the wall graph as thinwall_section takes it: nodes [(y, z)], walls [(node_a, node_b, t_a, t_b)]
   const auto wall_graph_dict = [](const ThinWall& w) {
     py::dict d;
     py::list nodes, walls;
@@ -398,7 +385,6 @@ void bind_modeling(py::module_& mod) {
       "chord carries sigma_f area along its line; returns dict(Vy, Vz: shear left to the web, relief_y, relief_z: "
       "shear carried by the chords, factors_y, factors_z: relief per unit of (N, My, Mz)).");
 
-  // ---------------- masses ----------------
   M.def(
       "add_nodal_mass",
       [](PyModel& self, Id node, std::optional<std::vector<double>> diag, std::optional<std::vector<double>> matrix,
@@ -464,7 +450,6 @@ void bind_modeling(py::module_& mod) {
       [](PyModel& self, bool on) { self.m.bar_mass_selective = on; }, py::arg("on") = true,
       "on=True: only the bars given an add_bar_mass(kind='auto') entry keep their automatic rho A mass.");
 
-  // ---------------- loads ----------------
   M.def(
       "add_prestrain",
       [](PyModel& self, Id bar, double strain, double ky, double kz, Id cs, double kx) {
@@ -536,7 +521,6 @@ void bind_modeling(py::module_& mod) {
       "Temperature of the shells of a slab: uniform change dt [K] and gradient grad = dT/dz through the thickness "
       "[K/m] (along the facet normal). The material needs alpha.");
 
-  // ---------------- activation ----------------
   M.def(
       "set_active",
       [](PyModel& self, std::optional<std::vector<Id>> bars, std::optional<std::vector<Id>> supports) {
@@ -556,9 +540,8 @@ void bind_modeling(py::module_& mod) {
       py::arg("bars") = py::none(), py::arg("supports") = py::none(),
       "Global activation for the analyses that follow: bars = the active bars, supports = the nodes whose supports "
       "are active (None = all). Loads and added masses on inactive bars are dropped; a node left without any element "
-      "is held still. Phased analyses ignore it (they have their own activation).");
+      "is held still. A phased analysis starts from the active structure (its phases activate bars within it).");
 
-  // ---------------- tendons in a static case ----------------
   M.def(
       "add_tendon_loads",
       [](PyModel& self, Id tendon, Id cs, double fraction) {
@@ -578,7 +561,6 @@ void bind_modeling(py::module_& mod) {
       "draw-in times `fraction`, without the time-dependent losses. Returns the number of loads added. Not for "
       "phased analyses, which tension the tendons themselves.");
 
-  // ---------------- incremental launching (keta/launching.h) ----------------
   const auto launch_path = [](const std::string& kind, const Vec3T& origin, double heading, double radius,
                               double grade) {
     LaunchPath p;
@@ -646,7 +628,6 @@ void bind_modeling(py::module_& mod) {
       "pier, moment: girder My at each contact, uplift: piers lifting off, front_overhang, rear_overhang)], "
       "m_min, m_max: envelopes of My over the stable positions, per bar station). The supports, cases and combinations of the model are ignored.");
 
-  // ---------------- EN 1990 combinations ----------------
   M.def(
       "generate_combinations",
       [](PyModel& self, const py::list& permanent, const py::list& variable, std::string state, bool use_610ab,
@@ -656,6 +637,7 @@ void bind_modeling(py::module_& mod) {
           PermanentAction g;
           if (py::isinstance<py::dict>(h)) {
             const py::dict d = py::reinterpret_borrow<py::dict>(h);
+            check_keys(d, {"case", "gamma_sup", "gamma_inf"}, "generate_combinations permanent");
             g.case_id = d["case"].cast<Id>();
             if (d.contains("gamma_sup")) g.gamma_sup = d["gamma_sup"].cast<double>();
             if (d.contains("gamma_inf")) g.gamma_inf = d["gamma_inf"].cast<double>();
@@ -694,7 +676,6 @@ void bind_modeling(py::module_& mod) {
       "annex values). state 'uls' (6.10, or 6.10a + 6.10b with use_610ab and the factor xi), 'characteristic', "
       "'frequent', 'quasi_permanent'.");
 
-  // ---------------- envelopes ----------------
   py::class_<PyBound> bound(mod, "Bound", "An envelope bound or a concomitant state: the accessors of a case result.");
   bind_case_accessors(bound, [](const PyBound& s) { return std::pair<ModelPtr, const CaseResult&>(s.model, *s.c); },
                       "end_forces");
@@ -767,7 +748,6 @@ void bind_modeling(py::module_& mod) {
       "source_max, source_min, state_max, state_min) — the states give every other result of the source that "
       "governs.");
 
-  // ---------------- EN 1998-1 spectra ----------------
   mod.def(
       "ec8_spectrum",
       [](double ag, double S, double TB, double TC, double TD, std::optional<double> q, double zeta, double beta,
@@ -797,7 +777,6 @@ void bind_modeling(py::module_& mod) {
       "floor beta ag). plateau = 3.0 for a vertical spectrum. The table is the `spectrum` argument of "
       "response_spectrum.");
 
-  // ---------------- EN 1993-1-1 / 1-5 values ----------------
   auto curve_of = [](const std::string& c) {
     if (c == "a0") return ec3::Curve::a0;
     if (c == "a") return ec3::Curve::a;

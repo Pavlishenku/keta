@@ -14,14 +14,13 @@ namespace keta {
 
 namespace {
 
-constexpr int kCircleSegments = 48;  // chords per polygonized circle
-constexpr int kFilletSegments = 8;   // chords per quarter-circle root fillet
+constexpr int kCircleSegments = 48;
+constexpr int kFilletSegments = 8;
 
 std::vector<Vec2> rect_ring(double y0, double z0, double y1, double z1) {
   return {Vec2(y0, z0), Vec2(y1, z0), Vec2(y1, z1), Vec2(y0, z1)};
 }
 
-// CCW from (+r, 0).
 std::vector<Vec2> circle_ring(double r) {
   std::vector<Vec2> out;
   out.reserve(kCircleSegments);
@@ -47,7 +46,7 @@ std::vector<Vec2> oriented(std::vector<Vec2> r, bool ccw) {
   return r;
 }
 
-}  // namespace
+}
 
 int target_elements(MeshResolution r) {
   switch (r) {
@@ -67,13 +66,10 @@ std::vector<std::vector<Vec2>> section_rings(const Section& s) {
     std::vector<std::vector<Vec2>> operator()(const ShapeCircle& c) const { return {circle_ring(c.d / 2)}; }
     std::vector<std::vector<Vec2>> operator()(const ShapeTube& t) const {
       std::vector<Vec2> inner = circle_ring(t.d / 2 - t.t);
-      std::reverse(inner.begin(), inner.end());  // hole: CW
+      std::reverse(inner.begin(), inner.end());
       return {circle_ring(t.d / 2), inner};
     }
     std::vector<std::vector<Vec2>> operator()(const ShapeI& i) const {
-      // The 12-vertex I outline, plus the four root fillets of a rolled
-      // profile (r > 0) as circular arcs: the stresses must use the same
-      // section the analysis did (keta's props carry the fillets).
       const double hb = i.b / 2, hh = i.h / 2, hw = i.tw / 2, tf = i.tf;
       const std::vector<Vec2> poly{Vec2(-hb, -hh),     Vec2(hb, -hh),      Vec2(hb, -hh + tf), Vec2(hw, -hh + tf),
                                    Vec2(hw, hh - tf),  Vec2(hb, hh - tf),  Vec2(hb, hh),       Vec2(-hb, hh),
@@ -82,14 +78,14 @@ std::vector<std::vector<Vec2>> section_rings(const Section& s) {
       std::vector<Vec2> out;
       const std::size_t n = poly.size();
       for (std::size_t k = 0; k < n; ++k) {
-        if (k != 3 && k != 4 && k != 9 && k != 10) {  // the web-flange re-entrant corners
+        if (k != 3 && k != 4 && k != 9 && k != 10) {
           out.push_back(poly[k]);
           continue;
         }
         const Vec2 c = poly[k];
-        const Vec2 a = (c - poly[(k + n - 1) % n]).normalized();  // arriving direction
-        const Vec2 b = (poly[(k + 1) % n] - c).normalized();      // leaving direction
-        const Vec2 t1 = c - i.r * a, o = t1 + i.r * b;            // 90-degree fillet
+        const Vec2 a = (c - poly[(k + n - 1) % n]).normalized();
+        const Vec2 b = (poly[(k + 1) % n] - c).normalized();
+        const Vec2 t1 = c - i.r * a, o = t1 + i.r * b;
         const double th1 = std::atan2(t1.y() - o.y(), t1.x() - o.x());
         double dth = std::atan2((c + i.r * b - o).y(), (c + i.r * b - o).x()) - th1;
         if (dth > kPi) dth -= 2 * kPi;
@@ -107,7 +103,6 @@ std::vector<std::vector<Vec2>> section_rings(const Section& s) {
       return {rect_ring(-b.b / 2, -b.h / 2, b.b / 2, b.h / 2), inner};
     }
     std::vector<std::vector<Vec2>> operator()(const ShapeT& t) const {
-      // Same centroid as the closed-form T (flange on top, z from the stem foot).
       const double hw = t.h - t.tf;
       const double Af = t.b * t.tf, Aw = hw * t.tw;
       const double zc = (Af * (hw + t.tf / 2) + Aw * hw / 2) / (Af + Aw);
@@ -124,7 +119,6 @@ std::vector<std::vector<Vec2>> section_rings(const Section& s) {
       };
       std::vector<std::vector<Vec2>> out{oriented(ring(p.outer), true)};
       for (const auto& h : p.holes) out.push_back(oriented(ring(h), false));
-      // Centroid of the holed polygon (holes CW subtract).
       double a = 0, sy = 0, sz = 0;
       for (const auto& r : out)
         for (std::size_t i = 0; i < r.size(); ++i) {
@@ -152,9 +146,8 @@ Vec3 SectionStressEntry::combine(int k, const std::array<double, 6>& a) const {
 
 namespace {
 
-// Boundary nodes: the corners and midside of every edge owned by ONE element.
 std::vector<int> boundary_nodes(const std::vector<std::array<int, 6>>& tris) {
-  std::map<std::pair<int, int>, std::pair<int, int>> edges;  // sorted corners -> (count, mid)
+  std::map<std::pair<int, int>, std::pair<int, int>> edges;
   auto note = [&](int a, int b, int mid) {
     auto& e = edges[{std::min(a, b), std::max(a, b)}];
     ++e.first;
@@ -198,7 +191,6 @@ std::vector<int> pick_candidates(const SectionStressEntry& e) {
       const auto g = scan([&](int k) { return f[static_cast<std::size_t>(k)]; });
       set.insert(g.begin(), g.end());
     }
-    // Signed pairs: the |tau| and vm governing node of each a_i +- a_j.
     for (std::size_t i = 0; i < 6; ++i)
       for (std::size_t j = i + 1; j < 6; ++j)
         for (double sgn : {1.0, -1.0}) {
@@ -212,13 +204,6 @@ std::vector<int> pick_candidates(const SectionStressEntry& e) {
   return {set.begin(), set.end()};
 }
 
-// The exact solve of a single-material ring set at ~`target` elements. The
-// mesh comes from mesh2 (constrained Delaunay + Ruppert refinement, 30 deg),
-// 3-5x faster than the exact engine's built-in fallback triangulator for
-// the same element count and properties equal to 1e-6 (IPE 300, box, tube,
-// rectangle). mesh2's target is an edge LENGTH bound that lands ~2x the
-// elements of an equilateral tiling of that edge, hence the sqrt(2). A
-// mesh2 failure falls back to the built-in triangulator.
 std::shared_ptr<const ExactSection> solve_rings(const std::vector<std::vector<Vec2>>& rings, double nu, int target) {
   ExactInput in;
   in.outline = rings[0];
@@ -226,7 +211,6 @@ std::shared_ptr<const ExactSection> solve_rings(const std::vector<std::vector<Ve
   in.materials = {ExactMaterial{"", 1.0, nu}};
   double area = std::fabs(polygon_area(rings[0]));
   for (std::size_t i = 1; i < rings.size(); ++i) area -= std::fabs(polygon_area(rings[i]));
-  // Equilateral element of area A / target.
   in.target_h = std::sqrt(4.0 * area / (std::sqrt(3.0) * target));
   Tri6Mesh mesh;
   try {
@@ -246,15 +230,13 @@ std::shared_ptr<const SectionStressEntry> build_entry(std::shared_ptr<const Exac
   auto e = std::make_shared<SectionStressEntry>();
   e->nodes = ex->mesh.nodes;
   e->elements = ex->mesh.tris;
-  const auto fields = ex->nodal_unit_stresses();  // [N, Vy, Vz, My, Mz, T], one sweep
+  const auto fields = ex->nodal_unit_stresses();
   for (std::size_t i = 0; i < 6; ++i) {
     auto& u = e->unit[i];
     u.reserve(fields[i].size());
     for (const StressState& st : fields[i]) u.emplace_back(st.sig, st.tau_y, st.tau_z);
   }
   e->candidates = pick_candidates(*e);
-  // Separable iff sigma ignores Vy, Vz, T and the shear ignores N, My, Mz
-  // EXACTLY (true of the Tri6 engine's formulas; checked, never assumed).
   e->separable = true;
   for (std::size_t k = 0; k < e->nodes.size() && e->separable; ++k)
     e->separable = e->unit[1][k].x() == 0 && e->unit[2][k].x() == 0 && e->unit[5][k].x() == 0 &&
@@ -278,7 +260,7 @@ std::shared_ptr<const SectionStressEntry> build_entry(std::shared_ptr<const Exac
   return e;
 }
 
-}  // namespace
+}
 
 SectionStressEngine SectionStressEngine::build(const Model& model, MeshResolution res) {
   SectionEngineCache cache;
@@ -292,12 +274,9 @@ SectionStressEngine SectionStressEngine::build(const Model& model, MeshResolutio
   std::set<SectionEngineCache::Key> touched;
   std::map<Id, StressFallback> fallback;
   std::set<std::pair<Id, double>> seen;
-  // Cache misses are collected, solved in parallel (independent problems,
-  // each into its own slot: the result does not depend on the thread
-  // count), then published in bar order.
   struct Job {
     SectionEngineCache::Key key;
-    std::vector<std::pair<Id, double>> users;  // (section, nu) slots it fills
+    std::vector<std::pair<Id, double>> users;
     Id section = 0;
     std::vector<std::vector<Vec2>> rings;
     double nu = 0;
@@ -340,7 +319,7 @@ SectionStressEngine SectionStressEngine::build(const Model& model, MeshResolutio
       eng.entries_[{bar.section, nu}] = it->second;
       continue;
     }
-    if (auto it = job_of.find(key); it != job_of.end()) {  // same content, another section id
+    if (auto it = job_of.find(key); it != job_of.end()) {
       jobs[it->second].users.push_back({bar.section, nu});
       continue;
     }
@@ -385,7 +364,7 @@ SectionStressEngine SectionStressEngine::build(const Model& model, MeshResolutio
         }
       });
     for (std::thread& th : pool) th.join();
-    hooks_check(hooks);  // a cancellation mid-build: nothing published, nothing evicted
+    hooks_check(hooks);
   }
   for (Job& j : jobs) {
     if (!j.entry) {
@@ -396,7 +375,6 @@ SectionStressEngine SectionStressEngine::build(const Model& model, MeshResolutio
     ++cache.stats_.builds;
     for (const auto& u : j.users) eng.entries_[u] = j.entry;
   }
-  // Complete build: keep only the live working set.
   for (auto it = cache.map_.begin(); it != cache.map_.end();)
     it = touched.count(it->first) ? std::next(it) : cache.map_.erase(it);
   for (auto& [id, f] : fallback) eng.fallback_.push_back(std::move(f));
@@ -439,9 +417,6 @@ std::array<double, 6> station_actions(const Station& st) { return {st.N, st.Vy, 
 
 namespace {
 
-// The extremes are tracked on SQUARED shear / von Mises (sqrt is monotone, so
-// the governing node is the same) and only the winners are square-rooted:
-// no sqrt / hypot per candidate.
 StationStress exact_station(const Station& st, const SectionStressEntry& e) {
   StationStress out;
   ShearExtreme sh;
@@ -460,7 +435,6 @@ StationStress exact_station(const Station& st, const SectionStressEntry& e) {
     const double* zVz = t.tzVz.data();
     const double* zT = t.tzT.data();
     for (std::size_t k = 0; k < n; ++k) {
-      // Same term order as combine(): N, Vy, Vz, My, Mz, T.
       const double sg = st.N * sN[k] + st.My * sMy[k] + st.Mz * sMz[k];
       const double ty = st.Vy * yVy[k] + st.Vz * yVz[k] + st.T * yT[k];
       const double tz = st.Vy * zVy[k] + st.Vz * zVz[k] + st.T * zT[k];
@@ -518,16 +492,13 @@ StationStress fallback_station(const Model& model, const Bar& bar, const Station
   return out;
 }
 
-}  // namespace
+}
 
 StressResults recover_stress_results(const Model& model, const StaticResults& results,
                                      const SectionStressEngine& engine, int threads) {
-  // Per-bar metadata, resolved once (the model's lazy index is built here, on
-  // this thread, so the workers only read).
   std::map<Id, const SectionStressEntry*> entry_of;
   for (const Bar& b : model.bars) entry_of[b.id] = engine.entry(b.section, model.material(b.material).nu);
 
-  // Pre-sized slots: one per (source, bar); sources = cases then combos.
   StressResults out;
   struct Task {
     const BarResult* br;
@@ -562,7 +533,6 @@ StressResults recover_stress_results(const Model& model, const StaticResults& re
     }
   };
   int nt = threads > 0 ? threads : static_cast<int>(std::thread::hardware_concurrency());
-  // Below ~2000 station-sources (a few ms) a thread costs more than it saves.
   if (work < 2000) nt = 1;
   nt = std::max(1, std::min(nt, static_cast<int>(tasks.size())));
   if (nt == 1) {
@@ -641,4 +611,4 @@ StressEnvelope stress_envelope(const StressResults& stress, const std::string& n
   return env;
 }
 
-}  // namespace keta
+}

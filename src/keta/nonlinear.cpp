@@ -1,4 +1,5 @@
 #include "keta/nonlinear.h"
+#include "keta/errors.h"
 
 #include <Eigen/SparseLU>
 #include <limits>
@@ -11,8 +12,6 @@
 #include "keta/springmass.h"
 
 namespace keta {
-
-// ---------------- rotation helpers ----------------
 
 Mat3 rot_exp(const Vec3& th) {
   double t = th.norm();
@@ -32,13 +31,11 @@ Vec3 rot_log(const Mat3& R) {
   double t = std::acos(c);
   Vec3 ax(R(2, 1) - R(1, 2), R(0, 2) - R(2, 0), R(1, 0) - R(0, 1));
   double s = std::sin(t);
-  if (t < 1e-8) return 0.5 * ax;  // small angle
+  if (t < 1e-8) return 0.5 * ax;
   if (t > kPi - 1e-6) {
-    // near pi: use the symmetric part
     Mat3 A = 0.5 * (R + Mat3::Identity());
     Vec3 v(std::sqrt(std::max(0.0, A(0, 0))), std::sqrt(std::max(0.0, A(1, 1))),
            std::sqrt(std::max(0.0, A(2, 2))));
-    // fix signs from the off-diagonal terms
     if (ax.norm() > 1e-12) {
       for (int i = 0; i < 3; ++i)
         if (ax(i) < 0) v(i) = -v(i);
@@ -51,7 +48,6 @@ Vec3 rot_log(const Mat3& R) {
 namespace {
 using namespace keta::corot;
 
-// Left Jacobian of the exponential map: dexp so that spin = J(theta) dtheta.
 Mat3 rot_left_jacobian(const Vec3& th) {
   double t = th.norm();
   Mat3 S;
@@ -62,20 +58,10 @@ Mat3 rot_left_jacobian(const Vec3& th) {
   return Mat3::Identity() + c2 * S + c3 * S * S;
 }
 
-
-// ---- node-to-node links in large displacements ----
-// ELASTIC LINK: the spring point P reached from both nodes by rigid arms
-// that turn with them, p_i = x_i + u_i + R_i (P - X_i); the relative
-// displacement read in the MEAN frame R_m = R_i exp(psi / 2), psi =
-// log(R_i^T R_j) (the relative rotation, the same components in R_i's and
-// R_m's frames since exp(-psi/2) psi = psi), and the link axes A:
-//   d = A R_m^T (p_j - p_i),   dtheta = A psi,   E = (d, dtheta)' k (d, dtheta) / 2
-// — objective (a rigid motion of the pair strains nothing, at any angle), its
-// linearization the linear link (link_element). Exact AD force and tangent.
 struct CorotLink {
   int ni = 0, nj = 0;
-  Vec3 ai = Vec3::Zero(), aj = Vec3::Zero();  // P - X_i, P - X_j
-  Mat3 A = Mat3::Identity();                  // rows: link axes in global
+  Vec3 ai = Vec3::Zero(), aj = Vec3::Zero();
+  Mat3 A = Mat3::Identity();
   Mat6 k = Mat6::Zero();
 
   template <class T>
@@ -107,7 +93,7 @@ struct CorotLink {
       dl[static_cast<std::size_t>(c)] = v - (aj(c) - ai(c));
     }
     std::array<T, 6> e;
-    V3t<T> dgl;  // R_m^T (p_j - p_i)
+    V3t<T> dgl;
     for (int a = 0; a < 3; ++a) {
       T dg = Rm[static_cast<std::size_t>(a)] * dl[0];
       for (int c = 1; c < 3; ++c) dg = dg + Rm[static_cast<std::size_t>(3 * c + a)] * dl[static_cast<std::size_t>(c)];
@@ -135,36 +121,21 @@ struct CorotLink {
   }
 };
 
-// RIGID LINK: a slave DOF as an exact function of its master's — a
-// translation u_s,c = u_m,c + ((R(theta_m) - I) r)_c, r = X_s - X_m (the
-// slave rides on the master's body at any rotation), a rotation theta_s =
-// theta_m (the same rotation). The solve runs on the independent DOFs q:
-// u = g(q), residual J' r, tangent J' K J + sum_i r_i d2g_i/dq2 (the second
-// variation of the constraint: the rigid arm's term at finite rotation).
 struct CorotSlave {
-  int fs = -1;    // free index of the slave DOF
-  int sn = 0;     // slave node index
-  int comp = 0;   // 0..5
-  int m = 0;      // master node index
+  int fs = -1;
+  int sn = 0;
+  int comp = 0;
+  int m = 0;
   Vec3 r = Vec3::Zero();
 };
 
-// A LINEAR slave of the large-displacement reduction: a translation (or a
-// fully held rotation) eliminated by a linear constraint over independent
-// translations — exact at any displacement, translations being additive
-// (skew supports, translational general constraints).
 struct CorotLinSlave {
-  int fs = -1;                              // free index of the slave DOF
-  std::vector<std::pair<int, double>> terms;  // (free index of an independent DOF, coefficient)
-  // for the reactions: the slave (node, comp) and every term (supported ones
-  // included), its imbalance carried to them (general constraints only)
+  int fs = -1;
+  std::vector<std::pair<int, double>> terms;
   int sn = 0, comp = 0;
   std::vector<std::tuple<int, int, double>> all_terms;
 };
 
-// An exact elastic catenary between two nodes (keta/cable.h): its forces on
-// the nodes and their translational tangent come from eval_cable at the
-// current positions; its weight acts in full from the start.
 struct CorotCable {
   std::size_t bar_ix = 0;
   int ni = 0, nj = 0;
@@ -177,35 +148,30 @@ struct CorotSystem {
   Assembled asm_;
   std::vector<CorotElem> elems;
   std::vector<CorotCable> cables;
-  std::vector<int> elem_of_bar;  // bar index -> elems index (-1: a cable)
-  std::vector<CorotShell> shells;  // facet shells (EICR)
-  double force_floor = 0;          // round-off floor of the element forces
-  VecX Fext;      // reference nodal FORCES (free DOFs); moments handled apart
-  std::vector<std::pair<int, Vec3>> ext_moments;  // (node index, spatial moment)
-  std::vector<Vec3> nodal_forces;  // reference nodal FORCES on every node (blocked DOFs included)
-  std::vector<CorotBarLoad> bar_loads;            // span loads, state-dependent
-  VecX spring;    // per free-DOF spring stiffness
-  // node-to-node links (see CorotLink / CorotSlave): the solve runs on the
-  // independent DOFs q (n_red of them), u = full(q)
+  std::vector<int> elem_of_bar;
+  std::vector<CorotShell> shells;
+  double force_floor = 0;
+  VecX Fext;
+  std::vector<std::pair<int, Vec3>> ext_moments;
+  std::vector<Vec3> nodal_forces;
+  std::vector<CorotBarLoad> bar_loads;
+  VecX spring;
   std::vector<CorotLink> clinks;
   std::vector<CorotSlave> slaves;
   std::vector<CorotLinSlave> lin_slaves;
   std::vector<int> red_of_free, free_of_red;
   int n_red = 0;
-  bool slave_loaded = false;  // a nodal force on a slave translation (state-dependent J' F)
-  VecX Fref;                  // the reference load on q (constant unless slave_loaded)
+  bool slave_loaded = false;
+  VecX Fref;
 
   static CorotSystem build(const Model& model, Id case_id, CorotRotationMeasure measure, bool allow_cables = false) {
     model.validate();
-    // The corotational residual/tangent carries springs as a DIAGONAL vector;
-    // a coupled 6x6 elastic support (ST1 APPUI EL) is a typed reject rather
-    // than a silently dropped stiffness.
     require(!has_full_spring(model),
-            "corotational: full 6x6 elastic support (ST1 APPUI EL) is not supported — "
+            "corotational: full 6x6 elastic support (APPUI EL) is not supported — "
             "use per-DOF springs");
     CorotSystem s;
     s.model = &model;
-    s.asm_ = assemble_elements(model, true);  // links: handled below (CorotLink, CorotSlave)
+    s.asm_ = assemble_elements(model, true);
     std::vector<double> l0;
     for (const Bar& b : model.bars)
       if (b.kind == BarKind::Cable) {
@@ -233,9 +199,6 @@ struct CorotSystem {
       }
       s.elem_of_bar[e] = static_cast<int>(s.elems.size());
       s.elems.push_back(make_corot_elem(model, s.asm_, e, measure));
-      // the bar's round-off floor: chord and frame are differences of
-      // positions (cancellation ~ eps |X|), the stretch noise eps |X| and the
-      // angle noise eps |X| / l0 times the axial / rotational stiffnesses
       const CorotElem& ce = s.elems.back();
       const double size = std::max({ce.X1.cwiseAbs().maxCoeff(), ce.X2.cwiseAbs().maxCoeff(), ce.l0});
       const double krot = ce.Kbar.bottomRightCorner<6, 6>().cwiseAbs().rowwise().sum().maxCoeff();
@@ -266,9 +229,6 @@ struct CorotSystem {
             int fi = s.asm_.dofs.free_ix[static_cast<std::size_t>(s.asm_.dofs.full(ni, c))];
             if (fi >= 0) s.Fext(fi) += l.F(c);
           }
-          // A spatially-fixed nodal moment is conjugate to the SPIN, not to the
-          // rotation vector: its generalized force is J(theta)^t M,
-          // state-dependent.
           if (l.M.squaredNorm() > 0) s.ext_moments.emplace_back(ni, l.M);
           break;
         }
@@ -283,14 +243,10 @@ struct CorotSystem {
           break;
         }
         case Load::Kind::SelfWeight: {
-          // Dead load: rho A(x) g per bar (dead, its exact fixed-end forces)
-          // + point-mass forces.
           for (std::size_t e = 0; e < model.bars.size(); ++e) {
             const Bar& b = model.bars[e];
             const Material& mat = model.material(b.material);
             (void)mat;
-            // rho A(x) g: the variable weight of a tapered bar included (a
-            // cable carries its own weight intrinsically)
             if (s.elem_of_bar[e] < 0) continue;
             s.bar_loads.push_back(
                 make_corot_self_weight(model, s.asm_, e, static_cast<std::size_t>(s.elem_of_bar[e]), l.g));
@@ -368,7 +324,6 @@ struct CorotSystem {
         }
       }
     }
-    // linear slaves: translational general constraints and skew supports
     std::vector<char> taken(static_cast<std::size_t>(d.n_free), 0);
     for (const CorotSlave& sl : slaves) taken[static_cast<std::size_t>(sl.fs)] = 1;
     auto add_lin = [&](int fs, const std::vector<std::pair<int, double>>& terms, const std::string& who) {
@@ -407,7 +362,7 @@ struct CorotSystem {
                                           " holds some rotations only — not a hinge at finite rotation (all or none)");
       for (int k = 0; k < 6; ++k) {
         if (!sk.fixed[static_cast<std::size_t>(k)]) continue;
-        if (k >= 3) {  // all rotations held: each global rotation is zero
+        if (k >= 3) {
           add_lin(d.free_of(ni, k), {}, who);
           continue;
         }
@@ -454,7 +409,6 @@ struct CorotSystem {
     for (int k = 0; k < n_red; ++k) q(k) = u(free_of_red[static_cast<std::size_t>(k)]);
     return q;
   }
-  // the master's 6 DOFs at u (blocked ones: 0)
   Vec6 master_dofs(const VecX& u, int mi) const {
     Vec6 v = Vec6::Zero();
     for (int c = 0; c < 6; ++c) {
@@ -463,7 +417,6 @@ struct CorotSystem {
     }
     return v;
   }
-  // a translation slave: (R(theta) - I) r component c as a jet in theta
   static ad::Jet<3> arm_jet(const Vec3& th, const Vec3& r, int c) {
     const M3t<ad::Jet<3>> R = exp_t<ad::Jet<3>>({ad::Jet<3>::seed(th(0), 0), ad::Jet<3>::seed(th(1), 1), ad::Jet<3>::seed(th(2), 2)});
     ad::Jet<3> v = R[static_cast<std::size_t>(3 * c)] * r(0);
@@ -485,7 +438,6 @@ struct CorotSystem {
     }
     return u;
   }
-  // J = du/dq (n_free x n_red)
   SpMat jacobian(const VecX& u) const {
     std::vector<Triplet> t;
     for (int k = 0; k < n_red; ++k) t.emplace_back(free_of_red[static_cast<std::size_t>(k)], k, 1.0);
@@ -506,7 +458,6 @@ struct CorotSystem {
     J.setFromTriplets(t.begin(), t.end());
     return J;
   }
-  // sum_i w_i d2g_i/dq2 over the translation slaves (w on the extended space)
   void add_constraint_hessian(const VecX& u, const VecX& w, std::vector<Triplet>& t) const {
     for (const CorotSlave& sl : slaves) {
       if (sl.comp >= 3 || w(sl.fs) == 0) continue;
@@ -521,7 +472,6 @@ struct CorotSystem {
     }
   }
 
-  // ---- the reduced system (q): every driver works on it ----
   VecX internal_force(const VecX& q, double* elem_scale = nullptr) const {
     if (!linked()) return xinternal_force(q, elem_scale);
     const VecX u = full(q);
@@ -598,10 +548,6 @@ struct CorotSystem {
 
   bool has_load_stiffness() const { return !ext_moments.empty() || !bar_loads.empty() || slave_loaded; }
 
-  // d(external force)/du per unit load factor (non-symmetric): the
-  // rotation-vector chart makes a spatially fixed moment state-dependent
-  // (J(theta)^T M) and a span load follows the corotated frame. Exact, from
-  // one first-order AD pass per moment / span load.
   SpMat xload_stiffness(const VecX& u) const {
     std::vector<Triplet> trips;
     for (const auto& [ni, M] : ext_moments) {
@@ -650,8 +596,6 @@ struct CorotSystem {
       for (int c = 0; c < 3; ++c)
         if (fx[c] >= 0) F(fx[c]) += gm(c);
     }
-    // Span loads: lower on the CURRENT corotated frame, push equivalent nodal
-    // forces back to global; moments go through J(theta)^T like ext_moments.
     for (const CorotBarLoad& bl : bar_loads) {
       const CorotElem& ce = elems[bl.ei];
       const std::array<double, 12> f = corot::bar_load_vector(ce, bl, CorotElem::arr(gather(u, ce)));
@@ -660,10 +604,6 @@ struct CorotSystem {
     return F;
   }
 
-  // `elem_scale` (optional) receives max |f_e| over every element end force,
-  // supported DOFs included: the stress level of the structure, which stays
-  // finite when the assembled free-DOF force vanishes (an unloaded deformed
-  // equilibrium, lambda crossing 0 on a snap-through path).
   VecX xinternal_force(const VecX& u, double* elem_scale = nullptr) const {
     VecX f = VecX::Zero(u.size());
     if (elem_scale) *elem_scale = 0;
@@ -779,15 +719,9 @@ struct CorotSystem {
     return Kt;
   }
 
-  // Support reactions at the state u, load level lam: on every node the
-  // element forces minus the external actions, over ALL its DOFs (blocked
-  // ones included), kept where a support blocks a DOF or carries a spring —
-  // the force the support exerts on the structure, as in linear statics.
   std::vector<Reaction> xreactions(const VecX& u, double lam) const {
     const Model& m = *model;
     std::vector<Vec6> r = node_imbalance(u, lam);
-    // a slave's imbalance (its constraint force) travels to its master
-    // through the constraint's derivatives (blocked master DOFs included)
     for (const CorotSlave& sl : slaves) {
       const double rho = r[static_cast<std::size_t>(sl.sn)](sl.comp);
       Vec6& rm = r[static_cast<std::size_t>(sl.m)];
@@ -815,7 +749,6 @@ struct CorotSystem {
     }
     return out;
   }
-  // per node: its elements' forces minus the external actions (all DOFs)
   std::vector<Vec6> node_imbalance(const VecX& u, double lam) const {
     const Model& m = *model;
     std::vector<Vec6> r(m.nodes.size(), Vec6::Zero());
@@ -876,52 +809,34 @@ struct CorotSystem {
   }
 };
 
-// One Newton solve at load level lam*Fext from a warm start. Returns iterations.
 int newton_solve(const CorotSystem& sys, double lam, VecX& u, const CorotOptions& opt) {
   int iters = 0;
   double last_step = std::numeric_limits<double>::infinity();
   for (int it = 0;; ++it) {
     hooks_check(opt.hooks);
-    require(it < opt.max_iterations, "corotational: Newton did not converge");
     VecX F = sys.external_force(u, lam);
     VecX fint = sys.internal_force(u);
     VecX r = F - fint;
     double scale = std::max({F.lpNorm<Eigen::Infinity>(), fint.lpNorm<Eigen::Infinity>(), 1e-30});
-    // the elements' round-off floor: the deformational vector is a
-    // difference of positions (cancellation ~ eps |X|), so a residual below
-    // 64 eps max ||K|| |X| is noise, not imbalance — accepted only once the
-    // last Newton correction is negligible (a mechanism or an unloaded start
-    // below the floor is never taken for an equilibrium)
     const double rn = r.lpNorm<Eigen::Infinity>();
     if (rn <= opt.tol_rel * scale || (rn <= sys.force_floor && last_step <= 1e-8 * u.lpNorm<Eigen::Infinity>())) break;
-    ++iters;  // Newton steps (tangent solves)
+    require_converged(it < opt.max_iterations, "corotational: Newton did not converge", it, rn, lam);
+    ++iters;
     VecX du;
     if (sys.has_load_stiffness()) {
-      // Consistent tangent K_int - lam K_load: non-symmetric, sparse LU.
       SpMat Kt = sys.tangent(u) - lam * sys.load_stiffness(u);
       Eigen::SparseLU<SpMat, Eigen::COLAMDOrdering<int>> lu;
       lu.compute(Kt);
-      require(lu.info() == Eigen::Success, "corotational: singular tangent");
+      require_regular(lu.info() == Eigen::Success, "corotational: singular tangent");
       du = lu.solve(r);
-      require(du.allFinite(), "corotational: singular tangent");
+      require_regular(du.allFinite(), "corotational: singular tangent");
     } else {
       SpMat Kt = sys.tangent(u);
       FactorCache fac;
       fac.factorize(Kt);
       du = fac.solve(r);
     }
-    // Line search (Crisfield, Non-linear FE Analysis of Solids and
-    // Structures vol. 1, sec. 9.3): accept a trial step once the directional
-    // derivative of the potential along du, du^T r, has dropped below 0.8 of
-    // its start value — the energy measure the exact Newton step minimizes —
-    // or once ||r||_inf has dropped. The inf-norm alone rejected the full
-    // Newton step on slender members (its first iterate carries a large but
-    // harmless axial residual), cutting the step to crumbs: a tip-loaded
-    // cantilever at PL^2/EI = 2 took ~700 iterations over 20 substeps; it now
-    // takes 8 in one.
     if (rn <= sys.force_floor) {
-      // residual within the round-off: no descent to measure, the full
-      // (noise-sized) correction is taken and its size decides the stop
       last_step = du.lpNorm<Eigen::Infinity>();
       u += du;
       sys.recanonicalize(u);
@@ -951,17 +866,13 @@ int newton_solve(const CorotSystem& sys, double lam, VecX& u, const CorotOptions
   return iters;
 }
 
-}  // namespace
+}
 
 CorotResults solve_corotational(const Model& model, Id case_id, const CorotOptions& opt) {
   require(model.continua.empty(), "solve_corotational: continuum elements are not supported (linear statics, modal and dynamics take them)");
   CorotSystem sys = CorotSystem::build(model, case_id, opt.measure, true);
   VecX u = VecX::Zero(sys.n());
   CorotResults out;
-  // Secant predictor between equal load substeps: start substep k + 1 from
-  // u_k + (u_k - u_(k-1)) — the previous increment extrapolated — instead of
-  // u_k, whose linearized first step overshoots the axial strain on slender
-  // members; fall back to u_k if Newton fails from the prediction.
   VecX u_prev = u;
   for (int sub = 1; sub <= opt.substeps; ++sub) {
     const double lam = static_cast<double>(sub) / opt.substeps;
@@ -983,7 +894,7 @@ CorotResults solve_corotational(const Model& model, Id case_id, const CorotOptio
 
   hooks_report(opt.hooks, 1.0, "done");
   out.reactions = sys.reactions(u, 1.0);
-  u = sys.full(u);  // the free DOFs (slaves included)
+  u = sys.full(u);
   if (!model.skew_supports.empty()) {
     const std::vector<Vec6> imb = sys.node_imbalance(u, 1.0);
     for (const SkewSupport& sk : model.skew_supports) {
@@ -1006,7 +917,6 @@ CorotResults solve_corotational(const Model& model, Id case_id, const CorotOptio
       int fi = sys.asm_.dofs.free_ix[static_cast<std::size_t>(sys.asm_.dofs.full(ni, c))];
       if (fi >= 0) out.node_disp[static_cast<std::size_t>(ni)](c) = u(fi);
     }
-  // Member end forces from the deformational state.
   out.bar_forces.assign(model.bars.size(), Vec12::Zero());
   for (const auto& ce : sys.elems) {
     auto q = sys.gather(u, ce);
@@ -1017,15 +927,13 @@ CorotResults solve_corotational(const Model& model, Id case_id, const CorotOptio
     f(0) = -fl(0);
     f.segment<3>(3) = fl.segment<3>(1);
     f.segment<3>(9) = fl.segment<3>(4);
-    // shears from end-moment equilibrium about the corotated chord
     Vec3 x21 = ce.chord(q);
     double ln = x21.norm();
-    f(1) = -(fl(3) + fl(6)) / ln;   // Vy from mz moments
+    f(1) = -(fl(3) + fl(6)) / ln;
     f(7) = -f(1);
-    f(2) = (fl(2) + fl(5)) / ln;    // Vz from my moments
+    f(2) = (fl(2) + fl(5)) / ln;
     f(8) = -f(2);
   }
-  // cables: the end tensions of the deformed catenaries
   out.cable_T.assign(model.bars.size(), {0.0, 0.0});
   out.cable_H.assign(model.bars.size(), 0.0);
   for (const CorotCable& c : sys.cables) {
@@ -1035,8 +943,6 @@ CorotResults solve_corotational(const Model& model, Id case_id, const CorotOptio
   }
   return out;
 }
-
-// ---------------- second order (P-Delta) ----------------
 
 SecondOrderResults solve_second_order(const Model& model, Id case_id,
                                       const SecondOrderOptions& opt) {
@@ -1057,8 +963,6 @@ SecondOrderResults solve_second_order(const Model& model, Id case_id,
   std::vector<double> N(model.bars.size(), 0.0);
   std::vector<Vec3> Sn(model.shells.size(), Vec3::Zero());
 
-  // exact_stability: the span loads' fixed-end forces under the current N
-  // (beam_column_f0) replace the linear ones in the load vector.
   std::vector<Vec12> f0x;
   auto exact_rhs = [&](const std::vector<double>& Nf) {
     f0x.assign(asm_.elements.size(), Vec12::Zero());
@@ -1092,16 +996,14 @@ SecondOrderResults solve_second_order(const Model& model, Id case_id,
     if (opt.hooks)
       opt.hooks->report(static_cast<double>(it) / std::max(opt.max_iterations, 1),
                         "P-Delta iteration " + std::to_string(it + 1));
-    require(it < opt.max_iterations, "second order: fixed point did not converge");
     ++iterations;
-    // axial + shell membrane fields from the current iterate (linear recovery)
     CaseResult tmp = recover_case(model, asm_, cl, u, bar_ends, 0, "");
     std::vector<double> N1 = axial_field(tmp);
     std::vector<Vec3> Sn1 = shell_membrane_field(tmp);
     bool zero = true;
     for (double v : N1) zero &= (v == 0.0);
     for (const Vec3& v : Sn1) zero &= (v.squaredNorm() == 0.0);
-    if (zero) {  // bit-identical to the linear solve
+    if (zero) {
       linear_exit = true;
       break;
     }
@@ -1109,7 +1011,6 @@ SecondOrderResults solve_second_order(const Model& model, Id case_id,
     SpMat Kt;
     SpMat Kg;
     if (opt.exact_stability) {
-      // exact member tangents replace K + Kg wholesale
       std::vector<Triplet> trips;
       for (std::size_t e = 0; e < asm_.elements.size(); ++e) {
         const Bar& b = model.bars[e];
@@ -1130,9 +1031,7 @@ SecondOrderResults solve_second_order(const Model& model, Id case_id,
           int fi = asm_.dofs.free_ix[f];
           if (fi >= 0) trips.emplace_back(fi, fi, asm_.spring[f]);
         }
-      scatter_full_springs(asm_, trips);  // ST1 APPUI EL
-      // Facet shells: ke + consistent membrane Kg (no exact stability-function
-      // analogue exists for a plate — documented in shell.h).
+      scatter_full_springs(asm_, trips);
       for (const ShellElem& se : asm_.shells) {
         Mat18 kes = se.el.ke();
         const Vec3& s_n = Sn1[se.index];
@@ -1149,12 +1048,15 @@ SecondOrderResults solve_second_order(const Model& model, Id case_id,
       }
       Kt = SpMat(asm_.dofs.n_free, asm_.dofs.n_free);
       Kt.setFromTriplets(trips.begin(), trips.end());
-      Kg = (Kt - K).eval();  // for the residual/reaction correction terms
+      Kg = (Kt - K).eval();
       rhs_it = exact_rhs(N1);
     } else {
       Kg = assemble_geometric(model, asm_, N1, &Sn1);
       Kt = (K + Kg).eval();
     }
+    if (it >= opt.max_iterations)
+      fail_convergence("second order: fixed point did not converge", it,
+                       (rhs_it - Kt * u).lpNorm<Eigen::Infinity>());
     FactorCache ft;
     ft.factorize(Kt);
     require(ft.inertia().n_neg == 0,
@@ -1170,11 +1072,6 @@ SecondOrderResults solve_second_order(const Model& model, Id case_id,
     N = N1;
     Sn = Sn1;
     const bool res_ok = res.lpNorm<Eigen::Infinity>() <= opt.tol_rel_res * scale;
-    // Round-off floor (exact_stability): the load vector f0(N) is re-evaluated
-    // from N every iteration, so once the contraction reaches the round-off of
-    // f0 (amplified by the conditioning of Kt) the change stops decreasing
-    // instead of vanishing. A NON-decreasing change already below 1e-9 |u| is
-    // that floor — a contracting fixed point decreases strictly above it.
     const bool floor = opt.exact_stability && du_prev >= 0 && du >= du_prev &&
                        du <= 1e-9 * std::max(un, 1e-300);
     du_prev = du;
@@ -1187,9 +1084,6 @@ SecondOrderResults solve_second_order(const Model& model, Id case_id,
   out.result.non_superposable = true;
   out.iterations = iterations;
   if (opt.exact_stability && !linear_exit) {
-    // Exact beam-column members: end forces k_exact(N) u - f0(N), stations
-    // M = M1 + N w on the exact deflected shape; reactions corrected by
-    // (ke_exact - ke) u minus the change of the equivalent span loads.
     VecX ufull = VecX::Zero(kDofPerNode * asm_.dofs.n_nodes);
     for (int f = 0; f < ufull.size(); ++f) {
       int fi = asm_.dofs.free_ix[static_cast<std::size_t>(f)];
@@ -1234,7 +1128,6 @@ SecondOrderResults solve_second_order(const Model& model, Id case_id,
     hooks_report(opt.hooks, 1.0, "done");
     return out;
   }
-  // Geometric reaction correction: R += sum_e kg(N_e) u_e at every node.
   {
     VecX ufull = VecX::Zero(kDofPerNode * asm_.dofs.n_nodes);
     for (int f = 0; f < ufull.size(); ++f) {
@@ -1257,7 +1150,6 @@ SecondOrderResults solve_second_order(const Model& model, Id case_id,
         fg(asm_.dofs.full(nj, c)) += fe(6 + c);
       }
     }
-    // Same geometric correction for the facet shells: R += kg(n_e) u_e.
     for (const ShellElem& se : asm_.shells) {
       const Vec3& s_n = Sn[se.index];
       if (s_n.squaredNorm() == 0.0) continue;
@@ -1278,8 +1170,6 @@ SecondOrderResults solve_second_order(const Model& model, Id case_id,
   hooks_report(opt.hooks, 1.0, "done");
   return out;
 }
-
-// ---------------- arc length ----------------
 
 ArcTrace arc_length_trace(const Model& model, Id case_id, const ArcLengthOptions& opt) {
   require(model.continua.empty(), "arc_length_trace: continuum elements are not supported (linear statics, modal and dynamics take them)");
@@ -1316,7 +1206,9 @@ ArcTrace arc_length_trace(const Model& model, Id case_id, const ArcLengthOptions
     VecX u_new;
     double lam_new = 0;
     VecX Du;
-    int iters_used = 0;  // corrector iterations of the accepted attempt
+    int iters_used = 0;
+    std::optional<double> last_rn;
+    std::optional<int> last_it;
     for (int cut = 0; cut <= opt.max_cuts && !converged; ++cut) {
       try {
         SpMat Kt = sys.tangent(u);
@@ -1333,12 +1225,8 @@ ArcTrace arc_length_trace(const Model& model, Id case_id, const ArcLengthOptions
           double elem_scale = 0;
           VecX fint = sys.internal_force(uu, &elem_scale);
           VecX r = lam * sys.Fref - fint;
-          // The scale never collapses: at lambda ~ 0 on a snap-through path
-          // both |lambda F| and the assembled |f_int| vanish — while the
-          // members stay highly stressed (element force level), or at an
-          // exactly unstrained mirror state (reference load |F|) — and a
-          // tolerance relative to ~0 sits below the round-off of the element
-          // forces, cutting the step to failure.
+          last_rn = r.lpNorm<Eigen::Infinity>();
+          last_it = it;
           double scale = std::max({std::fabs(lam) * sys.Fref.lpNorm<Eigen::Infinity>(),
                                    fint.lpNorm<Eigen::Infinity>(), elem_scale,
                                    sys.Fref.lpNorm<Eigen::Infinity>(), 1e-30});
@@ -1357,10 +1245,9 @@ ArcTrace arc_length_trace(const Model& model, Id case_id, const ArcLengthOptions
           double b = 2 * duF2.dot(t);
           double c = t.dot(t) - dl * dl;
           double disc = b * b - 4 * a * c;
-          if (disc < 0) break;  // step cut
+          if (disc < 0) break;
           double r1 = (-b + std::sqrt(disc)) / (2 * a);
           double r2 = (-b - std::sqrt(disc)) / (2 * a);
-          // Crisfield root selection: maximize dot(Du_new, Du).
           VecX c1 = t + r1 * duF2, c2 = t + r2 * duF2;
           double pick = c1.dot(Du) >= c2.dot(Du) ? r1 : r2;
           uu += dur + pick * duF2;
@@ -1378,7 +1265,7 @@ ArcTrace arc_length_trace(const Model& model, Id case_id, const ArcLengthOptions
         dl /= 2;
       }
     }
-    require(converged, "arc length: step failed after cuts");
+    require_converged(converged, "arc length: step failed after cuts", last_it, last_rn, lambda);
 
     du_prev = u_new - u;
     u = u_new;
@@ -1394,15 +1281,13 @@ ArcTrace arc_length_trace(const Model& model, Id case_id, const ArcLengthOptions
       fac.factorize(Kt);
       p.n_neg = fac.inertia().n_neg;
     } catch (const Error&) {
-      p.n_neg = -1;  // singular at the point
+      p.n_neg = -1;
     }
     p.crossing = (p.n_neg != prev_neg);
     prev_neg = p.n_neg;
     trace.points.push_back(p);
 
     if (opt.desired_iterations > 0) {
-      // Adaptive radius: scale by sqrt(desired / used), clamped to [1/2, 2]
-      // per step and to [dl0/16, 4 dl0] overall.
       double f = std::clamp(std::sqrt(static_cast<double>(opt.desired_iterations) / std::max(1, iters_used)),
                             0.5, 2.0);
       dl = std::clamp(dl * f, opt.dl0 / 16, 4 * opt.dl0);
@@ -1414,19 +1299,11 @@ ArcTrace arc_length_trace(const Model& model, Id case_id, const ArcLengthOptions
   return trace;
 }
 
-// ---------------- ruin load ----------------
-
 RuinResult ruin_load(const Model& model, Id case_id, const RuinOptions& opt) {
   require(model.continua.empty(), "ruin_load: continuum elements are not supported (linear statics, modal and dynamics take them)");
   CorotSystem sys = CorotSystem::build(model, case_id, opt.corot.measure);
   VecX u = VecX::Zero(sys.n());
 
-  // A quasi-static ruin under load control shows up as a Newton stall, an
-  // indefinite/singular converged tangent, or a SNAP: Newton lands on a far
-  // stable branch after a dynamic jump. The snap is certified by the tangent
-  // inertia at the MIDPOINT between the warm state and the converged state —
-  // a smooth quasi-static continuation stays in the stable region, a snap
-  // crosses the unstable one.
   auto inertia_neg = [&](const VecX& state) {
     SpMat Kt = sys.tangent(state);
     FactorCache fac;
@@ -1477,8 +1354,6 @@ RuinResult ruin_load(const Model& model, Id case_id, const RuinOptions& opt) {
     hi *= opt.growth;
     require(hi <= opt.lambda_max, "ruin: no failure below lambda cap");
   }
-  // Bisection progress: the halvings done over the halvings needed to reach
-  // the tolerance from the bracket, kept non-decreasing.
   const double w0 = hi - lo;
   double frac = 0.5;
   while (hi - lo > opt.tol_rel * hi) {
@@ -1546,7 +1421,6 @@ CorotStagedResults solve_corotational_staged(const Model& model, const std::vect
     }
     if (st.case_id != 0)
       for (const Load& l : model.load_case(st.case_id).loads) loads.push_back(l);
-    // place the new nodes: rigid continuation through the new bars
     bool grew = true;
     std::vector<char> todo(fresh.size(), 1);
     while (grew) {
@@ -1574,7 +1448,6 @@ CorotStagedResults solve_corotational_staged(const Model& model, const std::vect
     }
     for (std::size_t q = 0; q < fresh.size(); ++q)
       require(!todo[q], "staged corotational: a bar activated with neither end in place (activate it with its neighbours)");
-    // the stage's structure
     Model mk = model;
     mk.bars.clear();
     for (std::size_t e = 0; e < model.bars.size(); ++e)
@@ -1587,6 +1460,7 @@ CorotStagedResults solve_corotational_staged(const Model& model, const std::vect
       if (l.bar != 0 && l.kind != Load::Kind::NodalForce && l.kind != Load::Kind::SelfWeight)
         require(active_bar[static_cast<std::size_t>(model.bar_index(l.bar))], "staged corotational: a load on an inactive bar");
     mk.cases.clear();
+    mk.combos.clear();
     mk.add_case("stage", loads);
     CorotSystem sys = CorotSystem::build(mk, mk.cases.front().id, opt.measure, true);
     require(!sys.linked(), "staged corotational: rigid links, constraints and skew supports are not supported");
@@ -1671,14 +1545,13 @@ CorotDynResult corot_newmark(const Model& model, Id case_id, const std::function
     out.u.push_back(row);
   };
   record(0.0);
-  VecX Gn = sys.external_force(u, lam(0.0)) - sys.internal_force(u);  // F - f at the start of the step
+  VecX Gn = sys.external_force(u, lam(0.0)) - sys.internal_force(u);
   for (int s = 1; s <= opt.steps; ++s) {
     const double t = s * dt, l = lam(t);
     const VecX un = u, vn = v, an = a;
-    VecX ut = un + dt * vn + dt * dt * (0.5 - be) * an;  // predictor (a = 0 in the step)
+    VecX ut = un + dt * vn + dt * dt * (0.5 - be) * an;
     double r_prev = std::numeric_limits<double>::infinity();
     for (int it = 0;; ++it) {
-      require(it < opt.max_iterations, "corot_newmark: Newton did not converge at step " + std::to_string(s));
       const VecX at = (ut - un - dt * vn) / (be * dt * dt) - (0.5 / be - 1) * an;
       const VecX vt = vn + dt * ((1 - ga) * an + ga * at);
       const VecX F = sys.external_force(ut, l), fi = sys.internal_force(ut);
@@ -1686,8 +1559,6 @@ CorotDynResult corot_newmark(const Model& model, Id case_id, const std::function
       const VecX r = (1 - af) * (F - fi) + af * Gn - Ma - Cv;
       const double scale = std::max({F.lpNorm<Eigen::Infinity>(), fi.lpNorm<Eigen::Infinity>(), Ma.lpNorm<Eigen::Infinity>(), 1e-30});
       const double rn = r.lpNorm<Eigen::Infinity>();
-      // converged, at the force floor, or stalled on round-off (no decrease
-      // within a thousand times the tolerance)
       const bool stalled = it > 1 && rn >= 0.5 * r_prev && rn <= 1e3 * opt.tol_rel * scale;
       r_prev = rn;
       if (rn <= opt.tol_rel * scale || (it > 0 && rn <= sys.force_floor) || stalled) {
@@ -1697,15 +1568,17 @@ CorotDynResult corot_newmark(const Model& model, Id case_id, const std::function
         Gn = F - fi;
         break;
       }
+      require_converged(it < opt.max_iterations, "corot_newmark: Newton did not converge at step " + std::to_string(s),
+                        it, rn, l);
       ++out.iterations;
       SpMat Kt = sys.tangent(ut);
       if (sys.has_load_stiffness()) Kt = (Kt - l * sys.load_stiffness(ut)).eval();
       const SpMat Ke = ((1 - af) * Kt + ((1 - am) / (be * dt * dt)) * M + ((1 - af) * ga / (be * dt)) * C).eval();
       Eigen::SparseLU<SpMat, Eigen::COLAMDOrdering<int>> lu;
       lu.compute(Ke);
-      require(lu.info() == Eigen::Success, "corot_newmark: singular effective tangent");
+      require_regular(lu.info() == Eigen::Success, "corot_newmark: singular effective tangent");
       const VecX du = lu.solve(r);
-      require(du.allFinite(), "corot_newmark: singular effective tangent");
+      require_regular(du.allFinite(), "corot_newmark: singular effective tangent");
       ut += du;
     }
     record(t);
@@ -1736,4 +1609,4 @@ CorotTangentProbe corot_tangent_probe(const Model& model, Id case_id, const VecX
   return p;
 }
 
-}  // namespace keta
+}

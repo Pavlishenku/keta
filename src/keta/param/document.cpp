@@ -14,17 +14,12 @@ namespace keta::param {
 
 namespace {
 
-// ---------------- migration table ----------------
-
 struct Step {
   int from_version;
   const char* label;
   void (*apply)(json::Value&);
 };
 
-// Schemas 1 and 2 name the component types `karamaru.<name>`; schema 3 names
-// them `keta.<name>`. A cluster's inner document is a string that migrates on
-// its own when the cluster is hydrated.
 void rename_type_ids(json::Value& doc) {
   constexpr std::string_view kFormerPrefix = "karamaru.", kPrefix = "keta.";
   if (!doc.is_object() || !doc.has("nodes") || !doc.at("nodes").is_array()) return;
@@ -37,9 +32,7 @@ void rename_type_ids(json::Value& doc) {
   doc.set("nodes", std::move(nodes));
 }
 
-// One row per schema hop, sorted by from_version.
 const Step kSteps[] = {
-    // v2 only appended defaulted blocks (meta, view): no structural rewrite.
     {1, "1->2: versioned document formalized (meta/view appended)", [](json::Value&) {}},
     {2, "2->3: component type ids renamed to `keta.<name>`", rename_type_ids},
 };
@@ -58,8 +51,6 @@ int read_version(const json::Value& doc) {
 }
 
 DocError parse_error(const std::string& what) { return DocError(DocError::Kind::Parse, what); }
-
-// ---------------- small json readers (typed failures, never a crash) ----------------
 
 const json::Value& required(const json::Value& o, const char* key, const char* where) {
   const json::Value* v = o.get(key);
@@ -86,7 +77,6 @@ std::pair<float, float> read_pos(const json::Value& v, const char* what) {
 }
 
 json::Value write_pos(std::pair<float, float> p) {
-  // A non-finite position would poison the whole reload: pin it to the origin.
   float x = std::isfinite(p.first) ? p.first : 0.f, y = std::isfinite(p.second) ? p.second : 0.f;
   return json::Array{json::Value(static_cast<double>(x)), json::Value(static_cast<double>(y))};
 }
@@ -112,9 +102,6 @@ json::Value write_pin_flags(const PinFlags& f) {
 
 const char* const kKnownKeys[] = {"version", "nodes", "wires", "units", "meta", "view", "groups", "annotations"};
 
-// ---------------- graph rebuild ----------------
-
-// Rebuild nodes + wires; returns key -> NodeId.
 std::map<std::int64_t, NodeId> build_nodes_and_wires(const json::Value& doc, const Registry& reg, Graph<Value>& g,
                                                      std::pair<float, float> offset = {0.f, 0.f}) {
   const json::Value& nodes = required(doc, "nodes", "document");
@@ -175,8 +162,6 @@ json::Value parse_and_migrate(const std::string& text, MigrationReport* report) 
   return root;
 }
 
-// ---------------- serialization ----------------
-
 std::string serialize(const Graph<Value>& g, const std::vector<NodeId>& ids, const DocSettings* s) {
   std::map<NodeId, std::int64_t> index;
   for (std::size_t i = 0; i < ids.size(); ++i) index[ids[i]] = static_cast<std::int64_t>(i);
@@ -217,7 +202,7 @@ std::string serialize(const Graph<Value>& g, const std::vector<NodeId>& ids, con
   json::Value wires = json::Value::array();
   for (const Wire& w : g.wires()) {
     auto fi = index.find(w.from.first), ti = index.find(w.to.first);
-    if (fi == index.end() || ti == index.end()) continue;  // a subset keeps internal wires only
+    if (fi == index.end() || ti == index.end()) continue;
     json::Value o = json::Value::object();
     o.set("from", json::Array{json::Value(fi->second), json::Value(static_cast<std::int64_t>(w.from.second))});
     o.set("to", json::Array{json::Value(ti->second), json::Value(static_cast<std::int64_t>(w.to.second))});
@@ -236,7 +221,7 @@ std::string serialize(const Graph<Value>& g, const std::vector<NodeId>& ids, con
       json::Value members = json::Value::array();
       for (NodeId id : gr.nodes)
         if (auto it = index.find(id); it != index.end()) members.push_back(json::Value(it->second));
-      if (members.as_array().empty()) continue;  // stale membership is pruned
+      if (members.as_array().empty()) continue;
       json::Value o = json::Value::object();
       o.set("name", gr.name);
       o.set("color", json::Array{json::Value(gr.color[0]), json::Value(gr.color[1]), json::Value(gr.color[2])});
@@ -257,7 +242,7 @@ std::string serialize(const Graph<Value>& g, const std::vector<NodeId>& ids, con
   return root.dump(2);
 }
 
-}  // namespace
+}
 
 DocError DocError::newer_schema(int found, int supported) {
   return {Kind::NewerSchema, "this document was written by a newer keta (schema " + std::to_string(found) +
@@ -267,7 +252,6 @@ DocError DocError::newer_schema(int found, int supported) {
 DocError DocError::unknown_type(const std::string& type_id) {
   return {Kind::UnknownType, "unknown component type '" + type_id + "'"};
 }
-
 
 MigrationReport migrate(json::Value& doc) {
   MigrationReport r;
@@ -290,8 +274,6 @@ LoadedDocument load_document(const std::string& text, const Registry& reg) {
 
   DocSettings& s = out.settings;
   if (const json::Value* u = doc.get("units")) {
-    // Missing families take the frozen defaults; an unknown spelling is a
-    // typed parse error.
     try {
       s.units = DisplayUnits::from_json(*u);
     } catch (const keta::Error& e) {
@@ -347,7 +329,6 @@ std::string subset_to_json(const Graph<Value>& g, const std::set<NodeId>& ids) {
 std::vector<NodeId> paste_from_json(Graph<Value>& g, const Registry& reg, const std::string& text,
                                     std::pair<float, float> at) {
   json::Value doc = parse_and_migrate(text, nullptr);
-  // Centre the pasted nodes on `at` (bounding-box centre of the stored positions).
   const json::Value& nodes = required(doc, "nodes", "document");
   if (!nodes.is_array()) throw parse_error("document: `nodes` must be an array");
   float min_x = 0, min_y = 0, max_x = 0, max_y = 0;
@@ -368,11 +349,9 @@ std::vector<NodeId> paste_from_json(Graph<Value>& g, const Registry& reg, const 
     max_y = std::max(max_y, p.second);
   }
   std::pair<float, float> offset{at.first - 0.5f * (min_x + max_x), at.second - 0.5f * (min_y + max_y)};
-  // Build into a scratch graph first so a failing paste leaves `g` untouched,
-  // then move the nodes over.
   Graph<Value> scratch;
   auto keymap = build_nodes_and_wires(doc, reg, scratch, offset);
-  hydrate_clusters(scratch, reg);  // the clones below share the hydrated templates
+  hydrate_clusters(scratch, reg);
   std::map<NodeId, NodeId> moved;
   std::vector<NodeId> out;
   for (NodeId sid : scratch.node_ids()) {
@@ -390,8 +369,6 @@ std::vector<NodeId> paste_from_json(Graph<Value>& g, const Registry& reg, const 
   (void)keymap;
   return out;
 }
-
-// ---------------- clusters ----------------
 
 namespace {
 
@@ -416,7 +393,7 @@ void hydrate_depth(Graph<Value>& g, const Registry& reg, int depth) {
   }
 }
 
-}  // namespace
+}
 
 void hydrate_clusters(Graph<Value>& g, const Registry& reg) { hydrate_depth(g, reg, 0); }
 
@@ -426,7 +403,6 @@ NodeId fold_selection(Graph<Value>& g, const std::set<NodeId>& selection, const 
     if (const auto* n = g.node_ptr(id); n && n->component->info().type_id == kClusterTypeId)
       throw FoldError("cannot fold: the selection contains a cluster (v1 does not nest via fold)");
 
-  // Selection in deterministic (node) order.
   std::vector<NodeId> sel;
   std::map<NodeId, std::size_t> sel_index;
   for (NodeId id : g.node_ids())
@@ -451,8 +427,6 @@ NodeId fold_selection(Graph<Value>& g, const std::set<NodeId>& selection, const 
   std::stable_sort(in_ends.begin(), in_ends.end(), by_sel);
   std::stable_sort(out_ends.begin(), out_ends.end(), by_sel);
 
-  // Inner graph: the selection (params via clone, node and pin flags — keep
-  // aligned with `serialize`) and its internal wires.
   Graph<Value> inner;
   std::map<NodeId, NodeId> inner_map;
   for (NodeId old : sel) {
@@ -468,7 +442,6 @@ NodeId fold_selection(Graph<Value>& g, const std::set<NodeId>& selection, const 
     if (selection.count(w.from.first) && selection.count(w.to.first))
       inner.connect({inner_map[w.from.first], w.from.second}, {inner_map[w.to.first], w.to.second});
 
-  // Boundary pins from the REAL PinSpecs, one marker each.
   std::vector<ClusterPin> pins;
   for (std::size_t i = 0; i < in_ends.size(); ++i) {
     const auto [target, pin] = in_ends[i];
@@ -495,7 +468,6 @@ NodeId fold_selection(Graph<Value>& g, const std::set<NodeId>& selection, const 
     pins.push_back(cp);
   }
 
-  // External reconnections, collected before the outer graph changes.
   std::vector<std::pair<End, std::size_t>> in_reconnect;
   std::vector<std::pair<std::size_t, End>> out_reconnect;
   for (const Wire& w : g.wires()) {
@@ -521,8 +493,6 @@ NodeId fold_selection(Graph<Value>& g, const std::set<NodeId>& selection, const 
   cluster->pins = std::move(pins);
   cluster->inner = std::make_shared<const Graph<Value>>(std::move(inner));
   const NodeId cid = g.add_node(std::move(cluster), {sx / cnt, sy / cnt});
-  // A refused reconnection is ignored (it would close a cycle through the
-  // selection, which is removed next).
   for (const auto& [src, k] : in_reconnect) try {
       g.connect(src, {cid, k});
     } catch (const GraphError&) {
@@ -535,4 +505,4 @@ NodeId fold_selection(Graph<Value>& g, const std::set<NodeId>& selection, const 
   return cid;
 }
 
-}  // namespace keta::param
+}

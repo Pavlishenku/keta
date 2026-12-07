@@ -1,14 +1,3 @@
-// keta Python bindings — variable sections, unilateral and full elastic
-// supports, ST1 deck import. Included by keta_py.cpp inside its
-// anonymous namespace.
-//
-//   m.set_tapered(bar, "lin_z", orig=s0, ext=s1)          # CARA VAR LIN Z
-//   m.set_support(node, uplift=dict(dz=+1))                # reaction >= 0 only
-//   m.set_support(node, decol=("z", +1))                   # all-or-nothing uplift
-//   m.set_support(node, stiffness=[kx, ky, kz, 0, 0, 0], rot=math.pi / 4)
-//   r = m.pse({bar: dict(zones=[dict(kfz=5e7)], plastic=dict(side="neg", ffz=2e5))})
-//   model, info = keta.import_st1(text)
-
 SectionProps props_of(const PyModel& p, const py::handle& h) {
   if (py::isinstance<py::int_>(h)) {
     const Id id = h.cast<Id>();
@@ -17,11 +6,7 @@ SectionProps props_of(const PyModel& p, const py::handle& h) {
     throw py::key_error("no section " + std::to_string(id));
   }
   const py::dict d = h.cast<py::dict>();
-  for (const auto& kv : d) {
-    const std::string k = kv.first.cast<std::string>();
-    if (k != "A" && k != "Avy" && k != "Avz" && k != "Iy" && k != "Iz" && k != "J")
-      throw py::value_error("section properties are A, Avy, Avz, Iy, Iz, J (got '" + k + "')");
-  }
+  check_keys(d, {"A", "Avy", "Avz", "Iy", "Iz", "J"}, "section properties");
   SectionProps s;
   s.A = opt_get<double>(d, "A", 0.0);
   s.Avy = opt_get<double>(d, "Avy", 0.0);
@@ -55,9 +40,11 @@ SoilZoneMap soil_of(const py::dict& soil) {
   for (const auto& kv : soil) {
     const Id bar = kv.first.cast<Id>();
     const py::dict d = kv.second.cast<py::dict>();
+    check_keys(d, {"zones", "plastic"}, "pse soil of bar " + std::to_string(bar));
     BarSoil bs;
     for (const py::handle h : d["zones"]) {
       const py::dict z = h.cast<py::dict>();
+      check_keys(z, {"kfx", "kfy", "kfz", "kmx", "xl"}, "pse soil zone");
       SoilZone sz;
       sz.kfx = opt_get<double>(z, "kfx", 0.0);
       sz.kfy = opt_get<double>(z, "kfy", 0.0);
@@ -68,6 +55,7 @@ SoilZoneMap soil_of(const py::dict& soil) {
     }
     if (d.contains("plastic") && !d["plastic"].is_none()) {
       const py::dict pl = d["plastic"].cast<py::dict>();
+      check_keys(pl, {"side", "ffx", "ffy", "ffz", "fmx"}, "pse soil plastic");
       SoilPlastic sp;
       const std::string side = opt_get<std::string>(pl, "side", "both");
       if (side == "pos") sp.pos = true;
@@ -105,7 +93,7 @@ py::dict soil_result(const PseBarSoil& s) {
     q["x1"] = b.x1;
     std::vector<std::string> st;
     for (BedState e : b.state) st.emplace_back(names[static_cast<int>(e)]);
-    q["state"] = st;  // (fx, mx, fy, fz)
+    q["state"] = st;
     q["p_mean"] = b.p_mean;
     q["r_mean"] = b.r_mean;
     segs.append(q);
@@ -114,7 +102,7 @@ py::dict soil_result(const PseBarSoil& s) {
   return d;
 }
 
-py::dict st1_info(const St1Import& r) {
+py::dict legacy_info(const LegacyImport& r) {
   py::dict d;
   d["title"] = r.title;
   d["warnings"] = r.warnings;
@@ -125,7 +113,7 @@ py::dict st1_info(const St1Import& r) {
   return d;
 }
 
-void bind_st1(py::module_& mod) {
+void bind_legacy(py::module_& mod) {
   auto M = py::reinterpret_borrow<py::class_<PyModel>>(mod.attr("Model"));
 
   M.def(
@@ -173,6 +161,7 @@ void bind_st1(py::module_& mod) {
         }
         if (uplift) {
           s->oneside = {};
+          check_keys(*uplift, {"dx", "dy", "dz", "rx", "ry", "rz"}, "set_support uplift");
           for (const auto& kv : *uplift) {
             const int c = dof_index(kv.first.cast<std::string>());
             const int sign = kv.second.cast<int>();
@@ -201,6 +190,7 @@ void bind_st1(py::module_& mod) {
         s->rot = rot;
         if (cap) {
           s->cap = {};
+          check_keys(*cap, {"dx", "dy", "dz", "rx", "ry", "rz"}, "set_support cap");
           for (const auto& kv : *cap) {
             const int c = dof_index(kv.first.cast<std::string>());
             const double v = kv.second.cast<double>();
@@ -250,7 +240,8 @@ void bind_st1(py::module_& mod) {
              for (std::size_t i = 0; i < s.r->cases.size(); ++i)
                if (s.r->cases[i].result.id == id) return PyPseCase{s.model, s.r, i};
              throw py::key_error("no load case " + std::to_string(id));
-           })
+           },
+           py::arg("case"))
       .def_property_readonly("n_combos", [](const PyPse& s) { return s.r->combos.size(); });
   {
     py::class_<PyPseCase> pc(mod, "PseCase", "One load case on zoned / pseudo-plastic soil.");
@@ -262,6 +253,7 @@ void bind_st1(py::module_& mod) {
                  if (b.bar == bar) return soil_result(b);
                throw py::key_error("no bar " + std::to_string(bar));
              },
+             py::arg("bar"),
              "dict(p per station (x, y, z local) [N/m], m [N m/m], total_local, total_global (integral of p; the "
              "soil pushes the structure by its negative), total_torque, segments=[dict(x0, x1, state of (fx, mx, "
              "fy, fz), p_mean, r_mean)]).");
@@ -270,32 +262,62 @@ void bind_st1(py::module_& mod) {
         "bar_end_forces");
   }
 
-  mod.def(
-      "import_st1",
-      [](const std::string& text, double gravity, bool is_path) {
-        St1Options o;
-        o.gravity = gravity;
-        St1Import r = engine([&] { return is_path ? import_st1_file(text, o) : import_st1(text, o); });
-        return py::make_tuple(PyModel::from_model(r.model), st1_info(r));
-      },
-      py::arg("text"), py::arg("gravity") = 1.0, py::arg("is_path") = false,
-      "Runs an ST1 deck (text, or a file path with is_path=True; LIRE resolved next to it) and returns "
-      "(Model, info): the model with every CHARG as a load case and every COMB as a combination, info = "
-      "dict(title, warnings, exec_requested, exec_modal, exec_buckling, etude_pas). gravity scales POIDS PROPRE.");
+  auto legacy_options = [](double gravity, bool pas_conv, bool fluage_legacy, bool pertes_legacy, bool spectre_legacy,
+                        bool cables_legacy, bool feu_legacy, int threads, bool write_files) {
+    LegacyOptions o;
+    o.gravity = gravity;
+    o.pas_conv_grid_only = pas_conv;
+    o.creep_superposition = !fluage_legacy;
+    o.exact_losses = !pertes_legacy;
+    o.spectre_legacy = spectre_legacy;
+    o.cables_legacy = cables_legacy;
+    o.feu_legacy = feu_legacy;
+    if (threads < 0) throw py::value_error("threads >= 0 (0: every hardware thread)");
+    o.threads = threads;
+    o.write_files = write_files;
+    o.files_latin1 = true;
+    return o;
+  };
 
   mod.def(
-      "run_st1",
-      [](const std::string& text, bool st1_edition, double gravity) {
-        St1Options o;
-        o.gravity = gravity;
-        o.st1_edition = st1_edition;
+      "import_legacy",
+      [legacy_options](const std::string& text, double gravity, bool is_path, bool pas_conv, bool fluage_legacy,
+                    bool pertes_legacy, bool spectre_legacy, bool cables_legacy, bool feu_legacy, int threads, bool write_files) {
+        const LegacyOptions o = legacy_options(gravity, pas_conv, fluage_legacy, pertes_legacy, spectre_legacy, cables_legacy,
+                                         feu_legacy, threads, write_files);
+        LegacyImport r = engine([&] { return is_path ? import_legacy_file(text, o) : import_legacy(text, o); });
+        return py::make_tuple(PyModel::from_model(r.model), legacy_info(r));
+      },
+      py::arg("text"), py::arg("gravity") = 1.0, py::arg("is_path") = false, py::kw_only(),
+      py::arg("pas_conv") = false, py::arg("fluage_legacy") = false, py::arg("pertes_legacy") = false,
+      py::arg("spectre_legacy") = false, py::arg("cables_legacy") = false, py::arg("feu_legacy") = false,
+      py::arg("threads") = 0, py::arg("write_files") = false,
+      "Runs a legacy deck (text, or a file path with is_path=True; LIRE resolved next to it) and returns "
+      "(Model, info): the model with every CHARG as a load case and every COMB as a combination, info = "
+      "dict(title, warnings, exec_requested, exec_modal, exec_buckling, etude_pas). gravity scales POIDS PROPRE. "
+      "The other keywords are the options of `keta session` (--pas-conv, --fluage-legacy, --pertes-legacy, "
+      "--spectre-legacy, --cables-legacy, --feu-legacy, --threads); write_files=False: the SORTIE text, ENREGISTRER and "
+      "DESS SAUV write no file. Files are read and written in latin-1.");
+
+  mod.def(
+      "run_legacy",
+      [legacy_options](const std::string& text, bool legacy_edition, double gravity, bool pas_conv, bool fluage_legacy,
+                    bool pertes_legacy, bool spectre_legacy, bool cables_legacy, bool feu_legacy, int threads, bool write_files) {
+        LegacyOptions o = legacy_options(gravity, pas_conv, fluage_legacy, pertes_legacy, spectre_legacy, cables_legacy, feu_legacy,
+                                   threads, write_files);
+        o.legacy_edition = legacy_edition;
         return engine([&] {
-          st1::St1Session s(o);
+          legacy::LegacySession s(o);
           s.run(text);
           return s.runtime->output().console;
         });
       },
-      py::arg("text"), py::arg("st1_edition") = false, py::arg("gravity") = 1.0,
-      "Runs an ST1 deck and returns its console listing (RESU, GET, LISTER ...); st1_edition prints the tables "
-      "in ST1's own layout and sign conventions.");
+      py::arg("text"), py::arg("legacy_edition") = false, py::arg("gravity") = 1.0, py::kw_only(),
+      py::arg("pas_conv") = false, py::arg("fluage_legacy") = false, py::arg("pertes_legacy") = false,
+      py::arg("spectre_legacy") = false, py::arg("cables_legacy") = false, py::arg("feu_legacy") = false,
+      py::arg("threads") = 0, py::arg("write_files") = true,
+      "Runs a legacy deck and returns its console listing (RESU, GET, LISTER ...); legacy_edition prints the tables "
+      "in the legacy layout and sign conventions. The other keywords are the options of `keta session`; "
+      "write_files=False: the SORTIE text joins the listing and no file is written. SORTIE files are written "
+      "in latin-1, LIRE files read in latin-1 unless they are UTF-8.");
 }

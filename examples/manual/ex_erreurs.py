@@ -1,34 +1,40 @@
-# Error detection: missing identifier (KeyError), invalid data or analysis (ValueError).
+# Error detection: missing entity (NotFoundError), invalid data (ModelError),
+# integer in place of an entity (IdKindError), mechanism (MechanismError).
 import keta
 
 m = keta.Model()
-a, b = m.add_node(0, 0, 0), m.add_node(6, 0, 0)
-beam = m.add_beam(a, b, m.add_section_rect(0.2, 0.4), m.steel())
-m.add_point_load(b, fz=-1e3)
+a, b = m.nodes.add(0, 0, 0), m.nodes.add(6, 0, 0)
+beam = m.bars.add(a, b, section=m.sections.rect(0.2, 0.4), material=m.materials.steel())
+P = m.cases.add("P", kind="variable")
+P.point(b, fz=-1e3)
 
 try:
-    m.add_section("IPE999")
-except KeyError as e:
-    print("KeyError:  ", e)
+    m.sections.catalog("IPE999")
+except keta.NotFoundError as e:                  # derives from KeyError
+    print("NotFoundError: ", e)
 
 try:
-    m.add_udl(beam, wz=-1.0, frame="oblique")
-except ValueError as e:
-    print("ValueError:", e)
+    P.udl(beam, wz=-1.0, frame="oblique")
+except keta.ModelError as e:                     # derives from ValueError
+    print("ModelError:    ", e)
 
 try:
-    m.analyze()                    # no support: mechanism
-except ValueError as e:
-    print("ValueError:", str(e).splitlines()[0])
+    m.supports.fix(1)  # type: ignore[arg-type]  # an integer in place of a node
+except keta.errors.IdKindError as e:             # derives from TypeError
+    print("IdKindError:   ", e)
 
-m.fix(a)
+for problem in m.validate():                     # check without analysis
+    print("validate():    ", problem.split(" — ")[0])
+
+try:
+    m.analyze()                                  # no support: mechanism
+except keta.MechanismError as e:
+    print("MechanismError:", str(e).splitlines()[0])
+    print("  node", e.node.id, "component", e.dof)
+
+m.supports.fix(a)
 r = m.analyze()
 try:
-    r.case(2)
-except KeyError as e:
-    print("KeyError:  ", e)
-
-m2 = keta.Model()
-m2.add_node(0, 0, 0)
-m2.add_beam(1, 7, 1, 1)            # non-existent references
-print("validate():", m2.validate())
+    r["Q"]                                       # no case of that name
+except keta.NotFoundError as e:
+    print("NotFoundError: ", e)

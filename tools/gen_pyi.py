@@ -1,16 +1,13 @@
 #!/usr/bin/env python3
-"""Generates the typing stubs of the keta Python package from the built module.
+"""Generates the typing stub of the compiled extension `keta._keta` from the built module.
 
-The extension `keta._keta` is compiled (pybind11): editors and type checkers
-cannot read it. This tool imports it, reads the signature pybind11 writes on the
+The extension is compiled (pybind11): type checkers cannot read it. It is private and raw
+(integer ids, tuples, dicts of options); the public package `keta` is pure Python, typed in
+its sources. This tool imports the extension, reads the signature pybind11 writes on the
 first line(s) of every docstring, and writes
 
-  python/keta/_keta.pyi    every class, method, property and function, with its
-                           parameters, return type and docstring;
-  python/keta/__init__.pyi re-export of the whole extension (`import keta as k`
-                           then sees every name, also those __init__.py adds
-                           dynamically);
-  python/keta/py.typed     the PEP 561 marker.
+  python/keta/_keta.pyi    every public class, method, property and function of the
+                           extension, with its parameters, return type and docstring.
 
 Usage:
   python3 tools/gen_pyi.py [--module build/python]          # (re)write the stubs
@@ -39,7 +36,6 @@ HEADER = (
     "# Regenerate after changing the bindings (src/keta/py/*):  python3 tools/gen_pyi.py\n"
 )
 
-
 def strip_annotated(t: str) -> str:
     """Annotated[X, FixedSize(n)] -> X (bracket-aware, repeated)."""
     while True:
@@ -60,7 +56,6 @@ def strip_annotated(t: str) -> str:
         inner = t[j:comma] if comma > 0 else t[j:k - 1]
         t = t[:i] + inner + t[k:]
 
-
 def cpp_class_names() -> dict[str, str]:
     """C++ binding struct -> Python class name, read from the binding sources
     (py::class_<PyX>(mod, "Name") ...): a method declared before its result
@@ -74,10 +69,8 @@ def cpp_class_names() -> dict[str, str]:
                 out[cpp] = py
     return out
 
-
 CPP_NAMES = cpp_class_names()
 LEAKS: set[str] = set()
-
 
 def clean_type(t: str) -> str:
     t = t.strip()
@@ -92,12 +85,11 @@ def clean_type(t: str) -> str:
 
     t = re.sub(r"(?:\(anonymous namespace\)|[A-Za-z_]\w*)(?:::[A-Za-z_]\w*)*::([A-Za-z_]\w*)", cpp, t)
     t = strip_annotated(t)
-    t = re.sub(r"\btyping\.", "", t)
+    t = re.sub(r"(?<!keta\.)\btyping\.", "", t)
     t = re.sub(r"\bnumpy\.ndarray\b", "Any", t)
     if t in ("", "handle", "object"):
         return "Any" if t != "object" else "object"
     return t
-
 
 def split_params(s: str) -> list[str]:
     """Split a parameter list on top-level commas (brackets, quotes respected)."""
@@ -123,7 +115,6 @@ def split_params(s: str) -> list[str]:
         out.append(cur.strip())
     return out
 
-
 def find_close(s: str, i: int) -> int:
     """Index of the parenthesis closing the one at s[i]."""
     depth = 0
@@ -144,7 +135,6 @@ def find_close(s: str, i: int) -> int:
                 return k
     raise ValueError(f"unbalanced signature: {s}")
 
-
 def parse_sig(line: str, name: str):
     """'name(a: int, b: float = 1.0) -> str' -> (params, ret)."""
     i = line.index("(")
@@ -156,7 +146,6 @@ def parse_sig(line: str, name: str):
             continue
         default = None
         if "=" in p:
-            # the default follows the last top-level '=' of the annotation
             head, default = p.split("=", 1)
             p = head.strip()
         if ":" in p:
@@ -168,7 +157,6 @@ def parse_sig(line: str, name: str):
     rest = line[j + 1:].strip()
     ret = clean_type(rest[2:]) if rest.startswith("->") else "Any"
     return params, ret
-
 
 def signatures(doc: str, name: str) -> tuple[list[str], str]:
     """The signature line(s) of a pybind11 docstring and the remaining text."""
@@ -189,7 +177,6 @@ def signatures(doc: str, name: str) -> tuple[list[str], str]:
         return [first if first.startswith(name) else name + first], "\n".join(lines[1:]).strip()
     return [], doc.strip()
 
-
 def fmt_doc(text: str, indent: str) -> str:
     if not text:
         return ""
@@ -199,17 +186,13 @@ def fmt_doc(text: str, indent: str) -> str:
         return f'{indent}"""\n{body}\n{indent}"""\n'
     return f'{indent}"""{t}"""\n'
 
-
 def render_def(name: str, sig: str, doc: str, indent: str, method: bool, static: bool, overload: bool) -> str:
     params, ret = parse_sig(sig, name)
     out = []
-    # pybind11 accepts a required parameter after a defaulted one (it can then
-    # only be omitted-before by keyword); Python syntax cannot: such trailing
-    # required parameters are written with a default too (permissive stub).
     seen_default = False
     for p in params:
         if isinstance(p, str):
-            out.append(p)
+            out.append(p + ": Any" if p.startswith("*") and p != "*" and ":" not in p else p)
             if p == "*":
                 seen_default = False
             continue
@@ -222,8 +205,6 @@ def render_def(name: str, sig: str, doc: str, indent: str, method: bool, static:
             out.append("self")
             continue
         if ptype:
-            # pybind11's list / array casters take any sequence (tuple, list of
-            # ints ...): parameters are typed with the covariant Sequence
             ptype = re.sub(r"\blist\[", "Sequence[", ptype)
         s = pname + (f": {ptype}" if ptype else "")
         if has_default:
@@ -242,7 +223,6 @@ def render_def(name: str, sig: str, doc: str, indent: str, method: bool, static:
     line = f"{indent}def {name}({', '.join(out)}) -> {ret}:"
     return head + (line + "\n" + body + f"{indent}    ...\n" if body else line + " ...\n")
 
-
 def render_callable(name, obj, indent, method, static):
     sigs, doc = signatures(obj.__doc__ or "", name)
     if not sigs:
@@ -250,7 +230,6 @@ def render_callable(name, obj, indent, method, static):
         return (f"{indent}@staticmethod\n" if static else "") + f"{indent}def {name}({args}) -> Any: ...\n"
     over = len(sigs) > 1
     return "".join(render_def(name, s, doc if k == 0 else "", indent, method, static, over) for k, s in enumerate(sigs))
-
 
 def render_class(name: str, cls: type) -> str:
     out = [f"class {name}:\n"]
@@ -279,22 +258,41 @@ def render_class(name: str, cls: type) -> str:
         elif isinstance(val, staticmethod):
             out.append(render_callable(attr, val.__func__, "    ", True, True))
         elif callable(val):
-            # dunders without a pybind11 signature are object's own (an
-            # inherited __init__ of a class Python cannot construct): skipped
-            if attr.startswith("__") and not signatures(val.__doc__ or "", attr)[0]:
+            if attr.startswith("__") and not signatures(val.__doc__ or "", attr)[0] and not inspect.isfunction(val):
                 continue
             out.append(render_callable(attr, val, "    ", True, False))
     if len(out) == 1 or (len(out) == 2 and doc):
         out.append("    ...\n")
     return "".join(out)
 
+GENERIC_ARGS = {"dict": "[Any, Any]", "list": "[Any]", "tuple": "[Any, ...]", "set": "[Any]",
+                "Callable": "[..., Any]", "Sequence": "[Any]", "Iterable": "[Any]", "Iterator": "[Any]"}
+
+def strict_generics(stub: str) -> str:
+    """Bare generic types of the signatures (``-> dict``, ``x: list``) given their arguments
+    (``dict[Any, Any]`` ...), so the stub passes mypy --strict; docstrings are left alone."""
+    out, in_doc = [], False
+    for line in stub.split("\n"):
+        code = not in_doc and (line.lstrip().startswith(("def ", "class ")) or re.match(r"^\w+: ", line))
+        if code:
+            line = re.sub(r"\b(dict|list|tuple|set|Callable|Sequence|Iterable|Iterator)\b(?!\[)",
+                          lambda mt: mt.group(1) + GENERIC_ARGS[mt.group(1)], line)
+        if line.count('"""') % 2 == 1:
+            in_doc = not in_doc
+        out.append(line)
+    return "\n".join(out)
 
 def generate(module_path: str | None) -> dict[str, str]:
     if module_path:
         sys.path.insert(0, os.path.abspath(module_path))
     m = importlib.import_module(MOD)
-    classes, funcs, consts = [], [], []
+    classes, funcs, consts, errors = [], [], [], []
     for name in sorted(dir(m)):
+        obj = getattr(m, name)
+        if name.startswith("_") and not name.startswith("__") and inspect.isclass(obj) \
+                and issubclass(obj, BaseException):
+            errors.append(name)
+            continue
         if name.startswith("_") and name != "__version__":
             continue
         obj = getattr(m, name)
@@ -303,25 +301,23 @@ def generate(module_path: str | None) -> dict[str, str]:
         elif callable(obj):
             funcs.append(name)
         elif name != "__version__" and isinstance(obj, (bool, int, float, str)):
-            consts.append(name)  # module constants (e.g. SETRA_LOCK_IN_ACCEL)
-    parts = [HEADER, "from typing import Any, Callable, Optional, Sequence, overload\n\n",
-             f"__version__: str\n"]
+            consts.append(name)
+    parts = [HEADER, "from typing import Any, Callable, Iterable, Iterator, Optional, Sequence, Union, overload\n\n",
+             "__version__: str\n"]
     parts += [f"{c}: {type(getattr(m, c)).__name__}\n" for c in consts]
     parts.append("\n")
+    for e in errors:
+        base = next(b.__name__ for b in getattr(m, e).__mro__[1:] if b.__module__ == "builtins")
+        parts.append(f"class {e}({base}): ...\n\n")
     for c in classes:
         parts.append(render_class(c, getattr(m, c)) + "\n")
     for f in funcs:
         parts.append(render_callable(f, getattr(m, f), "", False, False) + "\n")
-    stub = "".join(parts).rstrip() + "\n"
+    stub = strict_generics("".join(parts).rstrip() + "\n")
     if LEAKS:
         print("warning: C++ types without a Python class, typed Any: " + ", ".join(sorted(LEAKS)), file=sys.stderr)
-    ast.parse(stub)  # a syntax error here is a generator bug, never a silent bad stub
-    init = (HEADER + '"""keta: bar-structure analysis kernel (C++), scriptable from Python."""\n\n'
-            "from keta._keta import *  # noqa: F401,F403\n"
-            "from keta._keta import __version__ as __version__\n")
-    ast.parse(init)
-    return {"_keta.pyi": stub, "__init__.pyi": init, "py.typed": ""}
-
+    ast.parse(stub)
+    return {"_keta.pyi": stub}
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -348,7 +344,6 @@ def main() -> int:
         return 0
     print(("wrote " + ", ".join(drift)) if drift else "stubs already up to date")
     return 0
-
 
 if __name__ == "__main__":
     sys.exit(main())

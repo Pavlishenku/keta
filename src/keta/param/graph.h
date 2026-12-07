@@ -1,37 +1,3 @@
-// keta::param — the dataflow node graph and its incremental evaluator.
-//
-// The graph is the artifact. Components declare typed pins once and implement
-// a pure `solve(ctx, inputs) -> outputs` over DataTrees; per-node state (a
-// slider's value) lives in the component instance each node owns and
-// round-trips through `params()` / `set_params()` for persistence.
-//
-// EVALUATION (demand-driven, red/green with early cutoff). A node re-solves when
-// (a) it has never solved, (b) it was expired, or (c) an upstream node's outputs
-// actually CHANGED since this node last verified. After a re-solve the outputs
-// are compared with the cache: if equal, `changed_at` is not bumped, so the
-// downstream cone stays green — slider scrubbing on wide graphs stays cheap.
-// `expire()` touches one node only; staleness propagates through the revision
-// bookkeeping, never by recursive expiration.
-//
-// Order: topological (Kahn), ties broken by node insertion sequence; multi-wire
-// inputs merge in wire insertion order — evaluation is deterministic.
-//
-// Per-pin flags (flatten -> graft -> simplify -> reverse) are applied by the
-// engine to the merged input BEFORE the component sees it. Per-node flags:
-// `preview` is display-only (bumps the revision, never expires); `enabled =
-// false` skips the node AND its whole downstream cone (grey: no error, outputs
-// cleared) — disabling is not a failure.
-//
-// Failures: a solve throwing ComponentError (or any std::exception, e.g. a typed
-// keta::Error from an engine) marks the node failed (orange); downstream nodes
-// are skipped with "upstream error". Cooperative cancellation (the token fires,
-// or a component throws ComponentError::cancelled()) stops the walk, leaves the
-// node's last outputs and error untouched and keeps it stale so a resumed pass
-// re-solves it — cancellation never creates nor destroys error state.
-//
-// Node ids are slot-map keys {index, version}: stable across deletions, and a
-// copied Graph keeps them identical (the async worker evaluates a COPY and merges
-// results back by id: `adopt_results` + `touched_since`).
 #pragma once
 #include <algorithm>
 #include <cstdint>
@@ -48,20 +14,16 @@
 
 namespace keta::param {
 
-// ---------------------------------------------------------------------------
-// Component contract
-// ---------------------------------------------------------------------------
-
 struct ComponentInfo {
-  std::string type_id;      // stable across releases (documents bind to it)
-  std::string name;         // canvas display name
-  std::string category;     // palette category
-  std::string description;  // one-line tooltip
+  std::string type_id;
+  std::string name;
+  std::string category;
+  std::string description;
 };
 
 struct PinSpec {
   std::string name;
-  std::string type_tag;  // "number", "point", "model", "results", "any", ...
+  std::string type_tag;
   std::string description;
   AccessMode access = AccessMode::Item;
   bool optional = false;
@@ -81,7 +43,6 @@ struct PinSpec {
   }
 };
 
-// A solve failure. `Cancelled` is special-cased by the engine (not a failure).
 class ComponentError : public std::runtime_error {
  public:
   enum class Kind { Message, MissingInput, Cancelled };
@@ -100,7 +61,6 @@ class ComponentError : public std::runtime_error {
   Kind kind_;
 };
 
-// Sink for long-phase progress reports from a heavy solve (frac in [0, 1]).
 class ProgressSink {
  public:
   virtual ~ProgressSink() = default;
@@ -108,9 +68,9 @@ class ProgressSink {
 };
 
 struct SolveCtx {
-  double tolerance = 1e-6;                  // geometric merge tolerance [m]
-  std::optional<CancelToken> cancel;        // none = never cancelled
-  std::shared_ptr<ProgressSink> progress;   // none = no reporting
+  double tolerance = 1e-6;
+  std::optional<CancelToken> cancel;
+  std::shared_ptr<ProgressSink> progress;
   bool cancelled() const { return cancel && cancel->is_cancelled(); }
 };
 
@@ -121,17 +81,12 @@ class Component {
   virtual ComponentInfo info() const = 0;
   virtual std::vector<PinSpec> inputs() const = 0;
   virtual std::vector<PinSpec> outputs() const = 0;
-  // One input tree per input pin (unwired optional pins arrive empty); returns
-  // one tree per output pin. Throws ComponentError (or keta::Error) on failure.
   virtual Outputs<V> solve(const SolveCtx& ctx, const std::vector<DataTree<V>>& inputs) const = 0;
-  // Persistent per-node state; null = stateless.
   virtual json::Value params() const { return json::Value(); }
   virtual void set_params(const json::Value&) {}
-  // Every component is clonable (the whole graph copies per async dispatch).
   virtual std::unique_ptr<Component> clone() const = 0;
 };
 
-// CRTP helper giving `clone()` for free to any copyable component.
 template <class Derived, class V>
 class ComponentBase : public Component<V> {
  public:
@@ -139,10 +94,6 @@ class ComponentBase : public Component<V> {
     return std::make_unique<Derived>(static_cast<const Derived&>(*this));
   }
 };
-
-// ---------------------------------------------------------------------------
-// Graph
-// ---------------------------------------------------------------------------
 
 struct NodeId {
   std::uint32_t index = UINT32_MAX;
@@ -153,8 +104,8 @@ struct NodeId {
 };
 
 struct Wire {
-  std::pair<NodeId, std::size_t> from;  // output pin
-  std::pair<NodeId, std::size_t> to;    // input pin
+  std::pair<NodeId, std::size_t> from;
+  std::pair<NodeId, std::size_t> to;
   friend bool operator==(const Wire&, const Wire&) = default;
 };
 
@@ -165,8 +116,8 @@ struct PinFlags {
 };
 
 struct NodeFlags {
-  bool preview = true;  // display only
-  bool enabled = true;  // false = the node and its downstream cone are skipped
+  bool preview = true;
+  bool enabled = true;
   bool is_default() const { return preview && enabled; }
   friend bool operator==(const NodeFlags&, const NodeFlags&) = default;
 };
@@ -188,14 +139,14 @@ class GraphError : public std::runtime_error {
 };
 
 enum class NodeStatus {
-  Cached,                // cache valid, not recomputed
-  Recomputed,            // recomputed, outputs changed
-  Unchanged,             // recomputed, outputs identical (cutoff)
-  Failed,                // solve failed (orange)
-  SkippedUpstreamError,  // an upstream node failed
-  Disabled,              // the node is disabled (grey, no error)
-  SkippedDisabled,       // a disabled node lies upstream (grey, no error)
-  Cancelled              // cooperative cancellation; node stays stale
+  Cached,
+  Recomputed,
+  Unchanged,
+  Failed,
+  SkippedUpstreamError,
+  Disabled,
+  SkippedDisabled,
+  Cancelled
 };
 
 struct EvalReport {
@@ -212,11 +163,11 @@ struct EvalReport {
 template <class V>
 struct Node {
   std::unique_ptr<Component<V>> component;
-  std::pair<float, float> pos{0.f, 0.f};  // canvas position (ignored by the engine)
-  std::uint64_t seq = 0;                  // insertion sequence (deterministic tie-break)
-  std::vector<PinFlags> input_flags;      // sized lazily; missing = default
+  std::pair<float, float> pos{0.f, 0.f};
+  std::uint64_t seq = 0;
+  std::vector<PinFlags> input_flags;
   NodeFlags flags;
-  bool skipped_disabled = false;          // runtime grey cell, recomputed each pass
+  bool skipped_disabled = false;
   std::optional<std::vector<DataTree<V>>> outputs;
   std::uint64_t changed_at = 0, verified_at = 0, expired_at = 0;
   std::optional<ComponentError> error;
@@ -262,7 +213,6 @@ class Graph {
     return {idx, s.version};
   }
 
-  // Remove a node and every wire touching it; its former consumers expire.
   void remove_node(NodeId id) {
     if (!contains(id)) return;
     Slot& s = slots_[id.index];
@@ -277,7 +227,6 @@ class Graph {
     for (NodeId n : downstream) expire(n);
   }
 
-  // Connect output pin -> input pin. Multiple wires into one input are legal.
   void connect(std::pair<NodeId, std::size_t> from, std::pair<NodeId, std::size_t> to) {
     if (!contains(from.first) || !contains(to.first)) throw GraphError(GraphErrorKind::NodeNotFound);
     if (from.second >= node_ref(from.first).component->outputs().size() ||
@@ -301,7 +250,6 @@ class Graph {
     }
   }
 
-  // Mark one node stale (its next evaluation re-solves unconditionally).
   void expire(NodeId id) {
     ++revision_;
     if (Node<V>* n = node_ptr(id)) {
@@ -312,7 +260,6 @@ class Graph {
 
   void bump_revision() { ++revision_; }
 
-  // Nodes expired strictly after `dispatch_revision` (edited after a copy was taken).
   std::set<NodeId> touched_since(std::uint64_t dispatch_revision) const {
     std::set<NodeId> out;
     for (NodeId id : node_ids())
@@ -320,7 +267,6 @@ class Graph {
     return out;
   }
 
-  // Mutate a node's component (slider drag, text edit, ...) and expire it.
   template <class F>
   void with_component(NodeId id, F&& f) {
     Node<V>* n = node_ptr(id);
@@ -329,8 +275,6 @@ class Graph {
     expire(id);
   }
 
-  // Merge the results of an asynchronously evaluated COPY back into this graph,
-  // then re-expire the nodes edited since the copy was taken.
   void adopt_results(const Graph& evaluated, const std::set<NodeId>& touched) {
     for (NodeId id : node_ids()) {
       const Node<V>* src = evaluated.node_ptr(id);
@@ -388,7 +332,6 @@ class Graph {
   Node<V>* node_ptr(NodeId id) { return contains(id) ? &*slots_[id.index].node : nullptr; }
   const Node<V>& node_ref(NodeId id) const { return *node_ptr(id); }
 
-  // Live node ids in insertion order.
   std::vector<NodeId> node_ids() const {
     std::vector<NodeId> ids;
     for (std::uint32_t i = 0; i < slots_.size(); ++i)
@@ -400,7 +343,6 @@ class Graph {
   std::size_t node_count() const { return slots_.size() - free_.size(); }
   const std::vector<Wire>& wires() const { return wires_; }
 
-  // Cached outputs (nullptr until the first successful solve).
   const std::vector<DataTree<V>>* outputs(NodeId id) const {
     const Node<V>* n = node_ptr(id);
     return n && n->outputs ? &*n->outputs : nullptr;
@@ -410,7 +352,6 @@ class Graph {
     return n && n->error ? &*n->error : nullptr;
   }
 
-  // Evaluate the whole graph; only stale nodes recompute.
   EvalReport evaluate(const SolveCtx& ctx = {}) {
     EvalReport report;
     const std::uint64_t rev = revision_;
@@ -456,7 +397,6 @@ class Graph {
     return false;
   }
 
-  // Kahn, ready set ordered by insertion sequence.
   std::vector<NodeId> topo_order() const {
     std::vector<NodeId> ids = node_ids();
     std::vector<std::size_t> indeg(slots_.size(), 0);
@@ -481,10 +421,8 @@ class Graph {
 
   NodeStatus eval_node(NodeId id, const SolveCtx& ctx, std::uint64_t rev) {
     Node<V>& node = *node_ptr(id);
-    // 1. Already verified this revision.
     if (node.verified_at == rev && node.outputs && !node.error) return NodeStatus::Cached;
 
-    // 1a. Disabled: never solve; clear outputs and error (not a failure).
     if (!node.flags.enabled) {
       node.skipped_disabled = false;
       node.error.reset();
@@ -496,7 +434,6 @@ class Graph {
       return NodeStatus::Disabled;
     }
 
-    // 1b. Transitive grey state: any disabled / skipped source skips this node.
     for (const Wire& w : wires_) {
       if (w.to.first != id) continue;
       const Node<V>& src = node_ref(w.from.first);
@@ -513,8 +450,6 @@ class Graph {
     }
     node.skipped_disabled = false;
 
-    // 2. Gather inputs: merge source trees per pin in wire order, then apply the
-    //    pin flags (flatten -> graft -> simplify -> reverse).
     const std::size_t n_in = node.component->inputs().size();
     std::vector<DataTree<V>> inputs;
     inputs.reserve(n_in);
@@ -544,13 +479,11 @@ class Graph {
       inputs.push_back(std::move(merged));
     }
 
-    // 3. Up to date (verified after every dependency last changed, not expired).
     if (node.outputs && !node.error && node.verified_at != 0 && node.verified_at >= deps_changed) {
       node.verified_at = rev;
       return NodeStatus::Cached;
     }
 
-    // 4. Re-solve.
     try {
       std::vector<DataTree<V>> outs = node.component->solve(ctx, inputs).release();
       node.verified_at = rev;
@@ -561,14 +494,11 @@ class Graph {
       return NodeStatus::Recomputed;
     } catch (const ComponentError& e) {
       if (e.kind() == ComponentError::Kind::Cancelled) {
-        node.verified_at = 0;  // stays stale; last outputs / error untouched
+        node.verified_at = 0;
         return NodeStatus::Cancelled;
       }
       fail_node(node, e, rev);
     } catch (const std::exception& e) {
-      // A hooked engine driver aborted by the shared token (keta::Cancelled)
-      // that a component did not map itself: still a cancellation, never a
-      // failure frozen into the node.
       if (ctx.cancelled()) {
         node.verified_at = 0;
         return NodeStatus::Cancelled;
@@ -592,4 +522,4 @@ class Graph {
   std::uint64_t next_seq_ = 0;
 };
 
-}  // namespace keta::param
+}

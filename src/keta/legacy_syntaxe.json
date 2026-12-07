@@ -1,0 +1,558 @@
+{
+  "_comment": [
+    "Instruction stage of the legacy input language: which commands read further instructions (blocks),",
+    "what may start an instruction inside each block, which words continue the instruction before, and the",
+    "original's message for a syntax error of the command, written in the forms keta's lexer gives the",
+    "words (dictionary_form). Read by keta (legacy_syntaxe.inc). Fields:",
+    "  bloc        the command reads instructions until one starts with a token its syntax refuses; that",
+    "              token closes the block and is dispatched as a command. Otherwise: one instruction.",
+    "  entete      what the opening instruction holds before its first sub-instruction: 'aucun', 'numero_titre'",
+    "              ([n] [COMB] ['titre' ...]: the title is a string expression, which takes the numbers and the",
+    "              list that follow it), 'numero_titre_ligne' (the same, then the end of the instruction),",
+    "              'etude' ([SUP|SEUL]), 'resu' ([PAR GEOM|CHARG]), 'mots' (the words of `entete_mots`, each optional)",
+    "              ; with 'numero_titre', a word of `entete_mots` before the number, or else after it",
+    "  liste       a number, a list or TOUT starts a sub-instruction",
+    "  debuts_etage2  keywords that start the sub-instructions of a second stage: once one is read, the",
+    "              `debuts` of the first stage close the block (ENV: the components, then the sources)",
+    "  debuts      the keywords that start a sub-instruction",
+    "  suites      after a sub-instruction that began with a list, the keywords that continue it on the next",
+    "              instruction (CARA 1 A 3 SX 0.12 / IZ 1.e-2)",
+    "  suites_liste_seule  after a sub-instruction made of a list alone, the keywords that may also continue it",
+    "              (APPUI 1 / DX DY RZ)",
+    "  bloc_si_seul  a block only when the command word stands alone on its instruction (ACTIVER)",
+    "  sous        sub-blocks: after a sub-instruction that begins with the key, the instructions that start",
+    "              with its `debuts` (or a list when `liste`) belong to it; any other goes back to the block",
+    "              sub-block fields: liste, debuts, suite (its debuts continue the sub-instruction before),",
+    "              prefixe (a list line is a sub-instruction of the sub-block's kind)",
+    "  flux        the sub-instructions are a stream of selections: a token that is not one of `mots`, inside",
+    "              an instruction, closes the block there (RESU CHARG NOEUD FIN)",
+    "  mots        the other words of the command's syntax (a word outside every list is a syntax error)",
+    "  message     the original's message for a syntax error of the command",
+    "  message_entete  for an `entete` alone on its line: the original's message when the line goes on (%n: the",
+    "              number of the command); without it the rest of the line is dispatched. Either way the",
+    "              block is not opened (the lines that follow are read at the top level)"
+  ],
+  "commandes": {
+    "NOEUD": {
+      "bloc": true,
+      "entete": "aucun",
+      "liste": true,
+      "debuts": [],
+      "suites": [],
+      "mots": ["X", "Y", "Z"],
+      "message": "definition de noeuds, erreur de syntaxe"
+    },
+    "BARRE": {
+      "bloc": true,
+      "entete": "aucun",
+      "liste": true,
+      "debuts": [],
+      "suites": [],
+      "mots": ["DE", "A"],
+      "message": "definition d'elements, erreur de syntaxe"
+    },
+    "APPUI": {
+      "bloc": true,
+      "entete": "aucun",
+      "liste": true,
+      "debuts": [],
+      "suites": [],
+      "suites_liste_seule": ["DX", "DY", "DZ", "RX", "RY", "RZ", "NOEUD", "DECOL", "ROT", "EL", "DI"],
+      "mots": [
+        "DECOL", "DI", "DX", "DY", "DZ", "EL", "NEG", "NOEUD", "NON", "POS", "ROT", "RX", "RY", "RZ", "X",
+        "Y", "Z"
+      ],
+      "message": "definition d'appuis, erreur de syntaxe"
+    },
+    "CARA": {
+      "bloc": true,
+      "entete": "aucun",
+      "liste": true,
+      "debuts": ["CTE", "VAR", "PSE", "SPECIAL"],
+      "suites": ["SX", "SY", "SZ", "IX", "IY", "IZ", "IPOL", "EXTY", "EXTZ", "VY", "VZ", "WY", "WZ"],
+      "suites_liste_seule": ["SECTION", "SE", "SEC", "ARMATURE"],
+      "sous": {
+        "VAR": {"liste": false, "debuts": ["OR", "MI", "EX"]},
+        "PSE": {
+          "liste": true,
+          "debuts": [
+            "IPOL", "IX", "IY", "IZ", "KFX", "KFY", "KFZ", "KMX", "NEG", "PLASTIQUE", "POS", "SX", "TOUT", "VY",
+            "VZ", "WY", "WZ", "XL", "ZONE"
+          ]
+        },
+        "SPECIAL": {"liste": true, "debuts": ["CARA", "DEPLA", "DI", "EFFORT", "PENTE", "RIGIDITE", "TOUT"]}
+      },
+      "mots": [
+        "ARMATURE", "CTE", "DEPLA", "DI", "EFFORT", "EX", "EXTY", "EXTZ", "IPOL", "IX", "IY", "IZ", "KFX",
+        "KFY", "KFZ", "KMX", "LIN", "LINEAIRE", "MI", "NEG", "OR", "PARA", "PARABOL", "PENTE", "PLASTIQUE",
+        "POS", "PSE", "RIGIDITE", "SECTION", "SE", "SEC", "SPECIAL", "SX", "SY", "SZ", "VAR", "VY", "VZ",
+        "WY", "WZ", "XL", "Y", "Z", "ZONE"
+      ],
+      "message": "definition des caracteristiques d'element, erreur de syntaxe"
+    },
+    "CONS": {
+      "bloc": true,
+      "entete": "aucun",
+      "liste": true,
+      "debuts": [],
+      "suites": ["E", "NU", "RO", "TEMP", "G_DYN", "AMORTISSEMENT"],
+      "suites_liste_seule": ["MAT"],
+      "mots": ["AMORTISSEMENT", "E", "G_DYN", "MAT", "NU", "RO", "TEMP"],
+      "message": "definition des materiaux des barres, erreur de syntaxe"
+    },
+    "EXC": {
+      "bloc": true,
+      "entete": "aucun",
+      "liste": true,
+      "debuts": [],
+      "suites": ["OR", "EX", "X", "Y", "Z"],
+      "mots": ["EX", "OR", "X", "Y", "Z"],
+      "message": "definition des excentrements de barre, erreur de syntaxe"
+    },
+    "ART": {
+      "bloc": true,
+      "entete": "aucun",
+      "liste": true,
+      "debuts": [],
+      "suites": ["OR", "EX", "RY", "RZ"],
+      "mots": ["EX", "OR", "RY", "RZ"],
+      "message": "definition des articulations de barre, erreur de syntaxe"
+    },
+    "BETA": {
+      "bloc": true,
+      "entete": "aucun",
+      "liste": true,
+      "debuts": [],
+      "suites": [],
+      "mots": [],
+      "message": "definition de l'angle beta des barres, erreur de syntaxe"
+    },
+    "ACTIVER": {
+      "bloc": true,
+      "bloc_si_seul": true,
+      "entete": "aucun",
+      "liste": false,
+      "debuts": ["BARRE", "APPUI", "TOUT"],
+      "suites": [],
+      "mots": ["APPUI", "BARRE"],
+      "message": "activations, erreur de syntaxe"
+    },
+    "DESACTIVER": {
+      "bloc": true,
+      "bloc_si_seul": true,
+      "entete": "aucun",
+      "liste": false,
+      "debuts": ["BARRE", "APPUI", "TOUT"],
+      "suites": [],
+      "mots": ["APPUI", "BARRE"],
+      "message": "desactivations, erreur de syntaxe"
+    },
+    "CHARG": {
+      "bloc": true,
+      "entete": "numero_titre",
+      "liste": false,
+      "debuts": ["NOEUD", "BARRE", "POIDS", "DEFOR", "APPUI", "TEMP", "CABLE", "CHARG"],
+      "suites": [],
+      "sous": {
+        "NOEUD": {"liste": true, "suite": true, "prefixe": true, "debuts": ["FX", "FY", "FZ", "MX", "MY", "MZ"]},
+        "BARRE": {
+          "liste": true,
+          "suite": true,
+          "prefixe": true,
+          "debuts": [
+            "UNI", "CON", "LIN", "LINEAIRE", "XL", "FX", "FY", "FZ", "MX", "MY", "MZ", "GLO", "LOC", "LOCAL",
+            "PRO", "REL", "ABS"
+          ]
+        },
+        "POIDS": {"liste": true, "suite": true, "prefixe": true, "debuts": []},
+        "DEFOR": {
+          "liste": true,
+          "suite": true,
+          "prefixe": true,
+          "debuts": [
+            "UNI", "CON", "LIN", "LINEAIRE", "XL", "DX", "DY", "DZ", "RX", "RY", "RZ", "GLO", "LOC", "LOCAL",
+            "REL", "ABS"
+          ]
+        },
+        "APPUI": {"liste": true, "suite": true, "prefixe": true, "debuts": ["DX", "DY", "DZ", "RX", "RY", "RZ"]},
+        "TEMP": {
+          "liste": true,
+          "suite": true,
+          "prefixe": true,
+          "debuts": ["UNI", "CON", "LIN", "LINEAIRE", "XL", "GY", "GZ", "REL", "ABS"]
+        },
+        "CABLE": {"liste": true, "suite": true, "prefixe": true, "debuts": []},
+        "CHARG": {"liste": true, "suite": true, "prefixe": true, "debuts": []}
+      },
+      "mots": [
+        "ABS", "APPUI", "BARRE", "CABLE", "CHARG", "COMB", "CON", "DEFOR", "DX", "DY", "DZ", "FX", "FY",
+        "FZ", "GLO", "GY", "GZ", "INST", "LIN", "LINEAIRE", "LOC", "LOCAL", "MX", "MY", "MZ", "NEG", "NOEUD",
+        "PERTE", "POIDS", "POS", "PRO", "PROPRE", "REL", "RELAX", "RETRAIT", "RX", "RY", "RZ", "TEMP",
+        "TENSION", "UNI", "X", "XL", "Y", "Z", "EX", "DX", "DY", "DZ", "RX", "RY", "RZ"
+      ],
+      "message_entete": "cable : %n erreur de syntaxe",
+      "message": "definition du chargement",
+      "messages": {
+        "NOEUD": "chargement d'un noeud, erreur de syntaxe",
+        "BARRE": "chargement d'une barre, erreur de syntaxe",
+        "POIDS": "poids propre, erreur de syntaxe",
+        "TEMP": "effet de la temperature, erreur de syntaxe",
+        "DEFOR": "deformation d'une barre, erreur de syntaxe",
+        "APPUI": "deplacement d'un appui, erreur de syntaxe",
+        "CABLE": "effet d'un cable, erreur de syntaxe"
+      }
+    },
+    "COMB": {
+      "bloc": true,
+      "entete": "numero_titre",
+      "liste": false,
+      "debuts": ["CHARG", "COMB", "ETAT", "SPECTRE", "PHASAGE", "INCENDIE"],
+      "suites": [],
+      "sous": {
+        "CHARG": {"liste": true, "prefixe": true, "debuts": []},
+        "COMB": {"liste": true, "prefixe": true, "debuts": []},
+        "ETAT": {"liste": true, "prefixe": true, "debuts": []},
+        "SPECTRE": {"liste": true, "prefixe": true, "debuts": []},
+        "PHASAGE": {"liste": true, "prefixe": true, "debuts": []},
+        "INCENDIE": {"liste": true, "prefixe": true, "debuts": []}
+      },
+      "mots": ["CHARG", "COMB", "ETAT", "INCENDIE", "PHASAGE", "SPECTRE"],
+      "message": "definition d'une combinaison ou d'une enveloppe, erreur de syntaxe"
+    },
+    "ENV": {
+      "bloc": true,
+      "entete": "numero_titre",
+      "liste": false,
+      "debuts": ["DEPLA", "REAC", "EFFORT", "CONTR", "PRESS", "CONTRG"],
+      "debuts_etage2": ["CHARG", "COMB", "ETAT", "SPECTRE", "PHASAGE", "HISTORIQUE", "ENV", "SURCH", "INCENDIE"],
+      "suites": [],
+      "sous": {
+        "CHARG": {"liste": true, "debuts": []},
+        "COMB": {"liste": true, "debuts": []},
+        "ETAT": {"liste": true, "debuts": []},
+        "SPECTRE": {"liste": true, "debuts": []},
+        "PHASAGE": {"liste": true, "debuts": []},
+        "HISTORIQUE": {"liste": true, "debuts": []},
+        "ENV": {"liste": true, "debuts": []},
+        "SURCH": {"liste": true, "debuts": []},
+        "INCENDIE": {"liste": true, "debuts": []}
+      },
+      "mots": [
+        "CHARG", "COMB", "CONTR", "CONTRG", "DEPLA", "DX", "DY", "DZ", "EFFORT", "ENV", "ETAT", "FX", "FY",
+        "FZ", "HISTORIQUE", "INCENDIE", "MX", "MY", "MZ", "N", "PHASAGE", "PRESS", "PX", "PY", "PZ", "REAC",
+        "RX", "RY", "RZ", "SPECTRE", "SURCH", "TY", "TZ", "VY", "VYVZ", "VYWZ", "VZ", "WY", "WYVZ", "WYWZ",
+        "WZ", "APPUI"
+      ],
+      "message": "definition d'une combinaison ou d'une enveloppe, erreur de syntaxe"
+    },
+    "ETUDE": {
+      "bloc": true,
+      "entete": "etude",
+      "liste": true,
+      "debuts": ["EFFORT", "DEPLA"],
+      "suites": ["SECTION", "SE", "SEC"],
+      "mots": ["ABS", "DEPLA", "EFFORT", "REL", "SE", "SEC", "SECTION", "SEUL", "SUP"],
+      "message": "definition des sections d'etude, erreur de syntaxe"
+    },
+    "CONTRG": {
+      "bloc": true,
+      "entete": "numero_titre",
+      "liste": true,
+      "debuts": ["CTE", "VAR"],
+      "suites": ["N", "TY", "TZ", "MX", "MY", "MZ", "CST"],
+      "sous": {
+        "VAR": {"liste": true, "debuts": ["OR", "MI", "EX"]}
+      },
+      "mots": [
+        "CST", "CTE", "EX", "LIN", "LINEAIRE", "MI", "MX", "MY", "MZ", "N", "OR", "PARA", "PARABOL", "TY",
+        "TZ", "VAR"
+      ],
+      "message": "erreur de syntaxe definition des contraintes"
+    },
+    "RESU": {
+      "bloc": true,
+      "entete": "resu",
+      "liste": true,
+      "flux": true,
+      "debuts": [
+        "CHARG", "COMB", "ETAT", "PHASAGE", "ENV", "SURCH", "NOEUD", "APPUI", "BARRE", "CABLE", "MODE",
+        "FLAMBEMENT", "SPECTRE", "HISTORIQUE", "SECTION", "INCENDIE", "FEU", "DUREE", "PSE", "PAR"
+      ],
+      "suites": [],
+      "mots": [
+        "ABS", "ACCELERATION", "APPUI", "BARRE", "CABLE", "CHARG", "CHAUD", "COMB", "CONTR", "CONTRG", "CQC",
+        "DEPLA", "DUREE", "EFFORT", "ENV", "ETAT", "FEU", "FLAMBEMENT", "FREQUENCE", "GEOM", "GLO",
+        "HISTORIQUE", "INCENDIE", "LOC", "LOCAL", "MAX", "MIN", "MODE", "NOEUD", "PAR", "PHASAGE", "PRESS",
+        "CARA", "PSE", "REL", "SECTION", "SE", "SEC", "SPECTRE", "SURCH", "TEMP", "VITESSE", "XS", "TOUT"
+      ],
+      "message": "ecriture des resultats, erreur de syntaxe"
+    },
+    "PAGINATION": {
+      "bloc": true,
+      "entete": "aucun",
+      "liste": false,
+      "debuts": ["ASC_PAGE", "MAX_LIGNE"],
+      "suites": [],
+      "mots": ["ASC_PAGE", "MAX_LIGNE"],
+      "message": "pagination, erreur de syntaxe"
+    },
+    "MASSE": {
+      "bloc": true,
+      "entete": "mots",
+      "entete_mots": ["PROPRE"],
+      "liste": true,
+      "debuts": ["BARRE", "NOEUD", "SUP"],
+      "suites": [],
+      "mots": [
+        "AUCUN", "BARRE", "DI", "EX", "EXC", "LIN", "LINEAIRE", "MASSE", "NOEUD", "OR", "PARA", "PARABOL",
+        "PROPRE", "SUP", "UNI", "X", "Y", "Z"
+      ],
+      "message": "definition des masses, erreur de syntaxe"
+    },
+    "MAT": {
+      "bloc": true,
+      "entete": "numero_titre_ligne",
+      "liste": false,
+      "debuts": [
+        "ACI_B3", "ALPHA", "AMORTISSEMENT", "AN", "AVANCE", "BHP", "BHP1", "BHP2", "BPEL", "BPEL_BL",
+        "CALCAIRE", "CEB", "CHALEUR_SPECIFIQUE_MASSIQUE", "CIMENT", "CONDUCTIVITE", "CTE", "DTP", "E", "EA",
+        "EC2", "EC2_2027", "EC2_BHP1", "EC2_BHP2", "EMISSIVITE", "EQUIVALENT", "ER", "FC28", "FCK", "FCMP",
+        "FEU", "FIB_2010", "FLUAGE", "GRANULAT", "G_DYN", "KFC", "KFD", "KFDC", "KFE", "KFEC", "KM", "KNM2",
+        "KRD", "KRDC", "KRE", "KREC", "K_CURE", "K_FORME", "LAMBDA", "LINEAIRE", "LOI", "MPA", "N", "NON",
+        "NORMAL", "NU", "OUI", "POND", "QUANTITE_AGREGAT", "QUANTITE_CIMENT", "QUANTITE_EAU", "R", "RETRAIT",
+        "RHO_FEU", "RM", "RM_EC", "RO", "ROBS", "ROH", "ROS", "RS", "S", "SILICE", "SL", "SUPERPOSITION",
+        "TEMP", "TEMPS_CURE", "THETA", "TM2", "TRACTION", "T_REF", "T_THERM", "UU"
+      ],
+      "suites": [],
+      "mots": [],
+      "message_entete": "definition du materiau : %n erreur de syntaxe",
+      "message": "definition des materiaux, erreur de syntaxe"
+    },
+    "PREC": {
+      "bloc": true,
+      "entete": "numero_titre_ligne",
+      "liste": false,
+      "debuts": [
+        "BARRE", "BILINEAIRE", "BPEL", "COEF", "E", "EC2", "EC2_2027", "F", "FPK", "INST", "KP", "KPHI",
+        "LG_SCEL", "LINEAIRE", "LOI", "MU0", "PARABOL", "PERTE", "PHI", "PRETENSION", "R1000", "RATIO",
+        "RECUL", "SECTION", "SEUIL", "TENSION", "TORON"
+      ],
+      "suites": [],
+      "mots": [],
+      "message_entete": "dispositif de precontrainte : %n erreur de syntaxe",
+      "message": "definition de la precontrainte, erreur de syntaxe"
+    },
+    "CABLE": {
+      "bloc": true,
+      "entete": "numero_titre_ligne",
+      "liste": false,
+      "debuts": [
+        "ALIGNE", "BARRE", "EX", "EXTERIEUR", "GIS", "INTERIEUR", "LG_GAINE", "NON", "OR", "PAS_CABLE",
+        "PENTE", "PREC", "RAYON", "RETENSION", "SIMUL", "TENSION", "TOUT", "TRACE", "X", "Y", "Z"
+      ],
+      "suites": [],
+      "sous": {
+        "TRACE": {"liste": true, "debuts": ["INTERIEUR", "EXTERIEUR", "X", "Y", "Z", "PENTE", "GIS", "ALIGNE", "RAYON"]}
+      },
+      "mots": [],
+      "message": "definition des cables, erreur de syntaxe"
+    },
+    "TABLIER": {
+      "bloc": true,
+      "entete": "aucun",
+      "liste": false,
+      "debuts": [
+        "AXE", "BARRE", "CLASSE", "KBARRE", "KTRANS", "LARGEUR", "LDIF", "PAS_LIGNE", "REP_TRANS", "TRAFIC",
+        "VOIE", "ZONE_TRANS"
+      ],
+      "suites": [],
+      "sous": {
+        "ZONE_TRANS": {"liste": true, "debuts": []},
+        "REP_TRANS": {"liste": true, "debuts": []}
+      },
+      "mots": [],
+      "message": "erreur de syntaxe definition du tablier"
+    },
+    "SURCH": {
+      "bloc": true,
+      "entete": "numero_titre",
+      "liste": false,
+      "debuts": [
+        "ABS", "AL", "ALG", "AL_1960", "AUCUN", "BARRE", "BC", "BC_1960", "BT", "CARA", "CENTRE", "CH_23M3",
+        "CH_34M3", "COEFLRES", "COEFTS", "COEFUDL", "COEFVS", "COMB", "CONTR", "CONTRG", "CONVOI", "CORRELE",
+        "CTE", "CV_C1", "CV_C2", "CV_D2F1", "CV_D3F1", "CV_D3F2", "CV_E2F1", "CV_E3F1", "CV_E3F2",
+        "DEBORDVOIE", "DEPLA", "DX", "DY", "DZ", "EFFORT", "EXC", "FREIN", "FREQ", "FX", "FY", "FZ",
+        "LGEXCLU", "LIBRE", "LM1", "LM2", "LM3", "LM4", "LMF3", "LMF3B", "MC120", "MC80", "ME120", "ME80",
+        "MX", "MY", "MZ", "N", "NONCORRELE", "NON_FREQUENT", "NSE", "PAS_CONV", "PIETON", "PLANCHER", "POND",
+        "PONDVS", "PRESS", "PX", "PY", "PZ", "REAC", "REL", "RX", "RY", "RZ", "SENS", "SEUIL", "SURFI",
+        "TOUT", "TROT", "TROT_EC", "TROT_LM1", "TY", "TZ", "VAR", "VS1", "VS10", "VS11", "VS12", "VS13",
+        "VS14", "VS15", "VS16", "VS17", "VS18", "VS2", "VS3", "VS4", "VS5", "VS6", "VS7", "VS8", "VS9",
+        "VS_108_GRUE", "VS_120_OAE", "VS_120_OAN", "VS_1946_3CL", "VS_1946_4CL", "VS_48_GRUE", "VS_72_GRUE",
+        "VS_72_OAE", "VS_72_OAN", "VS_94_GRUE", "VS_94_OAE", "VS_94_OAN", "VS_F61_D", "VS_F61_E", "VY",
+        "VYVZ", "VYWZ", "VZ", "WY", "WYVZ", "WYWZ", "WZ", "Y", "YVS", "ZONE", "ZONEVS"
+      ],
+      "suites": [],
+      "mots": [],
+      "message": "erreur de syntaxe definition des surcharges"
+    },
+    "CONVOI": {
+      "bloc": true,
+      "entete": "numero_titre",
+      "liste": true,
+      "debuts": [
+        "COEF", "DIR", "ESSIEU", "FX", "FY", "FZ", "GLO", "IMPACT", "LARGEUR", "LOCAL", "LONG", "MAX_CAM",
+        "MAX_FILE", "MX", "MY", "MZ", "POIDS", "TOUT", "TRANS", "XL", "YL"
+      ],
+      "suites": [],
+      "mots": [],
+      "message": "erreur de syntaxe definition d'un convoi"
+    },
+    "ALG": {
+      "bloc": true,
+      "entete": "numero_titre",
+      "liste": true,
+      "debuts": [
+        "COEF", "DENS", "DIR", "FX", "FY", "FZ", "GLO", "LARG", "LARGEUR", "LOCAL", "MX", "MY", "MZ", "TRANS",
+        "VOIE", "X", "Y"
+      ],
+      "suites": [],
+      "mots": [],
+      "message": "erreur de syntaxe definition d'un chargement de type A(l)"
+    },
+    "EUROCODE": {
+      "bloc": true,
+      "entete": "aucun",
+      "liste": false,
+      "debuts": ["AJUSTEMENT", "CLASSE", "COMB", "FREQ", "LM2", "POIDS", "PSI", "TS", "UDL"],
+      "suites": [],
+      "mots": [],
+      "message": "syntaxe Eurocode incorrecte"
+    },
+    "AMORTISSEMENT": {
+      "bloc": true,
+      "entete": "numero_titre",
+      "liste": false,
+      "debuts": ["AUTOMATIQUE", "ENERGIE", "KSI", "MASSE", "MODE", "POND", "RIGIDITE", "TOUT"],
+      "suites": [],
+      "mots": [],
+      "message": "erreur de syntaxe"
+    },
+    "SPECTRE": {
+      "bloc": true,
+      "entete": "numero_titre",
+      "entete_mots": ["REPONSE"],
+      "liste": false,
+      "debuts": [
+        "ACCELERATION", "ALPHA", "AX", "AY", "AZ", "BETA", "COMB", "CQC", "ETA", "EUROCODE", "GAMMA",
+        "HORIZONTAL", "KSI", "LIN", "LINEAIRE", "PERIODE", "POND", "Q", "REDUIT", "S", "SPECTRE", "SRSS",
+        "ST", "VERTICAL", "X", "Y", "Z"
+      ],
+      "suites": [],
+      "mots": [],
+      "message": "erreur de syntaxe"
+    },
+    "ACCELEROGRAMME": {
+      "bloc": true,
+      "entete": "numero_titre",
+      "liste": false,
+      "debuts": [
+        "ACCELERATION", "ALPHA", "AX", "AY", "AZ", "BETA", "CONTR", "CONTRG", "DEPLA", "DX", "DY", "DZ",
+        "EFFORT", "FX", "FY", "FZ", "LISTER", "METHODE", "MX", "MY", "MZ", "N", "PAS_TEMPS", "POND", "PRESS",
+        "PX", "PY", "PZ", "REAC", "RX", "RY", "RZ", "TY", "TZ", "VY", "VYVZ", "VYWZ", "VZ", "WY", "WYVZ",
+        "WYWZ", "WZ"
+      ],
+      "suites": [],
+      "mots": [],
+      "message": "erreur de syntaxe"
+    },
+    "DYNAMIQUE": {
+      "bloc": true,
+      "entete": "numero_titre",
+      "entete_mots": ["CONVOI", "CHARG"],
+      "liste": false,
+      "debuts": [
+        "ALPHA", "BARRE", "CHARG", "COEF", "CONTR", "CONTRG", "CONVOI", "DEPLA", "DX", "DY", "DZ", "EFFORT",
+        "FREQUENCE", "FX", "FY", "FZ", "GLO", "LOCAL", "METHODE", "MODE", "MX", "MY", "MZ", "N", "PAS_TEMPS",
+        "PHI", "POND", "PRESS", "PX", "PY", "PZ", "REAC", "RX", "RY", "RZ", "TEMPS", "TY", "TZ", "VITESSE",
+        "VY", "VYVZ", "VYWZ", "VZ", "WY", "WYVZ", "WYWZ", "WZ"
+      ],
+      "suites": [],
+      "mots": [],
+      "message": "erreur de syntaxe"
+    },
+    "EXPOSITION": {
+      "bloc": true,
+      "entete": "numero_titre",
+      "entete_mots": ["FEU"],
+      "liste": true,
+      "debuts": [
+        "ADIABATIQUE", "CN", "CONVECTION", "EC1", "HC", "HCM", "LOI", "LOI_GAZ", "LOI_PAROI", "PROTECTION",
+        "TEMP", "TOUT"
+      ],
+      "suites": [],
+      "mots": [],
+      "message": "definition de l'exposition au feu erreur de syntaxe"
+    },
+    "SECTION": {
+      "bloc": true,
+      "entete": "numero_titre",
+      "liste": false,
+      "debuts": [
+        "CERCLE", "DALLE", "DIAMETRE", "EPAISSEUR", "EXPOSITION", "INF", "LARGEUR", "MAILLE", "MAT",
+        "PERIMETRE", "RECTANGLE", "SUP", "VY", "VZ", "WY", "WZ", "Y", "Z"
+      ],
+      "suites": [],
+      "mots": [],
+      "message": "erreur de syntaxe"
+    },
+    "ACIER": {
+      "bloc": true,
+      "entete": "numero_titre",
+      "liste": false,
+      "debuts": ["CHAUD", "CLASSE", "DIAMETRE", "E", "FROID", "FYK", "LAMINE", "N", "SECTION", "X"],
+      "suites": [],
+      "mots": [],
+      "message": "erreur de syntaxe"
+    },
+    "ARMATURE": {
+      "bloc": true,
+      "entete": "numero_titre",
+      "liste": false,
+      "debuts": ["ACIER"],
+      "suites": [],
+      "mots": [],
+      "message": "erreur de syntaxe"
+    },
+    "FEU": {
+      "bloc": true,
+      "entete": "numero_titre",
+      "liste": false,
+      "debuts": ["DUREE", "MAILLE", "TEMP"],
+      "suites": [],
+      "mots": [],
+      "message": "erreur de syntaxe"
+    },
+    "INCENDIE": {
+      "bloc": true,
+      "entete": "numero_titre",
+      "liste": false,
+      "debuts": ["CHARG", "FEU", "LOCAL", "PHASAGE"],
+      "suites": [],
+      "mots": [],
+      "message": "definition d'incendie, erreur de syntaxe"
+    },
+    "ANALYSE": {
+      "bloc": true,
+      "entete": "mots",
+      "entete_mots": ["FEU"],
+      "liste": false,
+      "debuts": [
+        "CARA", "CTE", "GARDER", "MAX_ITER", "NEWTON_RAPHSON", "NON", "OUI", "PERIODE", "SPATIALE", "VAR",
+        "Y", "ZERO"
+      ],
+      "suites": [],
+      "mots": [],
+      "message": "definition des parametres de Newton-Raphson, syntaxe incorrecte"
+    }
+  }
+}

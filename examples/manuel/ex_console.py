@@ -1,28 +1,28 @@
 # Premier calcul : console en acier IPE 300 de 4 m chargée en bout.
-import json
 import keta
+from keta.units import kN, kNm, mm
 
 m = keta.Model()
-a = m.add_node(0.0, 0.0, 0.0)            # encastrement
-b = m.add_node(4.0, 0.0, 0.0)            # extrémité libre
-acier = m.steel()                        # E = 210 GPa, nu = 0,3
-ipe = m.add_section("IPE300")
-poutre = m.add_beam(a, b, section=ipe, material=acier)
-m.fix(a)
-m.add_point_load(b, fz=-10e3)            # 10 kN vers le bas (cas 1)
+a = m.nodes.add(0.0, 0.0, 0.0)           # encastrement
+b = m.nodes.add(4.0, 0.0, 0.0)           # extrémité libre
+acier = m.materials.steel()              # E = 210 GPa, nu = 0,3
+ipe = m.sections.catalog("IPE300")
+poutre = m.bars.add(a, b, section=ipe, material=acier)
+m.supports.fix(a)
+P = m.cases.add("P", kind="variable")    # un cas se crée avec sa nature
+P.point(b, fz=-10 * kN)                  # 10 kN vers le bas
 
-res = m.analyze()
-cas = res.case(1)
-ux, uy, uz, rx, ry, rz = cas.displacement(b)
-print(f"flèche en bout     uz = {uz * 1e3:.4f} mm")
-print(f"rotation en bout   ry = {ry * 1e3:.4f} mrad")
-noeud, (fx, fy, fz, mx, my, mz) = cas.reactions()[0]
-print(f"réaction au noeud {noeud} : Fz = {fz / 1e3:.3f} kN, My = {my / 1e3:.3f} kN.m")
+r = m.analyze()
+cas = r[P]                               # ou r["P"]
+d = cas.displacement(b)
+print(f"flèche en bout     uz = {d.uz / mm:.4f} mm")
+print(f"rotation en bout   ry = {d.ry * 1e3:.4f} mrad")
+noeud, R = next(iter(cas.reactions.items()))
+print(f"réaction au noeud {noeud.id} : Fz = {R.fz / kN:.3f} kN, My = {R.my / kNm:.3f} kN.m")
 
 # Contrôle : flexion + effort tranchant (poutre de Timoshenko), avec les
-# caractéristiques effectivement retenues pour la section (modèle JSON)
-p = json.loads(m.to_json())["sections"][0]["props"]
+# caractéristiques effectivement retenues pour la section (lues sur l'entité)
 E, G = 210e9, 210e9 / (2 * 1.3)
-w = -10e3 * 4.0**3 / (3 * E * p["Iy"]) - 10e3 * 4.0 / (G * p["Avz"])
-print(f"forme fermée       uz = {w * 1e3:.4f} mm")
-assert abs(uz - w) < 1e-9 * abs(w)
+w = -10e3 * 4.0**3 / (3 * E * ipe.Iy) - 10e3 * 4.0 / (G * ipe.Avz)
+print(f"forme fermée       uz = {w / mm:.4f} mm")
+assert abs(d.uz - w) < 1e-9 * abs(w)

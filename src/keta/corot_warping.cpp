@@ -1,4 +1,5 @@
 #include "keta/corot_warping.h"
+#include "keta/errors.h"
 
 #include <cmath>
 #include <limits>
@@ -13,10 +14,9 @@ using corot::CorotElem;
 
 struct WElem {
   CorotElem ce;
-  Eigen::Matrix4d Ktw = Eigen::Matrix4d::Zero();  // (theta1, psi1, theta2, psi2)
+  Eigen::Matrix4d Ktw = Eigen::Matrix4d::Zero();
   bool warp = false;
   double EIw = 0;
-  // the element energy on the 14 element DOFs (q12, psi_i, psi_j)
   template <class T>
   T energy(const std::array<T, 14>& x) const {
     std::array<T, 12> q;
@@ -26,7 +26,7 @@ struct WElem {
     for (int i = 0; i < 7; ++i)
       for (int j = 0; j < 7; ++j) {
         if (i == 0 && j == 0) continue;
-        if (warp && (i == 1 || i == 4) && (j == 1 || j == 4)) continue;  // the torsion: K_tw below
+        if (warp && (i == 1 || i == 4) && (j == 1 || j == 4)) continue;
         if (ce.Kbar(i, j) != 0.0) w = w + d[static_cast<std::size_t>(i)] * (0.5 * ce.Kbar(i, j)) * d[static_cast<std::size_t>(j)];
       }
     if (warp) {
@@ -38,7 +38,7 @@ struct WElem {
     return w;
   }
 };
-}  // namespace
+}
 
 CorotWarpingResults solve_corotational_warping(const Model& model, Id case_id, const WarpingSpec& spec,
                                                const CorotOptions& opt) {
@@ -49,7 +49,6 @@ CorotWarpingResults solve_corotational_warping(const Model& model, Id case_id, c
   const Assembled asm_ = assemble_elements(model);
   const int nn = static_cast<int>(model.nodes.size());
   const int ndof = 7 * nn;
-  // elements
   std::vector<WElem> el;
   std::vector<char> warp_node(static_cast<std::size_t>(nn), 0);
   for (std::size_t e = 0; e < model.bars.size(); ++e) {
@@ -60,7 +59,6 @@ CorotWarpingResults solve_corotational_warping(const Model& model, Id case_id, c
     WElem w;
     w.ce = corot::make_corot_elem(model, asm_, e, opt.measure);
     const auto it = spec.Iw.find(b.section);
-    // the spec overrides; else the section's own warping constant
     const SectionProps& sp0 = model.section(b.section).props;
     require(sp0.beta_x == 0.0, "corotational warping: monosymmetric section (beta_x != 0) not covered");
     const double Iw = it != spec.Iw.end() ? it->second : sp0.Iw;
@@ -82,7 +80,6 @@ CorotWarpingResults solve_corotational_warping(const Model& model, Id case_id, c
     }
     el.push_back(w);
   }
-  // DOFs: supports, restrained warping, warping where no warping bar reaches
   std::vector<char> blocked(static_cast<std::size_t>(ndof), 0);
   for (const Support& s : model.supports) {
     const int ni = model.node_index(s.node);
@@ -98,7 +95,6 @@ CorotWarpingResults solve_corotational_warping(const Model& model, Id case_id, c
   int nf = 0;
   for (int g = 0; g < ndof; ++g)
     if (!blocked[static_cast<std::size_t>(g)]) fr[static_cast<std::size_t>(g)] = nf++;
-  // loads: dead nodal forces
   VecX F = VecX::Zero(ndof);
   for (const Load& l : model.load_case(case_id).loads) {
     require(l.kind == Load::Kind::NodalForce && l.M.squaredNorm() == 0,
@@ -119,7 +115,6 @@ CorotWarpingResults solve_corotational_warping(const Model& model, Id case_id, c
     if (a < 12) return 7 * w.ce.nj + a - 6;
     return a == 12 ? 7 * w.ce.ni + 6 : 7 * w.ce.nj + 6;
   };
-  // internal force (and tangent) on the full DOFs
   auto evaluate = [&](const VecX& u, VecX& fint, SpMat* K) {
     fint = VecX::Zero(ndof);
     std::vector<Triplet> t;
@@ -176,8 +171,6 @@ CorotWarpingResults solve_corotational_warping(const Model& model, Id case_id, c
       SpMat K;
       evaluate(u, fint, &K);
       const VecX r = Fl - free_part(fint);
-      // the round-off floor of K u (stiff axial terms: eps ||K|| |u| that no
-      // iteration removes), as solve_corotational
       double kmax = 0;
       for (int k = 0; k < K.outerSize(); ++k)
         for (SpMat::InnerIterator iq(K, k); iq; ++iq) kmax = std::max(kmax, std::fabs(iq.value()));
@@ -189,11 +182,6 @@ CorotWarpingResults solve_corotational_warping(const Model& model, Id case_id, c
       }
       fac.factorize(K);
       const VecX du = fac.solve(r);
-      // line search (Crisfield vol. 1 sec. 9.3, as solve_corotational):
-      // accept once the directional derivative of the potential along du
-      // has dropped below 0.8 of its start value, or the inf-norm residual
-      // has dropped (a stiff load arm carries a large but harmless axial
-      // residual on the linear predictor)
       const double g0 = std::fabs(du.dot(r)), r0 = r.lpNorm<Eigen::Infinity>();
       double s = 1.0;
       VecX un;
@@ -209,12 +197,10 @@ CorotWarpingResults solve_corotational_warping(const Model& model, Id case_id, c
       u = un;
       ++out.iterations;
     }
-    require(conv, "corotational warping: no convergence at load factor " + std::to_string(lam));
+    require_converged(conv, "corotational warping: no convergence at load factor " + std::to_string(lam), std::nullopt, std::nullopt, lam);
   }
   out.node_disp.resize(static_cast<std::size_t>(nn));
   for (int ni = 0; ni < nn; ++ni) out.node_disp[static_cast<std::size_t>(ni)] = u.segment<7>(7 * ni);
-  // end forces: Kbar d (the torsion of warping bars from K_tw: the end
-  // torques and the bimoments)
   for (const WElem& w : el) {
     std::array<double, 14> x;
     gather(w, u, x);
@@ -248,4 +234,4 @@ CorotWarpingResults solve_corotational_warping(const Model& model, Id case_id, c
   return out;
 }
 
-}  // namespace keta
+}

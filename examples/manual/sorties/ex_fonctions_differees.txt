@@ -9,7 +9,7 @@ age-adjusted modulus (E = 34 GPa, dphi = 2, chi = 0.8): 13.0769 GPa
 nonlinear creep factor (|sigma| = 0.6 fcm): 1.2523
 EC2 relaxation at     1000 h: 1.519 % of the initial stress
 EC2 relaxation at   500000 h: 4.871 % of the initial stress
-BPEL relaxation at 3000 days under 1400 MPa: 47.431 MPa
+BPEL relaxation at 3000 days under 1400 MPa: 47.571 MPa
 time-dependent loss (Eq. 5.46): 169.458 MPa
 EC2 law: E(28) = 34.077 GPa, E_ref(28) = 35.781 GPa, phi(10000, 28) = 1.6335, J(10000, 28) = 74.999 1/TPa
 constant stress -10 MPa: final strain -750.01 µm/m (= sigma J: -750.01)

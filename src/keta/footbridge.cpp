@@ -15,7 +15,6 @@ namespace {
 
 bool horizontal_lateral(PedestrianDirection dir) { return dir == PedestrianDirection::Lateral; }
 
-// Trapezoid: 0 below a, linear to 1 on [a, b], 1 on [b, c], linear to 0 on [c, e], 0 above.
 double trapezoid(double f, double a, double b, double c, double e) {
   if (f <= a || f >= e) return 0.0;
   if (f < b) return (f - a) / (b - a);
@@ -28,7 +27,7 @@ void require_class(FootbridgeClass cls) {
   require(c >= 1 && c <= 4, "footbridge class: I, II, III or IV");
 }
 
-}  // namespace
+}
 
 double setra_equivalent_pedestrians(double n, double xi, bool very_dense) {
   require(finite(n) && n >= 0, "setra_equivalent_pedestrians: the number of pedestrians n must be >= 0");
@@ -39,7 +38,6 @@ double setra_equivalent_pedestrians(double n, double xi, bool very_dense) {
 
 int setra_frequency_range(double f, PedestrianDirection dir) {
   require(finite(f) && f >= 0, "setra_frequency_range: the frequency must be >= 0 Hz");
-  // (r1 lower, r1 upper, r2 lower, r2 upper, r3 upper)
   const bool lat = horizontal_lateral(dir);
   const double a = lat ? 0.3 : 1.0, b = lat ? 0.5 : 1.7, c = lat ? 1.1 : 2.1, d = lat ? 1.3 : 2.6,
                e = lat ? 2.5 : 5.0;
@@ -122,8 +120,6 @@ SetraSurfaceLoad setra_surface_load(FootbridgeClass cls, int load_case, Pedestri
   SetraSurfaceLoad s;
   s.density = setra_crowd_density(cls, load_case);
   s.pedestrians = s.density * area;
-  // random frequencies and phases (10.8 sqrt(xi N)) for case 1 and the class
-  // II case 3; random phases only (1.85 sqrt(N)) for case 2 and the class I case 3
   const bool very_dense = load_case == 2 || (load_case == 3 && cls == FootbridgeClass::I);
   s.equivalent = setra_equivalent_pedestrians(s.pedestrians, xi, very_dense);
   const int harmonic = load_case == 3 ? 2 : 1;
@@ -168,21 +164,17 @@ LoadCase pedestrian_mode_load_case(const Model& model, const ModalResults& modal
     un.tail<6>() = shape[static_cast<std::size_t>(model.node_index(b->nj))];
     const Vec12 ul = el.local_displacements(un, Vec12::Zero());
     const double L = el.L();
-    // the element field along xi = x / L: axial linear, transverse Hermite
-    // cubics (v with theta_z, w with -theta_y), as polynomials c0 + c1 xi + ...
     using Poly = std::array<double, 4>;
     auto hermite = [L](double y1, double t1, double y2, double t2) -> Poly {
-      // H1 = 1 - 3x^2 + 2x^3, H2 = x - 2x^2 + x^3, H3 = 3x^2 - 2x^3, H4 = -x^2 + x^3
       return {y1, L * t1, -3 * y1 - 2 * L * t1 + 3 * y2 - L * t2, 2 * y1 + L * t1 - 2 * y2 + L * t2};
     };
     const Poly pu = {ul(0), ul(6) - ul(0), 0, 0};
     const Poly pv = hermite(ul(1), ul(5), ul(7), ul(11));
     const Poly pw = hermite(ul(2), -ul(4), ul(8), -ul(10));
-    const Mat3& R = el.R();  // local <- global: global comp = R(0,c) u + R(1,c) v + R(2,c) w
+    const Mat3& R = el.R();
     Poly p{};
     for (int k = 0; k < 4; ++k) p[k] = R(0, load.comp) * pu[k] + R(1, load.comp) * pv[k] + R(2, load.comp) * pw[k];
     auto val = [&p](double x) { return p[0] + x * (p[1] + x * (p[2] + x * p[3])); };
-    // the cubic is monotonic between the roots of its derivative: one bisection per piece
     std::vector<double> cuts = {0.0};
     {
       std::vector<double> crit;
@@ -275,4 +267,4 @@ std::vector<double> high_frequency_filtered_damping(const std::vector<double>& f
   return out;
 }
 
-}  // namespace keta
+}

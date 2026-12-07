@@ -1,21 +1,3 @@
-// The exact section nodes:
-//   Section (Exact)     an arbitrary holed polygon on wired pins;
-//   Section (Editor)    the same polygon carried in the params (GUI-edited);
-//   Section (Composite) a modular-ratio multi-material section (see below).
-//
-// Points are 3D; the section plane takes each point's (x, y) as (y, z) and
-// ignores z. Coordinates in metres. A, Iy, Iz and Wel come from keta's closed
-// form polygon integrals (exact for a polygon); the Tri6 warping FE replaces
-// J, Avy and Avz and provides Iw and the shear centre, which have no home in
-// the section properties and leave on their own pins.
-//
-// Mesh density: the target is ~3000 Tri6 elements at fineness 1 (clamped to
-// 200..200000, proportional to the fineness). The mesher takes a target edge,
-// so the count is converted with the equilateral-triangle area sqrt(3)/4 h^2
-// over the net polygon area.
-//
-// Principal axes: keta's frame element requires principal section axes, so a
-// polygon whose |Iyz| exceeds 5 % of max(Iy, Iz) is rejected (a typed error).
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -47,18 +29,13 @@ bool finite_ring(const std::vector<Vec2>& r) {
   return std::all_of(r.begin(), r.end(), [](const Vec2& p) { return std::isfinite(p.x()) && std::isfinite(p.y()); });
 }
 
-// Element budget of the mesh: 3000 * f elements, clamped to 200..200000.
 double target_elements(double f) {
   if (std::isfinite(f) && f > 0) return std::clamp(std::round(3000.0 * f), 200.0, 200000.0);
   return 3000.0;
 }
 
-// Edge of the equilateral triangle that spends `n` elements on `area`.
 double target_edge(double area, double n) { return std::sqrt(4.0 * area / (std::sqrt(3.0) * n)); }
 
-// The exact-section core shared by Section (Exact) and Section (Editor): the
-// same outer, holes, nu and fineness give identical outputs S, J, Iw, SC.
-// `name` labels the produced section.
 Outputs<Value> solve_exact_section(const SolveCtx& ctx, const std::vector<Vec2>& outer,
                                    std::vector<std::vector<Vec2>> holes, double nu, double fineness,
                                    const std::string& name) {
@@ -76,7 +53,7 @@ Outputs<Value> solve_exact_section(const SolveCtx& ctx, const std::vector<Vec2>&
   s.shape = shape;
   std::shared_ptr<const ExactSection> ex;
   try {
-    s.finalize();  // closed-form A, Iy, Iz, Wel (rejects non-principal axes)
+    s.finalize();
     ExactInput xi;
     xi.outline = outer;
     xi.holes = std::move(holes);
@@ -91,7 +68,7 @@ Outputs<Value> solve_exact_section(const SolveCtx& ctx, const std::vector<Vec2>&
           single(Value::of(Point{Vec3(ex->y_sc, ex->z_sc, 0.0)}))};
 }
 
-}  // namespace
+}
 
 ComponentInfo SectionExactNode::info() const {
   return {"keta.section_exact", "Section (Exact)", "Model",
@@ -130,13 +107,8 @@ void SectionExactNode::set_params(const json::Value& p) {
   if (const auto* x = p.get("nu"); x && x->is_number()) nu = x->as_number();
 }
 
-// ===========================================================================
-// Section (Editor)
-// ===========================================================================
-
 namespace {
 
-// A ring [[y, z], ...] from JSON, skipping malformed entries.
 std::vector<Vec2> ring_from_json(const json::Value& v) {
   std::vector<Vec2> ring;
   if (!v.is_array()) return ring;
@@ -160,7 +132,7 @@ json::Value ring_to_json(const std::vector<Vec2>& ring) {
   return a;
 }
 
-}  // namespace
+}
 
 ComponentInfo SectionEditorNode::info() const {
   return {"keta.section_editor", "Section (Editor)", "Model",
@@ -189,8 +161,6 @@ json::Value SectionEditorNode::params() const {
   return p;
 }
 void SectionEditorNode::set_params(const json::Value& p) {
-  // A truncated outer (< 3 points) keeps the current polygon rather than
-  // blanking the geometry.
   if (const auto* o = p.get("outer"))
     if (auto r = ring_from_json(*o); r.size() >= 3) outer = std::move(r);
   if (const auto* h = p.get("holes"); h && h->is_array()) {
@@ -204,36 +174,12 @@ void SectionEditorNode::set_params(const json::Value& p) {
   if (const auto* x = p.get("snap"); x && x->is_bool()) snap = x->as_bool();
 }
 
-// ===========================================================================
-// Section (Composite)
-// ===========================================================================
-//
-// Overlapping region rings resolve last-wins: the exact engine takes one
-// domain (outline + holes) plus material regions assigned last-wins by
-// element centroid, with every region boundary forced onto element edges. The
-// domain is the UNION of the rings, computed here by a small arrangement:
-// every ring edge is split at the vertices of the other rings lying on it and
-// at proper crossings; a sub-edge is on the union boundary iff exactly one of
-// its two sides is covered by a ring; the oriented boundary sub-edges chain
-// into loops (CCW outer, CW holes). The split rings are handed over as the
-// material regions, so every interface vertex is shared verbatim.
-//
-// J_eff = (GJ)_eff / G_ref: the torsion problem is G-weighted.
-// With a common Poisson ratio the G and E weights are proportional and the
-// E-weighted J is already that; otherwise a second solve on the same mesh
-// with E_e replaced by G_e recovers it (J does not depend on the reference
-// point, so the E-centroid shift of the mesh is harmless).
-//
-// Conventions: the shear areas use the E-weighted mean Poisson ratio as
-// normaliser (equal to EA / 2GA - 1 for a common ratio); like Section (Exact),
-// a section whose |Iyz| exceeds 5 % of max(Iy, Iz) is rejected.
-
 namespace {
 
 struct UnionResult {
   std::vector<Vec2> outer;
   std::vector<std::vector<Vec2>> holes;
-  std::vector<std::vector<Vec2>> split_rings;  // input rings with every arrangement vertex inserted
+  std::vector<std::vector<Vec2>> split_rings;
   double area = 0;
 };
 
@@ -249,7 +195,6 @@ UnionResult ring_union(const std::vector<std::vector<Vec2>>& rings) {
   const double diag = (hi - lo).norm();
   const double eps = 1e-9 * diag;
 
-  // Split parameters per ring edge.
   struct Edge {
     std::size_t r, i;
     Vec2 a, b;
@@ -267,12 +212,10 @@ UnionResult ring_union(const std::vector<std::vector<Vec2>>& rings) {
     for (std::size_t f = 0; f < edges.size(); ++f) {
       if (f == e) continue;
       const Edge& F = edges[f];
-      // Vertices of F lying on E.
       for (const Vec2& q : {F.a, F.b}) {
         const double t = (q - E.a).dot(d) / L2;
         if (t > 0 && t < 1 && (E.a + t * d - q).norm() <= eps) E.ts.push_back(t);
       }
-      // Proper crossing.
       const Vec2 g = F.b - F.a;
       const double den = cross2(d, g);
       if (std::fabs(den) <= 1e-14 * std::sqrt(L2) * g.norm()) continue;
@@ -283,7 +226,6 @@ UnionResult ring_union(const std::vector<std::vector<Vec2>>& rings) {
     std::sort(E.ts.begin(), E.ts.end());
   }
 
-  // Vertex pool with coincidence merging (the first spelling wins).
   std::vector<Vec2> verts;
   auto vid = [&](const Vec2& p) {
     for (std::size_t k = 0; k < verts.size(); ++k)
@@ -313,7 +255,6 @@ UnionResult ring_union(const std::vector<std::vector<Vec2>>& rings) {
     for (int v : ids) out.split_rings[r].push_back(verts[static_cast<std::size_t>(v)]);
   }
 
-  // Boundary sub-edges, oriented with the covered side on the left.
   auto covered = [&](const Vec2& p) {
     return std::any_of(rings.begin(), rings.end(), [&](const auto& r) { return point_in_polygon(r, p); });
   };
@@ -330,8 +271,6 @@ UnionResult ring_union(const std::vector<std::vector<Vec2>>& rings) {
     bnd.push_back(left ? s : std::array<int, 2>{s[1], s[0]});
   }
 
-  // Chain into loops; at a pinch vertex take the outgoing edge with the
-  // smallest clockwise turn from the reversed incoming edge.
   std::vector<char> used(bnd.size(), 0);
   std::vector<std::vector<Vec2>> loops;
   for (std::size_t s0 = 0; s0 < bnd.size(); ++s0) {
@@ -377,7 +316,7 @@ UnionResult ring_union(const std::vector<std::vector<Vec2>>& rings) {
   return out;
 }
 
-}  // namespace
+}
 
 ComponentInfo SectionCompositeNode::info() const {
   return {"keta.section_composite", "Section (Composite)", "Model",
@@ -405,7 +344,6 @@ Outputs<Value> SectionCompositeNode::solve(const SolveCtx& ctx, const std::vecto
   if (mats.size() != rings.size())
     throw ComponentError("M: " + std::to_string(mats.size()) + " materials for " + std::to_string(rings.size()) +
                          " region rings (counts must match)");
-  // Input checks of the composite backend.
   auto fail_c = [](const std::string& msg) { throw ComponentError("composite section: " + msg); };
   const double e_ref = mats[0].E;
   if (!(std::isfinite(e_ref) && e_ref > 0))
@@ -447,8 +385,6 @@ Outputs<Value> SectionCompositeNode::solve(const SolveCtx& ctx, const std::vecto
     throw ComponentError(
         "composite section: section axes are not principal (|Iyz| > 5% of max(Iy,Iz)); rotate the input");
 
-  // Display outline: the largest-area ring as the outer, the rest as holes
-  // (a best-effort picture of a nested composite).
   std::vector<std::size_t> order(rings.size());
   for (std::size_t i = 0; i < order.size(); ++i) order[i] = i;
   std::stable_sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) {
@@ -460,7 +396,7 @@ Outputs<Value> SectionCompositeNode::solve(const SolveCtx& ctx, const std::vecto
   shape.outer = to_shape(rings[order[0]]);
   for (std::size_t k = 1; k < order.size(); ++k) shape.holes.push_back(to_shape(rings[order[k]]));
   s.shape = shape;
-  s.props = ex->props();  // transformed to the reference material
+  s.props = ex->props();
   for (std::size_t i = 0; i < rings.size(); ++i)
     for (std::size_t k = 0; k < rings[i].size(); ++k)
       s.stress_points.push_back({"r" + std::to_string(i) + "v" + std::to_string(k), rings[i][k].x() - ex->yc,
@@ -478,4 +414,4 @@ void SectionCompositeNode::set_params(const json::Value& p) {
   if (const auto* x = p.get("fineness"); x && x->is_number()) fineness = x->as_number();
 }
 
-}  // namespace keta::param
+}

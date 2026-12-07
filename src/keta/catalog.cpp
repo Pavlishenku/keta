@@ -6,8 +6,6 @@ namespace keta {
 
 namespace {
 
-// One row: designation number and nominal h, b, tw, tf, r in MILLIMETRES (as
-// tabulated by EN 10365; converted to metres on lookup).
 struct Row {
   int size;
   double h, b, tw, tf, r;
@@ -68,7 +66,7 @@ const Family kFamilies[] = {
     {"HEM", kHEM, std::size(kHEM)},
 };
 
-}  // namespace
+}
 
 std::string normalize_designation(const std::string& name) {
   std::string out;
@@ -111,4 +109,4 @@ std::vector<std::string> catalog_designations() {
   return out;
 }
 
-}  // namespace keta
+}

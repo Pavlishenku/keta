@@ -1,7 +1,3 @@
-// Frame Grid: a whole building frame's geometry from six numbers. Downstream
-// Beam / Support / Load nodes pair items by index, so the generation ORDER is
-// part of the contract. Grid, Polar Grid and Connect: the composable lattice +
-// wiring-rule family.
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -36,7 +32,6 @@ Outputs<Value> FrameGrid::solve(const SolveCtx&, const std::vector<Tree>& in) co
   const double ly = first_number(input_or_empty(in, 4)).value_or(6.0);
   const double h = first_number(input_or_empty(in, 5)).value_or(3.5);
 
-  // Guards: a bad parameter is a typed component error, never a crash.
   for (auto [name, v] : {std::pair<const char*, std::int64_t>{"NX", nx}, {"NY", ny}, {"NS", ns}})
     if (v < 1 || v > kMaxDim)
       throw ComponentError(std::string(name) + " must be in 1..=" + std::to_string(kMaxDim) + ", got " +
@@ -46,7 +41,6 @@ Outputs<Value> FrameGrid::solve(const SolveCtx&, const std::vector<Tree>& in) co
       throw ComponentError(std::string(name) + " must be finite and > 0, got " + Value::number(v).describe());
 
   const auto NX = static_cast<std::size_t>(nx), NY = static_cast<std::size_t>(ny), NS = static_cast<std::size_t>(ns);
-  // Bar-count guard, checked BEFORE materializing anything.
   const std::size_t total = (NX + 1) * (NY + 1) * NS + NS * (NY + 1) * NX + NS * (NX + 1) * NY;
   if (total > kMaxBars)
     throw ComponentError("frame grid would generate " + std::to_string(total) + " bars, over the cap of " +
@@ -56,7 +50,6 @@ Outputs<Value> FrameGrid::solve(const SolveCtx&, const std::vector<Tree>& in) co
   auto line = [](Vec3 a, Vec3 b) { return Value::of(Line{a, b}); };
   auto at = [](std::size_t k, double step) { return static_cast<double>(k) * step; };
 
-  // Columns: for j, i, s -> (i*LX, j*LY, s*H) up to (.., (s+1)*H).
   Tree columns;
   columns.ensure_path(p0);
   for (std::size_t j = 0; j <= NY; ++j)
@@ -64,7 +57,6 @@ Outputs<Value> FrameGrid::solve(const SolveCtx&, const std::vector<Tree>& in) co
       for (std::size_t s = 0; s < NS; ++s)
         columns.append(p0, line(Vec3(at(i, lx), at(j, ly), at(s, h)), Vec3(at(i, lx), at(j, ly), at(s + 1, h))));
 
-  // X-beams: at each floor level, one bay along +X.
   Tree xb;
   xb.ensure_path(p0);
   for (std::size_t s = 1; s <= NS; ++s)
@@ -72,7 +64,6 @@ Outputs<Value> FrameGrid::solve(const SolveCtx&, const std::vector<Tree>& in) co
       for (std::size_t i = 0; i < NX; ++i)
         xb.append(p0, line(Vec3(at(i, lx), at(j, ly), at(s, h)), Vec3(at(i + 1, lx), at(j, ly), at(s, h))));
 
-  // Y-beams: at each floor level, one bay along +Y.
   Tree yb;
   yb.ensure_path(p0);
   for (std::size_t s = 1; s <= NS; ++s)
@@ -80,13 +71,11 @@ Outputs<Value> FrameGrid::solve(const SolveCtx&, const std::vector<Tree>& in) co
       for (std::size_t j = 0; j < NY; ++j)
         yb.append(p0, line(Vec3(at(i, lx), at(j, ly), at(s, h)), Vec3(at(i, lx), at(j + 1, ly), at(s, h))));
 
-  // Base points: the whole ground grid (support seats).
   Tree base;
   base.ensure_path(p0);
   for (std::size_t j = 0; j <= NY; ++j)
     for (std::size_t i = 0; i <= NX; ++i) base.append(p0, Value::of(Point{Vec3(at(i, lx), at(j, ly), 0.0)}));
 
-  // Windward-face points: the x = 0 face above ground (wind load seats).
   Tree windward;
   windward.ensure_path(p0);
   for (std::size_t s = 1; s <= NS; ++s)
@@ -95,13 +84,8 @@ Outputs<Value> FrameGrid::solve(const SolveCtx&, const std::vector<Tree>& in) co
   return {columns, xb, yb, base, windward};
 }
 
-// ============================ Grid / Polar Grid / Connect ============================
-
 namespace {
 
-// Defensive pin readers: the FIRST non-null item of the whole tree,
-// converted (a first item of the wrong kind falls back to the default, it is
-// not skipped) — except bool and point, which take the first convertible one.
 const Value* head(const std::vector<Tree>& in, std::size_t i) {
   if (i >= in.size()) return nullptr;
   for (const auto& kv : in[i].branches())
@@ -125,7 +109,6 @@ std::vector<double> numbers_at(const std::vector<Tree>& in, std::size_t i) {
   return out;
 }
 
-// A double as the error messages print it: "NaN", "inf", shortest form.
 std::string rs(double x) {
   if (std::isnan(x)) return "NaN";
   if (std::isinf(x)) return x > 0 ? "inf" : "-inf";
@@ -137,7 +120,7 @@ std::string rs(double x) {
   return buf;
 }
 
-}  // namespace
+}
 
 ComponentInfo GridNode::info() const {
   return {"keta.grid", "Grid", "Geometry", "Rectilinear point lattice (line / rectangle / box)"};
@@ -270,8 +253,6 @@ Outputs<Value> ConnectNode::solve(const SolveCtx&, const std::vector<Tree>& in) 
     throw ComponentError("Connect: " + std::to_string(src_count) + " source points exceed the emitted-line cap of " +
                          std::to_string(kMaxLines));
 
-  // Positional addressing: the ascending distinct last index per sibling
-  // group, and the ascending distinct second-to-last index per parent group.
   using Key = std::vector<int>;
   std::map<Key, std::vector<int>> last_by_prefix, second_by_prefix2;
   for (const auto& kv : p.branches()) {
@@ -307,7 +288,7 @@ Outputs<Value> ConnectNode::solve(const SolveCtx&, const std::vector<Tree>& in) 
     const auto len = static_cast<std::int64_t>(lasts.size());
     const auto q = static_cast<std::int64_t>(std::find(lasts.begin(), lasts.end(), ix[l - 1]) - lasts.begin());
     std::int64_t tj = q + dj;
-    if (w) tj = ((tj % len) + len) % len;  // rem_euclid
+    if (w) tj = ((tj % len) + len) % len;
     if (tj < 0 || tj >= len) continue;
     std::vector<int> target = ix;
     if (target_second) target[l - 2] = *target_second;
@@ -327,4 +308,4 @@ Outputs<Value> ConnectNode::solve(const SolveCtx&, const std::vector<Tree>& in) 
   return {out};
 }
 
-}  // namespace keta::param
+}

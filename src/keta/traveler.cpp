@@ -27,8 +27,6 @@ std::vector<double> traveler_reactions(const FormTraveler& t) {
   }
   const double det = sxx * syy - sxy * sxy;
   require(det > 1e-12 * std::max(sxx * syy, 1e-300), "traveler: support points collinear or coincident");
-  // F_i = W / n + b (x_i - mx) + c (y_i - my): sum F = W; the moment balances
-  // [Sxx Sxy; Sxy Syy] [b c] = W (cg - mean)
   const double rx = t.weight * (t.cg_x - mx), ry = t.weight * (t.cg_y - my);
   const double b = (rx * syy - ry * sxy) / det, c = (ry * sxx - rx * sxy) / det;
   std::vector<double> F(n);
@@ -64,4 +62,4 @@ std::vector<Load> traveler_move_loads(const FormTraveler& from, const FormTravel
   return out;
 }
 
-}  // namespace keta
+}

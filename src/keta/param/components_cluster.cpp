@@ -1,5 +1,3 @@
-// Clusters. Hydration and the fold operation live in the document layer
-// (document.cpp), which holds the registry.
 #include "keta/param/components.h"
 
 namespace keta::param {
@@ -18,11 +16,7 @@ void read_name_tag(const json::Value& p, std::string& name, std::string& tag) {
   if (const auto* x = p.get("tag"); x && x->is_string()) tag = x->as_string();
 }
 
-}  // namespace
-
-// ---------------------------------------------------------------------------
-// Markers
-// ---------------------------------------------------------------------------
+}
 
 ComponentInfo ClusterInNode::info() const {
   return {kClusterInTypeId, "Cluster Input", "Params", "Cluster plumbing: an input boundary of a cluster's inner graph"};
@@ -53,10 +47,6 @@ Outputs<Value> ClusterOutNode::solve(const SolveCtx&, const std::vector<Tree>& i
 json::Value ClusterOutNode::params() const { return name_tag(name, tag); }
 void ClusterOutNode::set_params(const json::Value& p) { read_name_tag(p, name, tag); }
 
-// ---------------------------------------------------------------------------
-// Cluster
-// ---------------------------------------------------------------------------
-
 ComponentInfo ClusterNode::info() const {
   return {kClusterTypeId, "Cluster", "Params", "A subgraph packaged as one node (fold a selection, or load a preset)"};
 }
@@ -75,11 +65,9 @@ std::vector<PinSpec> ClusterNode::outputs() const {
 
 Outputs<Value> ClusterNode::solve(const SolveCtx& ctx, const std::vector<Tree>& in) const {
   if (!inner) {
-    if (pins.empty() && doc.empty()) return {};  // a blank cluster is harmless
+    if (pins.empty() && doc.empty()) return {};
     throw ComponentError("cluster not hydrated");
   }
-  // Work on a copy: the template stays clean and the engine memoizes THIS
-  // node (one inner evaluation per outer-input change).
   Graph<Value> g = *inner;
   std::size_t k = 0;
   for (NodeId id : g.node_ids())
@@ -104,8 +92,6 @@ Outputs<Value> ClusterNode::solve(const SolveCtx& ctx, const std::vector<Tree>& 
   return outs;
 }
 
-// Keys in alphabetical order (doc, name, pins; dir, name, tag), the document's
-// key layout.
 json::Value ClusterNode::params() const {
   json::Value arr = json::Value::array();
   for (const ClusterPin& p : pins) {
@@ -138,7 +124,7 @@ void ClusterNode::set_params(const json::Value& p) {
       pins.push_back(std::move(cp));
     }
   }
-  inner.reset();  // the document layer re-hydrates after the load
+  inner.reset();
 }
 
-}  // namespace keta::param
+}

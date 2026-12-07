@@ -1,4 +1,4 @@
-<keta.Model: 40 nodes, 40 bars, 4 cases, 2 combos>
+<keta.Model: 40 nodes, 40 bars, 4 cases, 2 combinations>
 problems: []
                         M top corner   M mid-top  M bot corner   M mid-base      N wall
 self-weight                    18.15      -38.10        -50.87        64.41      -87.50

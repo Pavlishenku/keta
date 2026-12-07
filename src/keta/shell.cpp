@@ -4,18 +4,12 @@
 
 namespace keta {
 
-// ===========================================================================
-// Local frame + small helpers
-// ===========================================================================
-
 Mat3 plane_frame(const Vec3& normal, const std::optional<Vec3>& local_x) {
   require(finite(normal), "plane frame: non-finite normal");
   double nl = normal.norm();
   require(nl > 0, "plane frame: zero-length normal");
   Vec3 zhat = normal / nl;
 
-  // Seed for local x: the optional override, else global X with a global-Y
-  // fallback when the projection collapses.
   auto project = [&](const Vec3& a) -> std::optional<Vec3> {
     if (!finite(a)) return std::nullopt;
     double al = a.norm();
@@ -26,7 +20,7 @@ Mat3 plane_frame(const Vec3& normal, const std::optional<Vec3>& local_x) {
     return Vec3(pa / pa.norm());
   };
   std::optional<Vec3> xhat;
-  if (local_x) xhat = project(*local_x);  // defensive fallback if degenerate
+  if (local_x) xhat = project(*local_x);
   if (!xhat) xhat = project(Vec3(1, 0, 0));
   if (!xhat) xhat = project(Vec3(0, 1, 0));
   require(xhat.has_value(), "plane frame: cannot build a local frame");
@@ -67,19 +61,15 @@ void ShellResultants::recompute_principals() {
 
 namespace {
 
-// Local DOF index of engineering DOF `which` (0..5) at node `node` (0..2).
 constexpr int dof_of(int node, int which) { return 6 * node + which; }
 
-// Membrane block [u, v, rz] per node (Allman), in [u1,v1,t1,...,u3,v3,t3] order.
 constexpr std::array<int, 9> kMemIdx{dof_of(0, 0), dof_of(0, 1), dof_of(0, 5),
                                      dof_of(1, 0), dof_of(1, 1), dof_of(1, 5),
                                      dof_of(2, 0), dof_of(2, 1), dof_of(2, 5)};
-// Bending/shear block [w, rx, ry] per node.
 constexpr std::array<int, 9> kBendIdx{dof_of(0, 2), dof_of(0, 3), dof_of(0, 4),
                                       dof_of(1, 2), dof_of(1, 3), dof_of(1, 4),
                                       dof_of(2, 2), dof_of(2, 3), dof_of(2, 4)};
 
-// s * [[1,nu,0],[nu,1,0],[0,0,(1-nu)/2]] — the plane-stress / plate shape.
 Mat3 plane_stress(double s, double nu) {
   Mat3 d = Mat3::Zero();
   d(0, 0) = s;
@@ -90,12 +80,11 @@ Mat3 plane_stress(double s, double nu) {
   return d;
 }
 
-// Cartesian shape-function derivatives of the linear triangle.
 void dn_cartesian(const std::array<std::array<double, 2>, 3>& xy, double dndx[3],
                   double dndy[3]) {
   double x21 = xy[1][0] - xy[0][0], y21 = xy[1][1] - xy[0][1];
   double x31 = xy[2][0] - xy[0][0], y31 = xy[2][1] - xy[0][1];
-  double det = x21 * y31 - x31 * y21;  // = 2A
+  double det = x21 * y31 - x31 * y21;
   const double dndr[3] = {-1.0, 1.0, 0.0};
   const double dnds[3] = {-1.0, 0.0, 1.0};
   for (int i = 0; i < 3; ++i) {
@@ -104,20 +93,12 @@ void dn_cartesian(const std::array<std::array<double, 2>, 3>& xy, double dndx[3]
   }
 }
 
-// ---------------------------------------------------------------------------
-// Allman membrane = constrained LST (Cook 1986)
-// ---------------------------------------------------------------------------
-
-// LST (6-node quadratic triangle) membrane B (3x12) at area coordinates
-// (L1, L2, L3), DOF order [u1,v1,...,u3,v3, u4,v4,...,u6,v6] with midside 4 on
-// edge 1-2, 5 on edge 2-3, 6 on edge 3-1. Strain [ex, ey, gxy].
 Eigen::Matrix<double, 3, 12> lst_b(const std::array<std::array<double, 2>, 3>& xy, double l1,
                                    double l2, double l3) {
   double x1 = xy[0][0], y1 = xy[0][1];
   double x2 = xy[1][0], y2 = xy[1][1];
   double x3 = xy[2][0], y3 = xy[2][1];
-  double two_a = x2 * y3 - x3 * y2 + x3 * y1 - x1 * y3 + x1 * y2 - x2 * y1;  // signed 2A
-  // dLi/dx = bi / 2A, dLi/dy = ci / 2A.
+  double two_a = x2 * y3 - x3 * y2 + x3 * y1 - x1 * y3 + x1 * y2 - x2 * y1;
   double bl[3] = {(y2 - y3) / two_a, (y3 - y1) / two_a, (y1 - y2) / two_a};
   double cl[3] = {(x3 - x2) / two_a, (x1 - x3) / two_a, (x2 - x1) / two_a};
   double L[3] = {l1, l2, l3};
@@ -126,7 +107,6 @@ Eigen::Matrix<double, 3, 12> lst_b(const std::array<std::array<double, 2>, 3>& x
     dndx[i] = (4.0 * L[i] - 1.0) * bl[i];
     dndy[i] = (4.0 * L[i] - 1.0) * cl[i];
   }
-  // N4 = 4 L1 L2, N5 = 4 L2 L3, N6 = 4 L3 L1.
   const int ea[3] = {0, 1, 2}, eb[3] = {1, 2, 0};
   for (int m = 0; m < 3; ++m) {
     dndx[3 + m] = 4.0 * (L[eb[m]] * bl[ea[m]] + L[ea[m]] * bl[eb[m]]);
@@ -142,12 +122,6 @@ Eigen::Matrix<double, 3, 12> lst_b(const std::array<std::array<double, 2>, 3>& x
   return b;
 }
 
-// Allman constraint (Cook 1986): the LST midside displacements slaved to the
-// corner [u, v, theta_z] DOFs. Edge i->j with midside m:
-//   u_m = (u_i + u_j)/2 + (y_j - y_i)(theta_j - theta_i)/8
-//   v_m = (v_i + v_j)/2 - (x_j - x_i)(theta_j - theta_i)/8
-// (theta = the continuum spin convention; verified against the exact quadratic
-// edge-normal displacement of pure in-plane bending.)
 Eigen::Matrix<double, 12, 9> allman_constraint(const std::array<std::array<double, 2>, 3>& xy) {
   Eigen::Matrix<double, 12, 9> t = Eigen::Matrix<double, 12, 9>::Zero();
   for (int n = 0; n < 3; ++n) {
@@ -172,8 +146,6 @@ Eigen::Matrix<double, 12, 9> allman_constraint(const std::array<std::array<doubl
   return t;
 }
 
-// Bending curvature B (3x9), DOF per node [w, rx, ry]; curvature
-// [kx, ky, kxy] with kx = d(ry)/dx, ky = -d(rx)/dy, kxy = d(ry)/dy - d(rx)/dx.
 Eigen::Matrix<double, 3, 9> bending_b(const std::array<std::array<double, 2>, 3>& xy) {
   double dndx[3], dndy[3];
   dn_cartesian(xy, dndx, dndy);
@@ -188,28 +160,23 @@ Eigen::Matrix<double, 3, 9> bending_b(const std::array<std::array<double, 2>, 3>
   return b;
 }
 
-// MITC3 tying data: the displacement-interpolated covariant shears
-//   gamma_r = (w2-w1) + sum Ni (ry_i * x21 - rx_i * y21)
-//   gamma_s = (w3-w1) + sum Ni (ry_i * x31 - rx_i * y31)
-// evaluated at the tying points A(1/2,0), B(0,1/2), C(1/2,1/2), plus the
-// coupling row c = gamma_r^C - gamma_s^C + gamma_s^B - gamma_r^A.
 using Row9 = Eigen::Matrix<double, 1, 9>;
 
 Row9 gamma_r_row(const double nsf[3], double x21, double y21) {
   Row9 g = Row9::Zero();
-  g(0) = -1.0;  // w1
-  g(3) = 1.0;   // w2
+  g(0) = -1.0;
+  g(3) = 1.0;
   for (int i = 0; i < 3; ++i) {
-    g(3 * i + 1) += -nsf[i] * y21;  // rx_i
-    g(3 * i + 2) += nsf[i] * x21;   // ry_i
+    g(3 * i + 1) += -nsf[i] * y21;
+    g(3 * i + 2) += nsf[i] * x21;
   }
   return g;
 }
 
 Row9 gamma_s_row(const double nsf[3], double x31, double y31) {
   Row9 g = Row9::Zero();
-  g(0) = -1.0;  // w1
-  g(6) = 1.0;   // w3
+  g(0) = -1.0;
+  g(6) = 1.0;
   for (int i = 0; i < 3; ++i) {
     g(3 * i + 1) += -nsf[i] * y31;
     g(3 * i + 2) += nsf[i] * x31;
@@ -240,9 +207,6 @@ ShearSetup shear_setup(const std::array<std::array<double, 2>, 3>& xy) {
   return s;
 }
 
-// Cartesian shear B (2x9) at the natural point (r,s) from the assumed covariant
-// field gamma_rt = gamma_r^A + c*s, gamma_st = gamma_s^B - c*r, mapped through
-// J^{-1}.
 Eigen::Matrix<double, 2, 9> shear_b_at(double r, double s, const ShearSetup& su) {
   Eigen::Matrix<double, 2, 9> b;
   for (int i = 0; i < 9; ++i) {
@@ -254,19 +218,13 @@ Eigen::Matrix<double, 2, 9> shear_b_at(double r, double s, const ShearSetup& su)
   return b;
 }
 
-// Block-diagonal 18x18 transform T (R repeated over the six triples), so that
-// d_local = T * d_global and K_global = T' K_local T.
 Mat18 transform18(const Mat3& r) {
   Mat18 t = Mat18::Zero();
   for (int blk = 0; blk < 6; ++blk) t.block<3, 3>(3 * blk, 3 * blk) = r;
   return t;
 }
 
-}  // namespace
-
-// ===========================================================================
-// ShellElement
-// ===========================================================================
+}
 
 ShellElement::ShellElement(const std::array<Vec3, 3>& coords, double t, double E, double nu,
                            const std::optional<Vec3>& local_x, const ShellEnrich& enrich)
@@ -276,7 +234,7 @@ ShellElement::ShellElement(const std::array<Vec3, 3>& coords, double t, double E
   require(finite(E) && E > 0, "shell element: E must be finite and positive");
   require(finite(nu) && nu > -1.0 && nu < 0.5, "shell element: nu out of range (-1, 0.5)");
 
-  r_ = facet_frame(coords, local_x);  // also performs the degeneracy check
+  r_ = facet_frame(coords, local_x);
   Vec3 v1 = coords[1] - coords[0];
   Vec3 v2 = coords[2] - coords[0];
   area_ = 0.5 * v1.cross(v2).norm();
@@ -297,30 +255,25 @@ ShellElement::ShellElement(const std::array<Vec3, 3>& coords, double t, double E
   ks_coef_ = kShellShearCorrection * G * t;
 
   Eigen::Matrix<double, 12, 9> ta = allman_constraint(xy);
-  bm_ = lst_b(xy, 1.0 / 3.0, 1.0 / 3.0, 1.0 / 3.0) * ta;  // centroid, for recovery
+  bm_ = lst_b(xy, 1.0 / 3.0, 1.0 / 3.0, 1.0 / 3.0) * ta;
   bb_ = bending_b(xy);
   ShearSetup su = shear_setup(xy);
 
   Mat18 kl = Mat18::Zero();
-  // Membrane: Allman (constrained LST), 3-point mid-edge rule — exact for the
-  // quadratic B'DB of the linear-in-(r,s) B_Allman.
   Eigen::Matrix<double, 9, 9> km = Eigen::Matrix<double, 9, 9>::Zero();
   const double mgp[3][3] = {{0.5, 0.5, 0.0}, {0.0, 0.5, 0.5}, {0.5, 0.0, 0.5}};
   for (const auto& gp : mgp) {
     Eigen::Matrix<double, 3, 9> bmg = lst_b(xy, gp[0], gp[1], gp[2]) * ta;
     km += (t * area_ / 3.0) * (bmg.transpose() * dm_ * bmg);
   }
-  // Spurious-mode stabilisation: penalty on (theta_bar - omega_CST), the ONLY
-  // fictitious stiffness left (see shell.h). g d = mean drilling rotation
-  // minus the continuum spin of the corner (linear) field.
   {
     double dndx[3], dndy[3];
     dn_cartesian(xy, dndx, dndy);
     Eigen::Matrix<double, 1, 9> g = Eigen::Matrix<double, 1, 9>::Zero();
     for (int i = 0; i < 3; ++i) {
-      g(3 * i) = 0.5 * dndy[i];       // -omega: -1/2 dv/dx + 1/2 du/dy -> u part
-      g(3 * i + 1) = -0.5 * dndx[i];  // v part
-      g(3 * i + 2) = 1.0 / 3.0;       // theta_bar
+      g(3 * i) = 0.5 * dndy[i];
+      g(3 * i + 1) = -0.5 * dndx[i];
+      g(3 * i + 2) = 1.0 / 3.0;
     }
     km += (kShellDrillStab * G * t * area_) * (g.transpose() * g);
   }
@@ -328,8 +281,6 @@ ShellElement::ShellElement(const std::array<Vec3, 3>& coords, double t, double E
     for (int j = 0; j < 9; ++j) kl(kMemIdx[static_cast<std::size_t>(i)],
                                    kMemIdx[static_cast<std::size_t>(j)]) += km(i, j);
 
-  // Bending: K_b = A * Bb' Db Bb; shear: K_s = sum_gp (A/3) Bs' (ks I) Bs
-  // at the three mid-edge points (exact for the quadratic Bs'Bs).
   Eigen::Matrix<double, 9, 9> kpb = area_ * (bb_.transpose() * db_ * bb_);
   const double gps[3][2] = {{0.5, 0.0}, {0.0, 0.5}, {0.5, 0.5}};
   for (const auto& gp : gps) {
@@ -343,9 +294,6 @@ ShellElement::ShellElement(const std::array<Vec3, 3>& coords, double t, double E
   tc_ = t;
   tcorner_ = {t, t, t};
   if (!en_.plain()) {
-    // ---- the enriched facet: everything integrated by the 7-point
-    // Dunavant rule (exact to degree 5: t linear times the quadratic B'DB
-    // of the membrane and shear, t^3 of the bending, the mass) ----
     for (int c = 0; c < 3; ++c) {
       const double tv = en_.tn[static_cast<std::size_t>(c)];
       require(finite(tv) && tv >= 0, "shell element: corner thickness must be >= 0");
@@ -364,8 +312,6 @@ ShellElement::ShellElement(const std::array<Vec3, 3>& coords, double t, double E
       require(den > 0, "shell element: orthotropic Poisson ratios not admissible");
       Mat3 Qm;
       Qm << o.Ex / den, o.nu_xy * o.Ey / den, 0, o.nu_xy * o.Ey / den, o.Ey / den, 0, 0, 0, o.Gxy;
-      // material axes at `angle`: Q_local = T' Qm T, T the strain rotation
-      // (engineering shear) from the local to the material axes
       const double c = std::cos(o.angle), sn = std::sin(o.angle);
       Mat3 Te;
       Te << c * c, sn * sn, c * sn, sn * sn, c * c, -c * sn, -2 * c * sn, 2 * c * sn, c * c - sn * sn;
@@ -376,9 +322,8 @@ ShellElement::ShellElement(const std::array<Vec3, 3>& coords, double t, double E
       Gd = o.Gxy;
     }
     dm_ = Q;
-    db_ = (tc_ * tc_ * tc_ / 12.0) * Q;  // centroid value (recovery); the stiffness integrates t^3
+    db_ = (tc_ * tc_ * tc_ / 12.0) * Q;
     if (en_.laminate) {
-      // classical laminate theory about the facet mid-plane (see model.h)
       const ShellLaminate& lm = *en_.laminate;
       require(!en_.ortho, "shell element: a laminate replaces the orthotropic material (not both)");
       require(en_.tn[0] == 0 && en_.tn[1] == 0 && en_.tn[2] == 0, "shell element: a laminate takes a uniform thickness");
@@ -416,7 +361,7 @@ ShellElement::ShellElement(const std::array<Vec3, 3>& coords, double t, double E
       }
       lam_ = true;
       gs_ = Hs / tsum;
-      Gd = 0;  // the drilling stabilisation: the plies' mean in-plane shear modulus
+      Gd = 0;
       for (const ShellPly& p : lm.plies) Gd += p.G12 * p.t / tsum;
       dm_ = lam_A_ / tsum;
       db_ = lam_D_;
@@ -460,29 +405,25 @@ ShellElement::ShellElement(const std::array<Vec3, 3>& coords, double t, double E
       for (int j = 0; j < 9; ++j) {
         kl(kMemIdx[static_cast<std::size_t>(i)], kMemIdx[static_cast<std::size_t>(j)]) += km(i, j);
         kl(kBendIdx[static_cast<std::size_t>(i)], kBendIdx[static_cast<std::size_t>(j)]) += kb(i, j);
-        // laminate membrane-bending coupling (B)
         kl(kMemIdx[static_cast<std::size_t>(i)], kBendIdx[static_cast<std::size_t>(j)]) += kmb(i, j);
         kl(kBendIdx[static_cast<std::size_t>(j)], kMemIdx[static_cast<std::size_t>(i)]) += kmb(i, j);
       }
-    ks_coef_ = kShellShearCorrection * tc_;  // times gs_ in recovery
-    // the mid-surface offset e along the normal: u_m = u + e theta_y,
-    // v_m = v - e theta_x (local), a rigid arm
+    ks_coef_ = kShellShearCorrection * tc_;
     if (en_.ecc != 0)
       for (int nd = 0; nd < 3; ++nd) {
         te_(dof_of(nd, 0), dof_of(nd, 4)) = en_.ecc;
         te_(dof_of(nd, 1), dof_of(nd, 3)) = -en_.ecc;
       }
     kl = te_.transpose() * kl * te_;
-    // Winkler bed on w: k (A / 12) (1 + delta_ij), exact for the linear w
     if (en_.kbed > 0)
       for (int a = 0; a < 3; ++a)
         for (int b = 0; b < 3; ++b) kl(dof_of(a, 2), dof_of(b, 2)) += en_.kbed * area_ * (a == b ? 2.0 : 1.0) / 12.0;
   }
   Mat18 T = transform18(r_);
   ke_ = T.transpose() * kl * T;
-  ke_ = 0.5 * (ke_ + ke_.transpose().eval());  // kill round-off asymmetry
+  ke_ = 0.5 * (ke_ + ke_.transpose().eval());
 
-  bsc_ = shear_b_at(1.0 / 3.0, 1.0 / 3.0, su);  // centroid, for recovery
+  bsc_ = shear_b_at(1.0 / 3.0, 1.0 / 3.0, su);
   {
     double dndx[3], dndy[3];
     dn_cartesian(xy, dndx, dndy);
@@ -518,7 +459,6 @@ ShellNlOps ShellElement::nl_ops() const {
   const ShearSetup su = shear_setup(xy_);
   const bool varies = tcorner_[0] != tcorner_[1] || tcorner_[1] != tcorner_[2];
   if (!varies) {
-    // the mid-edge points; in MITC3 natural coordinates (r, s) = (L2, L3)
     const double mgp[3][3] = {{0.5, 0.5, 0.0}, {0.0, 0.5, 0.5}, {0.5, 0.0, 0.5}};
     for (const auto& gp : mgp) {
       o.bm.push_back(lst_b(xy_, gp[0], gp[1], gp[2]) * ta);
@@ -540,7 +480,6 @@ ShellNlOps ShellElement::nl_ops() const {
     }
   }
   if (!en_.plain()) {
-    // the plies' elastic matrices (local axes), as the stiffness above
     auto ply_C = [](double E1, double E2, double nu12, double G12, double G13, double G23, double angle) {
       const double n21 = nu12 * E2 / E1, den = 1 - nu12 * n21;
       Mat3 Qm;
@@ -582,8 +521,6 @@ ShellNlOps ShellElement::nl_ops() const {
     g(3 * i + 2) = 1.0 / 3.0;
   }
   o.k_drill = (kShellDrillStab * gd_ * tc_ * area_) * (g.transpose() * g);
-  // the elastic transverse shear at the same points (exact for the
-  // quadratic Bs'Bs times the linear t)
   o.k_shear.setZero();
   for (std::size_t p = 0; p < o.w.size(); ++p)
     o.k_shear += (o.w[p] * kShellShearCorrection * o.tp[p]) * (o.bs[p].transpose() * gs_ * o.bs[p]);
@@ -594,9 +531,6 @@ Mat18 ShellElement::me(double rho, bool lumped) const {
   require(finite(rho) && rho >= 0, "shell element: rho must be finite and >= 0");
   Mat18 ml = Mat18::Zero();
   if (!en_.plain() && !lumped) {
-    // int rho t Ni Nj and rho t^3/12 Ni Nj with the linear t: the monomial
-    // integrals of the area coordinates (int La Lb Lc = 2A a!b!c!/(a+b+c+2)!)
-    // by the 7-point rule (exact to degree 5)
     static const double dw[7] = {0.225, 0.132394152788506, 0.132394152788506, 0.132394152788506,
                                  0.125939180544827, 0.125939180544827, 0.125939180544827};
     const double a1 = 0.059715871789770, b1 = 0.470142064105115, a2 = 0.797426985353087, b2 = 0.101286507323456;
@@ -619,7 +553,6 @@ Mat18 ShellElement::me(double rho, bool lumped) const {
     return 0.5 * (m + m.transpose().eval());
   }
   if (!en_.plain()) {
-    // lumped: the corner tributaries of the linear thickness
     const double* tc = tcorner_.data();
     for (int n = 0; n < 3; ++n) {
       const double tt = (2 * tc[n] + tc[(n + 1) % 3] + tc[(n + 2) % 3]) / 4;
@@ -631,8 +564,8 @@ Mat18 ShellElement::me(double rho, bool lumped) const {
     Mat18 T = transform18(r_);
     return T.transpose() * ml * T;
   }
-  double mt = rho * t_ * area_;                 // translational mass
-  double mr = rho * (t_ * t_ * t_ / 12.0) * area_;  // rotary inertia (rx, ry)
+  double mt = rho * t_ * area_;
+  double mr = rho * (t_ * t_ * t_ / 12.0) * area_;
   if (lumped) {
     for (int n = 0; n < 3; ++n) {
       for (int c = 0; c < 3; ++c) ml(dof_of(n, c), dof_of(n, c)) += mt / 3.0;
@@ -640,8 +573,6 @@ Mat18 ShellElement::me(double rho, bool lumped) const {
       ml(dof_of(n, 4), dof_of(n, 4)) += mr / 3.0;
     }
   } else {
-    // Exact consistent matrix of a linear triangle: (A/12)(1 + delta_ij)
-    // per scalar field => coefficients m/12 * [[2,1,1],[1,2,1],[1,1,2]].
     for (int a = 0; a < 3; ++a)
       for (int b = 0; b < 3; ++b) {
         double w = (a == b ? 2.0 : 1.0) / 12.0;
@@ -657,7 +588,6 @@ Mat18 ShellElement::me(double rho, bool lumped) const {
 
 Mat18 ShellElement::kg(double nx, double ny, double nxy) const {
   require(finite(nx) && finite(ny) && finite(nxy), "shell element: non-finite membrane state");
-  // Kg_w = A * grad' [n] grad — grad(w) is CONSTANT (linear w), 1-point exact.
   Eigen::Matrix<double, 2, 2> n;
   n << nx, nxy, nxy, ny;
   Eigen::Matrix<double, 3, 3> kw = area_ * (gw_.transpose() * n * gw_);
@@ -665,13 +595,6 @@ Mat18 ShellElement::kg(double nx, double ny, double nxy) const {
   for (int a = 0; a < 3; ++a)
     for (int b = 0; b < 3; ++b) kl(dof_of(a, 2), dof_of(b, 2)) += kw(a, b);
   if (en_.ecc != 0) {
-    // the offset is a rigid arm r = e n from each node to the mid-surface:
-    // the in-plane force P the mid-surface hands to the arm (minus the
-    // element's membrane nodal force of the prestress, int Bm' n over the
-    // facet) adds the second variation of -P . (theta x (theta x r)) / 2,
-    // (P . r) I - (P r' + r P') / 2, on the node's rotations — the term of
-    // the rigid links (eigsolve.cpp); with P in the plane and r normal to it
-    // it couples the drilling rotation with the bending ones
     const Eigen::Matrix<double, 12, 9> ta = allman_constraint(xy_);
     const double mgp[3][3] = {{0.5, 0.5, 0.0}, {0.0, 0.5, 0.5}, {0.5, 0.0, 0.5}};
     Eigen::Matrix<double, 9, 1> fm = Eigen::Matrix<double, 9, 1>::Zero();
@@ -695,7 +618,6 @@ Vec18 ShellElement::pressure_load_global(const Vec3& q) const {
   Vec18 out = Vec18::Zero();
   for (int node = 0; node < 3; ++node) out.segment<3>(6 * node) = f;
   if (en_.ecc != 0) {
-    // applied on the offset mid-surface: f_nodes = Te' f_mid (local)
     const Mat18 T = transform18(r_);
     out = T.transpose() * (te_.transpose() * (T * out));
   }
@@ -709,12 +631,11 @@ Vec18 ShellElement::pressure_load_normal(double p) const {
 Vec18 ShellElement::hydrostatic_load(double gamma, const Vec3& x0, const Vec3& down, double side) const {
   const Vec3 dn = down.normalized();
   struct P {
-    Eigen::Vector3d l;  // barycentric
-    double d;           // depth
+    Eigen::Vector3d l;
+    double d;
   };
   std::vector<P> poly;
   for (int i = 0; i < 3; ++i) poly.push_back({Eigen::Vector3d::Unit(i), (coords_[static_cast<std::size_t>(i)] - x0).dot(dn)});
-  // clip to the wet part d >= 0 (Sutherland-Hodgman, d linear)
   std::vector<P> wet;
   for (std::size_t k = 0; k < poly.size(); ++k) {
     const P& a = poly[k];
@@ -725,7 +646,7 @@ Vec18 ShellElement::hydrostatic_load(double gamma, const Vec3& x0, const Vec3& d
       wet.push_back({a.l + t * (b.l - a.l), 0.0});
     }
   }
-  Eigen::Vector3d I = Eigen::Vector3d::Zero();  // int d N_i dA
+  Eigen::Vector3d I = Eigen::Vector3d::Zero();
   for (std::size_t k = 1; k + 1 < wet.size(); ++k) {
     const P* v[3] = {&wet[0], &wet[k], &wet[k + 1]};
     const Eigen::Vector2d e1(v[1]->l(1) - v[0]->l(1), v[1]->l(2) - v[0]->l(2));
@@ -738,7 +659,7 @@ Vec18 ShellElement::hydrostatic_load(double gamma, const Vec3& x0, const Vec3& d
         sdl += q->d * q->l(i);
         sl += q->l(i);
       }
-      I(i) += As / 12.0 * (sdl + sd * sl);  // int f g = A/12 (sum f g + sum f sum g), f, g linear
+      I(i) += As / 12.0 * (sdl + sd * sl);
     }
   }
   Vec18 out = Vec18::Zero();
@@ -751,13 +672,11 @@ Vec18 ShellElement::hydrostatic_load(double gamma, const Vec3& x0, const Vec3& d
 }
 
 Vec18 ShellElement::pressure_load_projected(const Vec3& q) const {
-  // Plan-area convention: the true-area force is q * A_plan = q * A * |n.z|.
   return pressure_load_global(q * std::fabs(normal().z()));
 }
 
 Vec18 ShellElement::self_weight_load(double rho, const Vec3& g) const {
   if (en_.plain()) return pressure_load_global(g * (rho * t_));
-  // int rho t Ni dA = rho A (2 ti + tj + tk) / 12 for the linear t
   Vec18 out = Vec18::Zero();
   const double* tc = tcorner_.data();
   for (int n = 0; n < 3; ++n)
@@ -773,9 +692,6 @@ Vec18 ShellElement::thermal_load(const Vec3& eps0, const Vec3& kappa0) const {
   require(!lam_, "shell element: a thermal load on a laminate is not supported (per-ply dilations)");
   Vec18 f_local = Vec18::Zero();
   if (!en_.plain()) {
-    // the enriched facet: f_m = int t Bm' Q eps0, f_b = int t^3/12 Bb' Q
-    // kappa0 (the 7-point rule, exact), carried to the nodes through the
-    // offset (f = Te' f_mid)
     const Eigen::Matrix<double, 12, 9> ta = allman_constraint(xy_);
     static const double dw[7] = {0.225, 0.132394152788506, 0.132394152788506, 0.132394152788506,
                                  0.125939180544827, 0.125939180544827, 0.125939180544827};
@@ -798,12 +714,8 @@ Vec18 ShellElement::thermal_load(const Vec3& eps0, const Vec3& kappa0) const {
     f_local = te_.transpose() * f_local;
     return transform18(r_).transpose() * f_local;
   }
-  // Membrane f_m = (t*A) Bm' (Dm eps0) on the local [u, v, rz] DOFs. B_Allman
-  // is linear in (r, s), so its exact area integral is A times the centroid
-  // value — the same bm_ recovery uses.
   Eigen::Matrix<double, 9, 1> fm = (t_ * area_) * (bm_.transpose() * (dm_ * eps0));
   for (int i = 0; i < 9; ++i) f_local(kMemIdx[static_cast<std::size_t>(i)]) += fm(i);
-  // Bending f_b = A Bb' (Db kappa0) on the local [w, rx, ry] DOFs.
   Eigen::Matrix<double, 9, 1> fb = area_ * (bb_.transpose() * (db_ * kappa0));
   for (int i = 0; i < 9; ++i) f_local(kBendIdx[static_cast<std::size_t>(i)]) += fb(i);
   return transform18(r_).transpose() * f_local;
@@ -812,7 +724,7 @@ Vec18 ShellElement::thermal_load(const Vec3& eps0, const Vec3& kappa0) const {
 ShellResultants ShellElement::recover(const Vec18& d_global, const Vec3& eps0,
                                       const Vec3& kappa0) const {
   Vec18 d_local = transform18(r_) * d_global;
-  if (en_.ecc != 0) d_local = te_ * d_local;  // the mid-surface's motion
+  if (en_.ecc != 0) d_local = te_ * d_local;
   Eigen::Matrix<double, 9, 1> dm_vec;
   for (int i = 0; i < 9; ++i) dm_vec(i) = d_local(kMemIdx[static_cast<std::size_t>(i)]);
   Eigen::Matrix<double, 9, 1> db_vec;
@@ -820,7 +732,6 @@ ShellResultants ShellElement::recover(const Vec18& d_global, const Vec3& eps0,
 
   ShellResultants out;
   if (lam_) {
-    // the laminate: N = A e + B k, M = B e + D k (no thermal state)
     const Vec3 e = bm_ * dm_vec, k = bb_ * db_vec;
     const Vec3 n = lam_A_ * e + lam_B_ * k, m = lam_B_ * e + lam_D_ * k;
     out.nx = n(0);
@@ -835,39 +746,28 @@ ShellResultants ShellElement::recover(const Vec18& d_global, const Vec3& eps0,
     out.recompute_principals();
     return out;
   }
-  // Membrane: n = t * Dm * (eps - eps0), eps = Allman strain at the centroid.
   Vec3 n = dm_ * (Vec3(bm_ * dm_vec) - eps0);
   out.nx = tc_ * n(0);
   out.ny = tc_ * n(1);
   out.nxy = tc_ * n(2);
-  // Bending: m = Db * (kappa - kappa0).
   Vec3 m = db_ * (Vec3(bb_ * db_vec) - kappa0);
   out.mx = m(0);
   out.my = m(1);
   out.mxy = m(2);
-  // Transverse shear at the centroid (a uniform temperature induces none).
   Eigen::Matrix<double, 2, 1> gamma = bsc_ * db_vec;
-  if (!en_.plain()) gamma = gs_ * gamma;  // ks_coef_ = k t there, the moduli in gs_
+  if (!en_.plain()) gamma = gs_ * gamma;
   out.qx = ks_coef_ * gamma(0);
   out.qy = ks_coef_ * gamma(1);
   out.recompute_principals();
   return out;
 }
 
-// ===========================================================================
-// Model-side plumbing
-// ===========================================================================
-
 std::vector<ShellElem> shell_elems(const Model& model) {
   std::vector<ShellElem> out;
   out.reserve(model.shells.size());
-  // Per-slab local-x override: a ShellTri inherits its owning Slab's axis so the
-  // recovered mx/my/mxy resolve along the authored direction. A standalone shell
-  // (slab id matching no Slab record) uses the default rule.
   std::unordered_map<Id, std::optional<Vec3>> slab_axis;
   for (const Slab& s : model.slabs) slab_axis.emplace(s.id, s.local_x);
 
-  // Build the kernel, re-raising any typed failure with the shell id attached.
   auto build = [](const std::string& at, const std::array<Vec3, 3>& coords, double t,
                   const Material& mat, const std::optional<Vec3>& axis, const ShellEnrich& en) -> ShellElement {
     try {
@@ -920,4 +820,4 @@ std::vector<Id> add_line_support(Model& model, const Vec3& a, const Vec3& b,
   return ids;
 }
 
-}  // namespace keta
+}

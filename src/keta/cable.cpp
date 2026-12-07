@@ -1,4 +1,5 @@
 #include "keta/cable.h"
+#include "keta/errors.h"
 
 #include <cmath>
 #include <limits>
@@ -22,19 +23,14 @@ Mat3 catenary_flexibility22(const Catenary2D& c) {
   return F;
 }
 
-Catenary2D solve_catenary(double dx, double dz, double L0, double EA, double w) {
+Catenary2D solve_catenary(double dx, double dz, double L0, double EA, double w, int max_iterations) {
   require(dx > 0 && L0 > 0 && EA > 0 && w >= 0, "catenary: invalid input");
   Catenary2D c;
   c.L0 = L0;
   c.EA = EA;
-  c.w = std::max(w, 1e-9 * EA / (L0 * L0));  // strictly positive weight for the closed forms
-  // Initial guess (Peyrot-Goulois style): lambda from slack.
+  c.w = std::max(w, 1e-9 * EA / (L0 * L0));
   double chord = std::hypot(dx, dz);
   if (L0 <= chord) {
-    // Taut: chord-aligned tension from the elastic stretch. BOTH components
-    // must follow the chord — a steep, strongly stretched chord has |V1| of
-    // the order of T0, and a weight-only V1 guess puts the Newton outside its
-    // basin (the H > 0 damping then stalls it).
     double T0 = std::max({EA * (chord - L0) / L0, c.w * dx / 8, 1e-6 * EA});
     c.H = std::max(T0 * dx / chord, 1e-8 * c.w * L0);
     c.V1 = T0 * dz / chord - 0.5 * c.w * L0;
@@ -45,40 +41,36 @@ Catenary2D solve_catenary(double dx, double dz, double L0, double EA, double w) 
   }
 
   double ref = std::max({dx, std::fabs(dz), L0});
-  for (int it = 0; it < 200; ++it) {
+  require(max_iterations >= 0, "catenary: max_iterations >= 0");
+  double gap = 0;
+  for (int it = 0;; ++it) {
     double lx, lz;
     catenary_projections(c, lx, lz);
     double rx = lx - dx, rz = lz - dz;
-    // The projection integrals cancel terms of size ~T/w, so their FP noise
-    // floor scales with the TENSION, not with the geometry: on a strongly
-    // stretched chord (taut intermediate anchor states of a coupled solve)
-    // the classic 1e-13 * geometry threshold sits BELOW that floor and the
-    // Newton would spin on noise forever. Accepting the floor costs
-    // delta_H ~ noise / F00 ~ noise * EA / L0, a relative error < 1e-9 here.
+    gap = std::fabs(rx) + std::fabs(rz);
     double floor_ =
         8.0 * std::numeric_limits<double>::epsilon() * (c.T1() + c.T2()) / c.w;
-    if (std::fabs(rx) + std::fabs(rz) < std::max(1e-13 * ref, floor_)) return c;
+    if (gap < std::max(1e-13 * ref, floor_)) return c;
+    if (it == max_iterations) break;
     Mat3 F = catenary_flexibility22(c);
     double det = F(0, 0) * F(1, 1) - F(0, 1) * F(1, 0);
     require(std::fabs(det) > 1e-300, "catenary: singular flexibility");
     double dH = -(F(1, 1) * rx - F(0, 1) * rz) / det;
     double dV = -(-F(1, 0) * rx + F(0, 0) * rz) / det;
-    // Damped update keeping H > 0.
     double s = 1.0;
     while (c.H + s * dH <= 0) s *= 0.5;
     c.H += s * dH;
     c.V1 += s * dV;
   }
-  fail("catenary: Newton did not converge");
+  fail_convergence("catenary: Newton did not converge", max_iterations, std::nullopt, std::nullopt,
+                   ConvergenceCriterion{"closure gap |lx - dx| + |lz - dz|", gap, "m"});
 }
 
 double catenary_l0_for_tension(double dx, double dz, double EA, double w, double H_target) {
   require(H_target > 0, "catenary: H target must be positive");
   double chord = std::hypot(dx, dz);
-  // Secant on f(L0) = H(L0) - H_target; H decreases with L0.
   double l_lo = chord * 0.5, l_hi = chord * 1.5;
   auto Hof = [&](double l0) { return solve_catenary(dx, dz, l0, EA, w).H; };
-  // Expand bracket.
   for (int i = 0; i < 60 && Hof(l_lo) < H_target; ++i) l_lo *= 0.95;
   for (int i = 0; i < 60 && Hof(l_hi) > H_target; ++i) l_hi *= 1.05;
   double f_lo = Hof(l_lo) - H_target, f_hi = Hof(l_hi) - H_target;
@@ -145,17 +137,13 @@ CableEval eval_cable(const Vec3& p1, const Vec3& p2, double L0, double EA, doubl
   require(dxh > 1e-9 * (std::fabs(d.z()) + 1.0), "cable: vertical chord is not supported");
   Vec3 uh(d.x() / dxh, d.y() / dxh, 0.0);
   Vec3 ez(0, 0, 1);
-  Vec3 oop = uh.cross(ez);  // out-of-plane unit vector
+  Vec3 oop = uh.cross(ez);
 
   Catenary2D c = solve_catenary(dxh, d.z(), L0, EA, w);
 
   CableEval ev;
   ev.H = c.H;
   ev.T_max = std::max(c.T1(), c.T2());
-  // Forces the cable exerts ON the nodes: node 1 is pulled toward the span
-  // (+H along the chord) and carries V1 (negative for a hanging cable);
-  // symmetric-span check: f1 = (H, -wL0/2), f2 = (-H, -wL0/2), and the
-  // identity f1 + f2 = (0, 0, -w L0) holds by construction (V2 - V1 = w L0).
   ev.f1 = c.H * uh + c.V1 * ez;
   ev.f2 = -(c.H * uh + c.V2() * ez);
 
@@ -208,7 +196,7 @@ CableStaticResults solve_cable_static(const Model& model, Id case_id,
   Assembled asm_ = assemble_elements(model);
   const DofMap& dofs = asm_.dofs;
   int n = dofs.n_free;
-  SpMat Kf = assemble_stiffness(model, asm_, true);  // frame only (the cables are added below)
+  SpMat Kf = assemble_stiffness(model, asm_, true);
   std::vector<double> l0 = resolve_cable_l0(model);
 
   CaseLoads cl = lower_case(model, asm_, model.load_case(case_id));
@@ -244,8 +232,6 @@ CableStaticResults solve_cable_static(const Model& model, Id case_id,
       for (int c = 0; c < 3; ++c) {
         int f1 = dofs.free_ix[static_cast<std::size_t>(dofs.full(cr.ni, c))];
         int f2 = dofs.free_ix[static_cast<std::size_t>(dofs.full(cr.nj, c))];
-        // q accumulates the forces cables exert on the nodes; the residual is
-        // F_ext + q - K u = 0.
         if (f1 >= 0) q(f1) += ev.f1(c);
         if (f2 >= 0) q(f2) += ev.f2(c);
       }
@@ -256,13 +242,8 @@ CableStaticResults solve_cable_static(const Model& model, Id case_id,
   VecX u = VecX::Zero(n);
   std::vector<CableEval> evs;
   int iterations = 0;
-  // |Kf|, for the round-off floor of the residual (below)
   const SpMat Kabs = Kf.cwiseAbs();
   constexpr double kEps = std::numeric_limits<double>::epsilon();
-  // One cache for every Newton step: the tangent keeps the pattern of Kf plus
-  // the cable pairs, so each step after the first reuses the symbolic
-  // analysis (fill-reducing ordering included) and refactors the numerics
-  // only — the same deterministic ordering, the same factor as a fresh cache.
   FactorCache fac;
   for (int sub = 1; sub <= opt.substeps; ++sub) {
     double lam = static_cast<double>(sub) / opt.substeps;
@@ -271,29 +252,18 @@ CableStaticResults solve_cable_static(const Model& model, Id case_id,
                  "substep " + std::to_string(sub) + "/" + std::to_string(opt.substeps));
     for (int it = 0;; ++it) {
       hooks_check(opt.hooks);
-      require(it < opt.max_iterations, "cable static: Newton did not converge");
       VecX q = cable_forces(u, evs);
       VecX r = Fext + q - Kf * u;
-      // The scale must NOT collapse with the residual: include the cable
-      // tension magnitude (an unloaded pure-cable net has Fext = Kf u = 0 and
-      // q -> 0 at equilibrium, but the member forces stay finite).
       double t_scale = 0;
       for (const CableEval& ev : evs)
         t_scale = std::max({t_scale, ev.T_max, ev.f1.norm(), ev.f2.norm()});
       double scale = std::max({Fext.lpNorm<Eigen::Infinity>(), (Kf * u).lpNorm<Eigen::Infinity>(),
                                t_scale, 1e-30});
-      // Converged when every component is within the relative tolerance OR
-      // within the round-off floor of its own evaluation: r_i sums the terms
-      // K_ij u_j, whose rounding error is ~ eps sum_j |K_ij u_j| — on a stiff
-      // member (a pylon, EI / L^3 ~ 1e12 N/m, metre displacements) that floor
-      // reaches 1e-3 N while the terms cancel to ~1e2 N, above 1e-10 |K u|,
-      // and the Newton then spins on noise until the line search gives up on
-      // an equilibrated state. The floor only relaxes such components; where
-      // it is below tol_rel * scale the test is the plain relative one.
       const VecX floor_r = 8.0 * kEps * (Kabs * u.cwiseAbs());
       if (((r.cwiseAbs() - floor_r).array() <= opt.tol_rel * scale).all()) break;
-      ++iterations;  // Newton steps (tangent solves)
-      // Tangent: K_frame + cable pairs.
+      require_converged(it < opt.max_iterations, "cable static: Newton did not converge", it,
+                        r.lpNorm<Eigen::Infinity>(), lam);
+      ++iterations;
       std::vector<Triplet> trips;
       for (int kcol = 0; kcol < Kf.outerSize(); ++kcol)
         for (SpMat::InnerIterator itk(Kf, kcol); itk; ++itk)
@@ -319,7 +289,6 @@ CableStaticResults solve_cable_static(const Model& model, Id case_id,
       Kt.setFromTriplets(trips.begin(), trips.end());
       fac.factorize(Kt);
       VecX du = fac.solve(r);
-      // Backtracking line search on ||r||_inf; invalid cable states backtrack too.
       double r0 = r.lpNorm<Eigen::Infinity>();
       double s = 1.0;
       for (int back = 0; back < 30; ++back) {
@@ -333,7 +302,6 @@ CableStaticResults solve_cable_static(const Model& model, Id case_id,
             break;
           }
         } catch (const Error&) {
-          // invalid trial state: halve
         }
         s *= 0.5;
         require(back < 29, "cable static: line search failed");
@@ -342,14 +310,12 @@ CableStaticResults solve_cable_static(const Model& model, Id case_id,
   }
 
   hooks_report(opt.hooks, 1.0, "done");
-  // Recovery: frame part with the linear operator; cable columns reported apart.
   CableStaticResults out;
   StaticOptions sopt;
   sopt.stations_per_bar = opt.stations_per_bar;
   out.result = recover_case(model, asm_, cl, u, sopt, case_id, model.load_case(case_id).name);
   out.result.non_superposable = true;
   out.iterations = iterations;
-  // Patch reactions with the cable anchor pull: R = K u + (-q) - F.
   VecX qfin = cable_forces(u, evs);
   for (Reaction& re : out.result.reactions) {
     int ni = model.node_index(re.node);
@@ -439,4 +405,4 @@ ErnstSubstitute ernst_substitute(const Model& model, const CableStaticResults& s
   return out;
 }
 
-}  // namespace keta
+}

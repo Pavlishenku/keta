@@ -7,7 +7,6 @@
 
 namespace keta {
 
-// ------------------------------------------------------------ lump-sum losses
 double ip2_lump_shrinkage(double rh) { return rh < 65 ? 4e-4 : 3e-4; }
 double bpel_lump_shrinkage(double rh) { return rh < 65 ? 3e-4 : 2e-4; }
 double bpel_mu0(double rho1000) {
@@ -22,7 +21,7 @@ void check_lump(double sigma_pi, double fprg, double Ep, double rh, const LumpSu
   require(rh >= 0 && rh <= 100, "lump-sum losses: relative humidity in [0, 100] %");
   require(o.n > 0, "lump-sum losses: n = Ea / Eb > 0");
 }
-}  // namespace
+}
 
 LumpSumLoss ip2_lump_sum(double sigma_b, double sigma_pi, double fprg, double Ep, double rh, double final_relaxation,
                          const LumpSumOptions& o) {
@@ -64,7 +63,6 @@ std::optional<StressPlane> plane_fit_stress(const std::vector<std::array<double,
   my /= double(n);
   mz /= double(n);
   ms /= double(n);
-  // centred normal equations [Syy Syz; Syz Szz] [b c] = [Sys Szs]
   double syy = 0, szz = 0, syz = 0, sys = 0, szs = 0;
   for (const auto& p : points) {
     const double y = p[0] - my, z = p[1] - mz, s = p[2] - ms;
@@ -94,9 +92,7 @@ double StressTable::at(double x) const {
   return v0 + (v1 - v0) * (x - x0) / (x1 - x0);
 }
 
-// ------------------------------------------------------------ trace transforms
 namespace {
-// coefficients of c(L - x) for the cubic c(x) = sum c_k x^k
 std::array<double, 4> reflected(const std::array<double, 4>& c, double L) {
   static const double C[4][4] = {{1, 0, 0, 0}, {1, 1, 0, 0}, {1, 2, 1, 0}, {1, 3, 3, 1}};
   std::array<double, 4> out{};
@@ -123,7 +119,6 @@ PolySegment mirrored_seg(const PolySegment& g, double p) {
   m.cz = reflected(g.cz, L);
   const Vec3 flip(-1, 1, 1);
   if (g.exact == 1) {
-    // q(u) = X(1 - u): q_j = (-1)^j sum_{k >= j} C(k, j) p_k; then s -> 2p - s
     static const double C[4][4] = {{1, 0, 0, 0}, {1, 1, 0, 0}, {1, 2, 1, 0}, {1, 3, 3, 1}};
     for (int j = 0; j < 4; ++j) {
       Vec3 q = Vec3::Zero();
@@ -132,7 +127,6 @@ PolySegment mirrored_seg(const PolySegment& g, double p) {
     }
     m.p[0].x() += 2 * p;
   } else if (g.exact == 2) {
-    // X'(phi) = M X(th - phi): U' = L (cos th U - sin th D), D' = -L (sin th U + cos th D)
     const double c = std::cos(g.th), s = std::sin(g.th);
     m.C = g.C.cwiseProduct(flip);
     m.C.x() += 2 * p;
@@ -141,7 +135,7 @@ PolySegment mirrored_seg(const PolySegment& g, double p) {
   }
   return m;
 }
-}  // namespace
+}
 
 std::vector<PolySegment> profile_translated(const std::vector<PolySegment>& profile, double dx) {
   std::vector<PolySegment> out;
@@ -175,7 +169,7 @@ void check_extent(double a, double b, double L, const char* what) {
   const double tol = 1e-9 * std::max(L, 1.0);
   require(a >= -tol && b <= L + tol && b > a, std::string(what) + ": the transformed tendon leaves its chain");
 }
-}  // namespace
+}
 
 Tendon tendon_mirrored(const Model& model, const Tendon& t, double pivot) {
   const double L = tendon_chain_length(model, t), e = chain_end(model, t);
@@ -225,4 +219,4 @@ Tendon tendon_on_bars(const Model& model, const Tendon& t, const std::vector<Id>
   return m;
 }
 
-}  // namespace keta
+}

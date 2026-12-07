@@ -24,7 +24,7 @@ std::vector<double> turning_points(const std::vector<double>& series) {
 
 std::vector<RainflowCycle> rainflow(const std::vector<double>& series) {
   const std::vector<double> tp = turning_points(series);
-  std::vector<double> st;  // the stack is st[base..]
+  std::vector<double> st;
   st.reserve(tp.size());
   std::size_t base = 0;
   std::vector<RainflowCycle> out;
@@ -36,11 +36,9 @@ std::vector<RainflowCycle> rainflow(const std::vector<double>& series) {
       if (x < y) break;
       const double a = st[n - 3], b = st[n - 2];
       if (n - base == 3) {
-        // Y holds the start point: a half cycle, the start moves on
         out.push_back({y, 0.5 * (a + b), 0.5});
         ++base;
       } else {
-        // a closed cycle: its two points leave, the newest point drops down
         out.push_back({y, 0.5 * (a + b), 1.0});
         st[n - 3] = st[n - 1];
         st.resize(n - 2);
@@ -64,7 +62,6 @@ double convoy_effect_at(const InfluenceLine& il, const IlPrefix& prefix, const C
 }
 
 namespace {
-// the convoy_extreme sweep bounds: every position where it touches the line
 std::pair<double, double> bounds(const InfluenceLine& il, const ConvoyPattern& c) {
   require(il.s.size() >= 2, "convoy history: the influence line needs 2 samples");
   require(!c.axles.empty() || !c.segments.empty(), "convoy history: empty convoy");
@@ -79,7 +76,7 @@ std::pair<double, double> bounds(const InfluenceLine& il, const ConvoyPattern& c
   }
   return {il.s.front() - a_max, il.s.back() - a_min};
 }
-}  // namespace
+}
 
 EffectHistory convoy_history(const InfluenceLine& il, const ConvoyPattern& convoy, int steps) {
   require(steps >= 1, "convoy history: steps >= 1");
@@ -131,18 +128,14 @@ EffectHistory convoy_history_exact(const InfluenceLine& il, const ConvoyPattern&
   return h;
 }
 
-// ---------------- EN 1991-2 §4.6 ----------------
-
 namespace {
 constexpr double kN = 1e3;
-// Tables 4.6 / 4.7: the five lorry silhouettes (axle spacings), shared
 const std::vector<double> kSpacing[5] = {{4.50}, {4.20, 1.30}, {3.20, 5.20, 1.30, 1.30}, {3.40, 6.00, 1.80},
                                          {4.80, 3.60, 4.40, 1.30}};
 const std::vector<double> kFlm2[5] = {{90, 190}, {80, 140, 140}, {90, 180, 120, 120, 120}, {90, 190, 140, 140},
                                       {90, 180, 120, 110, 110}};
 const std::vector<double> kFlm4[5] = {{70, 130}, {70, 120, 120}, {70, 150, 90, 90, 90}, {70, 140, 90, 90},
                                       {70, 130, 90, 80, 80}};
-// Table 4.7 shares [%]: long distance, medium distance, local
 constexpr double kShare[5][3] = {{20, 40, 80}, {5, 10, 5}, {50, 30, 5}, {15, 15, 5}, {10, 5, 5}};
 
 ConvoyPattern lorry(int i, const std::vector<double>* loads) {
@@ -157,7 +150,7 @@ ConvoyPattern lorry(int i, const std::vector<double>* loads) {
   }
   return c;
 }
-}  // namespace
+}
 
 ConvoyPattern flm1_tandem(int lane) {
   require(lane >= 1, "FLM1: lane rank >= 1");
@@ -193,4 +186,4 @@ ConvoyPattern flm3_double(double gap) {
   return c;
 }
 
-}  // namespace keta
+}

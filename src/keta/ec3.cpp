@@ -1,4 +1,3 @@
-// EN 1993-1-1 / EN 1993-1-5 checks — see ec3.h.
 #include "keta/ec3.h"
 
 #include <algorithm>
@@ -26,7 +25,7 @@ int class_internal(double c_t, double eps, double alpha, double psi) {
 int class_outstand(double c_t, double eps, double alpha, double psi, bool tip_in_compression) {
   require(alpha > 0 && alpha <= 1, "ec3: alpha must lie in (0, 1]");
   double l1, l2, l3;
-  if (alpha == 1.0 && psi == 1.0) {  // uniform compression
+  if (alpha == 1.0 && psi == 1.0) {
     l1 = 9 * eps;
     l2 = 10 * eps;
     l3 = 14 * eps;
@@ -94,7 +93,6 @@ double sigma_cr_sl(double E, double nu, double t, double a, double b1, double b2
 }
 
 void flat_stiffener(double t, double bp, double hs, double ts, double& A_sl, double& I_sl) {
-  // plate strip centred on z = 0, stiffener on the face z = t/2
   const double Ap = bp * t, As = hs * ts, zs = t / 2 + hs / 2;
   A_sl = Ap + As;
   const double zg = As * zs / A_sl;
@@ -103,7 +101,7 @@ void flat_stiffener(double t, double bp, double hs, double ts, double& A_sl, dou
 
 RectProps rect_props(const std::vector<Rect>& add, const std::vector<Rect>& remove) {
   RectProps p;
-  double Sy = 0, Sz = 0, Iyy = 0, Izz = 0;  // about the origin
+  double Sy = 0, Sz = 0, Iyy = 0, Izz = 0;
   auto acc = [&](const Rect& r, double sg) {
     const double b = r.y1 - r.y0, h = r.z1 - r.z0, a = sg * b * h;
     const double yc = 0.5 * (r.y0 + r.y1), zc = 0.5 * (r.z0 + r.z1);
@@ -136,7 +134,7 @@ EffectiveSection effective_uniform_compression(const std::vector<Rect>& gross,
   for (const InternalPlate& p : plates) {
     const double lp = lambda_p(p.b / p.t, eps, ksigma_internal(1.0));
     const double rho = rho_internal(lp, 1.0);
-    const double w = (1 - rho) * p.b;  // the central strip (be1 = be2 = 0.5 rho b, Table 4.1)
+    const double w = (1 - rho) * p.b;
     out.lambda_p.push_back(lp);
     out.rho.push_back(rho);
     out.removed.push_back(w);
@@ -275,7 +273,7 @@ AnnexAResult annex_a(const AnnexAInput& in) {
   const double NRk = in.A * in.fy;
   r.npl = N / (NRk / in.gM1);
   r.aLT = std::max(0.0, 1 - in.IT / in.Iy);
-  const double Mply = in.Wply * in.fy, Mplz = in.Wplz * in.fy;  // Mpl,Rk
+  const double Mply = in.Wply * in.fy, Mplz = in.Wplz * in.fy;
   r.lambda0 = std::sqrt(Mply / in.Mcr0);
   const double prodT = (1 - N / in.Ncrz) * (1 - N / in.NcrT);
   r.lambda0_lim = 0.2 * std::sqrt(in.C1) * std::pow(prodT, 0.25);
@@ -306,8 +304,6 @@ AnnexAResult annex_a(const AnnexAInput& in) {
                    1 + (wz - 1) * ((2 - 14 * r.Cmz * r.Cmz * lmax * lmax / std::pow(wz, 5)) * n - r.cLT));
   r.Czy = std::max(0.6 * std::sqrt(wy / wz) * in.Wely / in.Wply,
                    1 + (wy - 1) * ((2 - 14 * r.Cmy * r.Cmy * lmax * lmax / std::pow(wy, 5)) * n - r.dLT));
-  // Table A.1 as printed: e_LT sits INSIDE the bracket multiplied by n_pl
-  // (b_LT, c_LT, d_LT are subtracted after it) — ECCS 119 agrees.
   r.Czz = std::max(in.Welz / in.Wplz,
                    1 + (wz - 1) * (2 - 1.6 / wz * r.Cmz * r.Cmz * lmax - 1.6 / wz * r.Cmz * r.Cmz * lmax * lmax -
                                    r.eLT) * n);
@@ -346,4 +342,4 @@ double kzy_b2(const AnnexBInput& in) {
   return std::max(1 - c * in.lambdaz * n / (in.CmLT - 0.25), 1 - c * n / (in.CmLT - 0.25));
 }
 
-}  // namespace keta::ec3
+}

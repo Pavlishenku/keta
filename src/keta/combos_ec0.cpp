@@ -32,8 +32,6 @@ std::vector<Id> generate(Model& model, const std::vector<PermanentAction>& G,
   };
 
   int n_lead = Q.empty() ? 0 : static_cast<int>(Q.size());
-  // xi (6.10b) reduces the unfavourable permanent actions only: the
-  // favourable ones stay at gamma_inf (EN 1990 Table A2.4(B), note to 6.10b)
   auto gammas = [&](int lead, const std::string& base, double xi) {
     if (gamma_pairs) {
       emit(base + " Gsup", G.empty() ? 1.35 : G.front().gamma_sup, xi, lead);
@@ -46,13 +44,10 @@ std::vector<Id> generate(Model& model, const std::vector<PermanentAction>& G,
   if (n_lead == 0) {
     gammas(-1, tag + " (G only)", 1.0);
   } else {
-    // 6.10a has no leading action (every variable action at psi0): one pair,
-    // permanent actions unfavourable then favourable
     if (uls && uls->use_610ab) gammas(-2, tag + " 6.10a", 1.0);
     for (int lead = 0; lead < n_lead; ++lead) {
       std::string base = tag + " lead " + Q[static_cast<std::size_t>(lead)].name;
       if (uls && uls->use_610ab) {
-        // 6.10b: the lead in full, xi on the unfavourable permanent actions
         gammas(lead, base + " 6.10b", uls->xi);
       } else {
         gammas(lead, base, 1.0);
@@ -62,7 +57,7 @@ std::vector<Id> generate(Model& model, const std::vector<PermanentAction>& G,
   return out;
 }
 
-}  // namespace
+}
 
 std::vector<Id> generate_uls(Model& model, const std::vector<PermanentAction>& G,
                              const std::vector<VariableAction>& Q, const Ec0Options& opt) {
@@ -93,4 +88,4 @@ std::vector<Id> generate_sls_quasi_permanent(Model& model, const std::vector<Per
   return out;
 }
 
-}  // namespace keta
+}

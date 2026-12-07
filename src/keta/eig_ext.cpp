@@ -1,8 +1,7 @@
 #include "keta/eig_ext.h"
+#include "keta/errors.h"
 
 namespace keta {
-
-// ---------------- deflated inverse iteration (ST1 METHODE 1) ----------------
 
 std::vector<PencilPair> inverse_iteration(const FactorCache& Kfac, const SpMat& K, const SpMat& B,
                                           int n_wanted, int max_iters, double tol) {
@@ -12,41 +11,33 @@ std::vector<PencilPair> inverse_iteration(const FactorCache& Kfac, const SpMat& 
   Eigen::Index n = K.rows();
   int want = std::min<int>(n_wanted, static_cast<int>(n));
 
-  std::vector<VecX> V, KV;  // converged vectors (K-orthonormal) and their K-images
+  std::vector<VecX> V, KV;
   std::vector<PencilPair> out;
 
   auto k_norm = [&](const VecX& v) { return std::sqrt(std::max(0.0, v.dot(VecX(K * v)))); };
-  // Two classical Gram-Schmidt passes in the K inner product (same policy as
-  // the Lanczos kernel: one pass loses orthogonality on ill-conditioned K).
   auto deflate = [&](VecX& v) {
     for (int pass = 0; pass < 2; ++pass)
       for (std::size_t i = 0; i < V.size(); ++i) v -= v.dot(KV[i]) * V[i];
   };
 
   for (int mode = 0; mode < want; ++mode) {
-    // Deterministic start vector, shifted per mode so a fully deflated start
-    // cannot repeat: 1, 1/2, 1/3, ... offset by the mode index.
     VecX x(n);
     for (Eigen::Index i = 0; i < n; ++i) x(i) = 1.0 / static_cast<double>(i + 1 + mode);
     deflate(x);
     double nx = k_norm(x);
-    if (!(nx > 0)) break;  // start vector entirely inside the converged span
+    if (!(nx > 0)) break;
     x /= nx;
 
     double mu = 0.0, mu_prev = 0.0;
     bool have_prev = false, converged = false, stationary = false;
     for (int it = 0; it < max_iters; ++it) {
-      VecX y = Kfac.solve(VecX(B * x));  // one step of the power iteration on K^-1 B
+      VecX y = Kfac.solve(VecX(B * x));
       deflate(y);
       double ny = k_norm(y);
-      if (!(ny > 0)) break;  // B x has no component left outside the converged span
+      if (!(ny > 0)) break;
       y /= ny;
-      mu = y.dot(VecX(B * y));  // Rayleigh quotient (y is K-normalized)
+      mu = y.dot(VecX(B * y));
       x = std::move(y);
-      // The Rayleigh quotient settles quadratically, the vector only
-      // linearly: next to a close mode (e.g. periods 0.0233 / 0.0222 s) mu is
-      // stationary while the vector still fails the residual certificate, so
-      // keep iterating until the vector is certified too.
       stationary = have_prev && std::fabs(mu - mu_prev) <= tol * std::max(std::fabs(mu), 1e-300);
       if (stationary && pencil_residual(K, B, mu, x) <= 1e-7) {
         converged = true;
@@ -55,16 +46,14 @@ std::vector<PencilPair> inverse_iteration(const FactorCache& Kfac, const SpMat& 
       mu_prev = mu;
       have_prev = true;
     }
-    // A stationary quotient whose vector never reached 1e-7 still goes to the
-    // certificate below (1e-6), as before.
     if (!converged && stationary) converged = true;
-    if (!converged) break;  // stalled (e.g. two |mu| of equal size, opposite signs)
+    if (!converged) break;
 
     PencilPair p;
     p.mu = mu;
     p.x = x;
     p.residual = pencil_residual(K, B, mu, x);
-    if (p.residual > 1e-6) break;  // never return an uncertified pair
+    if (p.residual > 1e-6) break;
     out.push_back(std::move(p));
     V.push_back(x);
     KV.push_back(VecX(K * x));
@@ -72,15 +61,8 @@ std::vector<PencilPair> inverse_iteration(const FactorCache& Kfac, const SpMat& 
   return out;
 }
 
-// ---------------- CTE/VAR buckling ----------------
-
 namespace {
 
-// Freeze the axial + shell membrane fields of one load case (id 0 = "no axial
-// state" -> zeros). The shell field rides along so a shell-bearing model's
-// CTE/VAR states destabilise the plates too; the per-bar `_fields` entry
-// points cannot carry one and leave it zero (shells stiffness + mass only,
-// documented in eig_ext.h).
 struct FrozenState {
   std::vector<double> N;
   std::vector<Vec3> Sn;
@@ -99,8 +81,6 @@ FrozenState resolve_state(const Model& model, StaticContext& ctx, Id case_id) {
   return st;
 }
 
-// st1.par tension policy: by default the tension of the applied cases does not
-// enter Kg (see the header quote) — clamp the field to compression only.
 void apply_tension_policy(std::vector<double>& N, bool tension_stiffening) {
   if (tension_stiffening) return;
   for (double& v : N)
@@ -119,19 +99,13 @@ bool shells_all_zero(const std::vector<Vec3>& Sn) {
   return true;
 }
 
-// ST1: « Si on met une charge 0 sur la composante variable, ST1 considère un
-// effort normal uniforme de compression des barres » — opt-in here, and then
-// lambda is a force in N (the uniform compression is -1 N per bar). A VAR
-// case whose destabilising action lives in the SHELLS is a legitimate
-// non-zero variable state, so the fallback/error only fires when both fields
-// are zero.
 void handle_zero_var(std::vector<double>& Nv, const std::vector<Vec3>& Snv,
                      bool uniform_if_zero) {
   if (!all_zero(Nv) || !shells_all_zero(Snv)) return;
   require(uniform_if_zero,
           "buckling cte/var: the VAR axial field is zero — nothing to amplify (a VAR case in pure "
-          "tension is zeroed too by the default st1.par tension policy: set tension_stiffening to "
-          "keep it, or uniform_var_if_zero for ST1's uniform unit compression fallback)");
+          "tension is zeroed too by the default legacy tension policy: set tension_stiffening to "
+          "keep it, or uniform_var_if_zero for the original's uniform unit compression fallback)");
   for (double& v : Nv) v = -1.0;
 }
 
@@ -146,7 +120,6 @@ void check_field_size(const Model& model, std::vector<double>& N, const char* wh
     require(finite(v), std::string("buckling cte/var: non-finite ") + what + " axial force");
 }
 
-// K' = K + Kg(N_cte), factorized, with the "already beyond critical" gate.
 FactorCache factor_cte_state(const Model& model, const StaticContext& ctx,
                              const std::vector<double>& Nc, const std::vector<Vec3>& Snc,
                              SpMat& Kp, Inertia& in) {
@@ -156,7 +129,7 @@ FactorCache factor_cte_state(const Model& model, const StaticContext& ctx,
   try {
     f.factorize(Kp);
   } catch (const Error& e) {
-    fail(std::string("buckling cte/var: K + Kg(N_cte) is singular — the CTE (fixed) axial state "
+    fail_mechanism(std::string("buckling cte/var: K + Kg(N_cte) is singular — the CTE (fixed) axial state "
                      "sits exactly at a critical state of the structure: ") +
          e.what());
   }
@@ -175,9 +148,6 @@ BucklingCteVar cte_var_core(const Model& model, StaticContext& ctx, std::vector<
   require(n_modes > 0, "buckling cte/var: n_modes must be positive");
   apply_tension_policy(Nc, opt.tension_stiffening);
   apply_tension_policy(Nv, opt.tension_stiffening);
-  // The st1.par tension policy is a BAR-AXIAL concept; a shell's membrane
-  // TENSOR enters Kg whole (its stabilising and destabilising directions are
-  // not separable by a scalar sign).
   if (Snc.empty()) Snc.assign(model.shells.size(), Vec3::Zero());
   if (Snv.empty()) Snv.assign(model.shells.size(), Vec3::Zero());
   handle_zero_var(Nv, Snv, opt.uniform_var_if_zero);
@@ -189,9 +159,6 @@ BucklingCteVar cte_var_core(const Model& model, StaticContext& ctx, std::vector<
 
   std::vector<PencilPair> pairs;
   if (opt.method == EigMethod::InverseIteration) {
-    // Extremal |mu| first = smallest |lambda| first, and the smallest |lambda|
-    // may sit on the negative (reversed-loading) side: collect a margin so the
-    // positive factors asked for are actually among them.
     int n_collect = std::min(ctx.asm_.dofs.n_free, 2 * n_modes + 4);
     pairs = inverse_iteration(fp, Kp, Kg_v, n_collect, opt.max_iters);
   } else if (ctx.asm_.dofs.n_free <= opt.dense_threshold) {
@@ -200,8 +167,6 @@ BucklingCteVar cte_var_core(const Model& model, StaticContext& ctx, std::vector<
     pairs = k_inner_lanczos(fp, Kp, Kg_v, n_modes);
   }
 
-  // K' + lambda Kg_v singular  <=>  Kg_v x = -(1/lambda) K' x: the smallest
-  // positive lambda is the most negative mu. Ascending lambda.
   BucklingCteVar out;
   out.N_cte = std::move(Nc);
   out.N_var = std::move(Nv);
@@ -215,14 +180,14 @@ BucklingCteVar cte_var_core(const Model& model, StaticContext& ctx, std::vector<
     out.load_factors.push_back(l);
     out.modes.push_back(expand_unit_crest(ctx.asm_.dofs, p->x));
     out.residuals.push_back(p->residual);
-    double best = 0;  // the unit-crest scaling of expand_unit_crest
+    double best = 0;
     for (Eigen::Index i = 0; i < p->x.size(); ++i)
       if (std::fabs(p->x(i)) > std::fabs(best)) best = p->x(i);
     const VecX xs = best != 0 ? VecX(p->x / best) : p->x;
     const VecX kgx = -(Kg_v * xs);
     const double g = xs.dot(kgx);
     out.gen_stiffness.push_back(g);
-    const double gamma = g > 0 ? kgx.sum() / std::sqrt(g) : 0.0;  // phi^T KG R, R = 1
+    const double gamma = g > 0 ? kgx.sum() / std::sqrt(g) : 0.0;
     out.participation.push_back(gamma);
   }
   {
@@ -249,9 +214,6 @@ double cte_var_bisection_core(const Model& model, StaticContext& ctx, std::vecto
   auto flipped = [&](double lambda) {
     SpMat Kt;
     if (opt.exact_stability) {
-      // Exact stability-function tangent at the COMBINED axial state
-      // N = N_cte + lambda N_var: the first inertia flip is then the exact
-      // critical multiplier even with one element per member.
       std::vector<Triplet> trips;
       for (std::size_t e = 0; e < ctx.asm_.elements.size(); ++e) {
         const Bar& b = model.bars[e];
@@ -260,7 +222,7 @@ double cte_var_bisection_core(const Model& model, StaticContext& ctx, std::vecto
         try {
           ke = ctx.asm_.elements[e].ke_exact(Nc[e] + lambda * Nv[e]);
         } catch (const Error&) {
-          return true;  // a member driven past its own trig range is beyond critical
+          return true;
         }
         int ni = model.node_index(b.ni), nj = model.node_index(b.nj);
         int g[12];
@@ -278,9 +240,6 @@ double cte_var_bisection_core(const Model& model, StaticContext& ctx, std::vecto
           int fi = ctx.asm_.dofs.free_ix[f];
           if (fi >= 0) trips.emplace_back(fi, fi, ctx.asm_.spring[f]);
         }
-      // Facet shells stay LINEAR under the exact bar tangents: ke plus the
-      // membrane Kg at the combined state n_cte + lambda n_var (no
-      // stability-function analogue exists for a plate).
       for (const ShellElem& se : ctx.asm_.shells) {
         Vec3 s_n = Snc[se.index] + lambda * Snv[se.index];
         Mat18 kes = se.el.ke();
@@ -304,7 +263,7 @@ double cte_var_bisection_core(const Model& model, StaticContext& ctx, std::vecto
     try {
       f.factorize(Kt);
     } catch (const Error&) {
-      return true;  // exactly singular: counted as flipped
+      return true;
     }
     return f.inertia().n_neg > 0;
   };
@@ -324,7 +283,7 @@ double cte_var_bisection_core(const Model& model, StaticContext& ctx, std::vecto
   return 0.5 * (lo + hi);
 }
 
-}  // namespace
+}
 
 BucklingCteVar solve_buckling_cte_var(const Model& model, Id case_cte_id, Id case_var_id,
                                       int n_modes, const BucklingCteVarOptions& opt) {
@@ -348,8 +307,6 @@ BucklingCteVar solve_buckling_cte_var_fields(const Model& model, const std::vect
   check_field_size(model, Nv, "VAR");
   StaticContext ctx = StaticContext::build(model);
   ctx.cache.require_spd();
-  // Per-bar signature: no shell prestress state can be carried, so the shells
-  // enter with stiffness + mass only (empty fields -> zeros in the core).
   return cte_var_core(model, ctx, std::move(Nc), std::move(Nv), {}, {}, n_modes, opt);
 }
 
@@ -376,8 +333,6 @@ double buckling_cte_var_bisection_fields(const Model& model, const std::vector<d
   return cte_var_bisection_core(model, ctx, std::move(Nc), std::move(Nv), {}, {}, opt);
 }
 
-// ---------------- modal drivers ----------------
-
 ModalResults solve_modal_method(const Model& model, const ModalExtOptions& opt) {
   if (opt.method == EigMethod::Subspace) return solve_modal(model, opt);
 
@@ -387,7 +342,7 @@ ModalResults solve_modal_method(const Model& model, const ModalExtOptions& opt) 
   SpMat K = assemble_stiffness(model, asm_);
   if (opt.axial_state) {
     SpMat Kg = assemble_geometric(model, asm_, *opt.axial_state);
-    K = (K + Kg).eval();  // vibration about the loaded state
+    K = (K + Kg).eval();
   }
   SpMat M = assemble_mass(model, asm_, opt.lumped_mass);
   require(M.nonZeros() > 0, "modal: model has no mass (set rho or add point masses)");
@@ -401,7 +356,6 @@ ModalResults solve_modal_method(const Model& model, const ModalExtOptions& opt) 
 
 namespace {
 
-// Drop every mode past `keep` from a ModalResults (parallel arrays).
 void truncate_modes(ModalResults& r, std::size_t keep) {
   if (keep >= r.omegas.size()) return;
   r.omegas.resize(keep);
@@ -413,7 +367,7 @@ void truncate_modes(ModalResults& r, std::size_t keep) {
   r.effective_mass.resize(keep);
 }
 
-}  // namespace
+}
 
 ModalFrequencyResults solve_modal_frequency(const Model& model, double f_cutoff_hz,
                                             const ModalExtOptions& opt) {
@@ -425,13 +379,12 @@ ModalFrequencyResults solve_modal_frequency(const Model& model, double f_cutoff_
   ModalFrequencyResults out;
   out.cutoff_hz = f_cutoff_hz;
   out.expected_count = mode_count_in_band(model, 0.0, f_cutoff_hz, opt.lumped_mass);
-  if (out.expected_count <= 0) return out;  // nothing below the cutoff
+  if (out.expected_count <= 0) return out;
 
   ModalExtOptions o = opt;
   o.n_modes = out.expected_count;
   out.modal = solve_modal_method(model, o);
 
-  // Frequencies are ascending: keep the ones at or below the cutoff.
   std::size_t keep = 0;
   while (keep < out.modal.frequencies_hz.size() &&
          out.modal.frequencies_hz[keep] <= f_cutoff_hz * (1 + 1e-9))
@@ -463,7 +416,6 @@ ModalRatioResults solve_modal_ratio(const Model& model, double target_pct, int n
     ModalResults r = solve_modal_method(model, o);
     int got = static_cast<int>(r.omegas.size());
 
-    // Cumulated ratio alpha_j = M_j / M_tot per direction, mode by mode (p. 195).
     std::vector<std::array<double, 6>> cum;
     std::array<double, 6> run{};
     for (int i = 0; i < got; ++i) {
@@ -480,7 +432,7 @@ ModalRatioResults solve_modal_ratio(const Model& model, double target_pct, int n
     for (int d = 0; d < 6; ++d)
       has_mass[static_cast<std::size_t>(d)] = r.total_mass[static_cast<std::size_t>(d)] > 0;
     bool reached = true;
-    for (int d = 0; d < 3; ++d)  // the target applies to the translational directions
+    for (int d = 0; d < 3; ++d)
       if (has_mass[static_cast<std::size_t>(d)] && run[static_cast<std::size_t>(d)] < target_pct)
         reached = false;
 
@@ -494,7 +446,7 @@ ModalRatioResults solve_modal_ratio(const Model& model, double target_pct, int n
       out.warning.clear();
       break;
     }
-    if (got < n || n >= n_free) {  // the spectrum (or the solver) is exhausted
+    if (got < n || n >= n_free) {
       out.warning = "modal RATIO: " + std::to_string(target_pct) +
                     " % not reached with " + std::to_string(got) +
                     " mode(s) — the computed spectrum is exhausted (free DOFs: " +
@@ -506,4 +458,4 @@ ModalRatioResults solve_modal_ratio(const Model& model, double target_pct, int n
   return out;
 }
 
-}  // namespace keta
+}

@@ -1,4 +1,3 @@
-// Nested dissection and symbolic fill — see ordering.h.
 #include "keta/ordering.h"
 
 #include <algorithm>
@@ -11,7 +10,6 @@ struct Dissector {
   std::vector<int> mark, order;
   int stamp = 0;
   explicit Dissector(const SpMat& a) : A(a), mark(static_cast<std::size_t>(a.rows()), 0) {}
-  // BFS levels from s within the vertices marked st
   std::vector<std::vector<int>> levels(int s, int st) {
     std::vector<std::vector<int>> L{{s}};
     mark[static_cast<std::size_t>(s)] = -st;
@@ -45,7 +43,7 @@ struct Dissector {
       std::vector<std::vector<int>> L = levels(nodes.front(), st);
       std::size_t reached = 0;
       for (const auto& l : L) reached += l.size();
-      if (reached < nodes.size()) {  // disconnected: this component, then the rest
+      if (reached < nodes.size()) {
         std::vector<int> comp, rest;
         for (const auto& l : L)
           for (int v : l) {
@@ -59,7 +57,6 @@ struct Dissector {
         nodes = std::move(rest);
         continue;
       }
-      // pseudo-peripheral start: restart from the far end while the depth grows
       for (int k = 0; k < 4; ++k) {
         std::vector<std::vector<int>> L2 = levels(L.back().front(), st);
         if (L2.size() <= L.size()) break;
@@ -76,7 +73,7 @@ struct Dissector {
         }
         below += L[i].size();
       }
-      if (best == L.size()) {  // no balanced level: the median one
+      if (best == L.size()) {
         below = 0;
         for (best = 0; best + 1 < L.size() && below + L[best].size() < n / 2; ++best) below += L[best].size();
       }
@@ -85,7 +82,7 @@ struct Dissector {
         if (i < best) a.insert(a.end(), L[i].begin(), L[i].end());
         else if (i > best) b.insert(b.end(), L[i].begin(), L[i].end());
       std::vector<int> sep = L[best];
-      if (a.empty() || b.empty()) {  // a path-like remainder: no split
+      if (a.empty() || b.empty()) {
         std::sort(nodes.begin(), nodes.end());
         order.insert(order.end(), nodes.begin(), nodes.end());
         return;
@@ -98,7 +95,7 @@ struct Dissector {
     }
   }
 };
-}  // namespace
+}
 
 Eigen::VectorXi nested_dissection_order(const SpMat& A) {
   Dissector d(A);
@@ -111,9 +108,6 @@ Eigen::VectorXi nested_dissection_order(const SpMat& A) {
 }
 
 SymbolicFill symbolic_fill(const SpMat& A, const Eigen::VectorXi& order) {
-  // up-looking symbolic elimination (Eigen's analyzePattern_preordered):
-  // row k of L reaches, from every i < k of A's pattern, up the elimination
-  // tree until a vertex already tagged k
   const Eigen::Index n = A.rows();
   Eigen::VectorXi pos(n), parent = Eigen::VectorXi::Constant(n, -1), tag(n), cnt = Eigen::VectorXi::Zero(n);
   for (Eigen::Index k = 0; k < n; ++k) pos(order(k)) = static_cast<int>(k);
@@ -138,4 +132,4 @@ SymbolicFill symbolic_fill(const SpMat& A, const Eigen::VectorXi& order) {
   return f;
 }
 
-}  // namespace keta
+}

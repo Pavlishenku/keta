@@ -1,4 +1,5 @@
 #include "keta/fiber.h"
+#include "keta/errors.h"
 
 #include <limits>
 #include <optional>
@@ -42,20 +43,19 @@ double UniaxialLaw::sigma(double eps) const {
     case Kind::Elastic: return E * eps;
     case Kind::SteelBilinear: {
       double ey = fy / E;
-      if (eps_u > 0 && std::fabs(eps) > eps_u) return 0.0;  // ruptured
+      if (eps_u > 0 && std::fabs(eps) > eps_u) return 0.0;
       if (eps > ey) return fy;
       if (eps < -ey) return -fy;
       return E * eps;
     }
     case Kind::ConcretePR: {
-      double x = -eps;  // compression positive internally
-      if (x <= 0) return 0.0;         // no tension
-      if (x >= eps_cu2) return 0.0;   // crushed
-      if (x >= eps_c2) return -fcd;   // plateau (sign: compression stress < 0)
+      double x = -eps;
+      if (x <= 0) return 0.0;
+      if (x >= eps_cu2) return 0.0;
+      if (x >= eps_c2) return -fcd;
       return -fcd * (1.0 - std::pow(1.0 - x / eps_c2, n_exp));
     }
     case Kind::SteelElliptic: {
-      // EN 1993-1-2 §3.2: linear to eps_p, ellipse to eps_y = 0.02, plateau.
       double s = eps < 0 ? -1.0 : 1.0;
       double x = std::fabs(eps);
       double eps_p = fp / E, eps_y = 0.02;
@@ -85,7 +85,7 @@ double UniaxialLaw::sigma(double eps) const {
       const double s = eps < 0 ? -1.0 : 1.0, x = std::fabs(eps);
       const double y = kind == Kind::Strand ? fpd : fy, ey = y / E;
       if (x <= ey) return E * eps;
-      const double xb = eps_ud > 0 ? std::min(x, eps_ud) : x;  // clamp past the bound (finite probes)
+      const double xb = eps_ud > 0 ? std::min(x, eps_ud) : x;
       return s * (y + hardening * (xb - ey));
     }
     case Kind::Sargin: {
@@ -149,8 +149,6 @@ double UniaxialLaw::tangent(double eps) const {
       const double x = -eps;
       if (x > eps_cu1) return 0.0;
       const double eta = x / eps_c1, k = k_sargin, d = 1.0 + (k - 2.0) * eta;
-      // d sigma / d eps = fcm / eps_c1 (k - 2 eta - (k - 2) eta^2) / d^2: zero at the
-      // peak eta = 1, positive before, negative on the descending branch
       return fcm / eps_c1 * (k - 2.0 * eta - (k - 2.0) * eta * eta) / (d * d);
     }
     case Kind::Bfup: {
@@ -174,7 +172,7 @@ double UniaxialLaw::sup_tangent() const {
     case Kind::SteelHardening:
     case Kind::Strand:
     case Kind::Bfup: return E;
-    case Kind::Sargin: return fcm * k_sargin / eps_c1;  // the initial slope 1.05 Ecm
+    case Kind::Sargin: return fcm * k_sargin / eps_c1;
   }
   return E;
 }
@@ -241,8 +239,6 @@ UniaxialLaw UniaxialLaw::sargin(double fcm, double Ecm, double eps_c1, double ep
   l.eps_c1 = eps_c1;
   l.eps_cu1 = eps_cu1;
   l.k_sargin = 1.05 * Ecm * eps_c1 / fcm;
-  // the denominator 1 + (k - 2) eta is linear, 1 at eta = 0: positive over
-  // the range iff positive at eps_cu1 (else the stress blows up mid-curve)
   require(1.0 + (l.k_sargin - 2.0) * eps_cu1 / eps_c1 > 0, "sargin: the pole of Expr. (3.14) falls before eps_cu1");
   return l;
 }
@@ -361,7 +357,7 @@ Mat3 FiberSection::tangent(const Vec3& e) const {
     k += Et * f.A * (w * w.transpose());
   }
   for (const Tendon& t : tendons) {
-    if (!t.bonded) continue;  // a frozen force
+    if (!t.bonded) continue;
     const double eps = t.eps_p0 + e(0) + e(1) * t.z - e(2) * t.y;
     const double Et = laws[static_cast<std::size_t>(t.law)].tangent(eps);
     Vec3 w(1.0, t.z, -t.y);
@@ -376,9 +372,6 @@ struct StrainRange {
   double lo = -std::numeric_limits<double>::infinity(), hi = std::numeric_limits<double>::infinity();
 };
 
-// Narrows `range` to the axial strains e0 that keep eps = e0 + offset
-// strictly within [eps_min, eps_max]: a few ulps inside, a law may already
-// have dropped its stress at the bound itself.
 void keep_within_bounds(StrainRange& range, double eps_min, double eps_max, double offset) {
   constexpr double kUlps = 8 * std::numeric_limits<double>::epsilon();
   if (std::isfinite(eps_min))
@@ -387,11 +380,6 @@ void keep_within_bounds(StrainRange& range, double eps_min, double eps_max, doub
     range.hi = std::min(range.hi, eps_max - offset - kUlps * (std::fabs(eps_max) + std::fabs(offset)));
 }
 
-// The axial strains e0 that keep every fibre and bonded tendon of `s` within
-// the strain bounds of its law under the curvatures (ky, kz). `eps_steel_max`
-// also bounds the bilinear and elliptic steel fibres, whose plateau has no
-// end of its own. The bounds are those of the strain the law reads: the
-// initial strain of a fibre or of a tendon plus the plane.
 StrainRange strains_within_bounds(const FiberSection& s, double ky, double kz, double eps_steel_max) {
   StrainRange range;
   for (const Fiber& f : s.fibers) {
@@ -403,20 +391,13 @@ StrainRange strains_within_bounds(const FiberSection& s, double ky, double kz, d
                        f.eps0 + ky * f.z - kz * f.y);
   }
   for (const FiberSection::Tendon& t : s.tendons) {
-    if (!t.bonded) continue;  // a frozen force, whatever the plane
+    if (!t.bonded) continue;
     const UniaxialLaw& law = s.laws[static_cast<std::size_t>(t.law)];
     keep_within_bounds(range, law.eps_min(), law.eps_max(), t.eps_p0 + ky * t.z - kz * t.y);
   }
   return range;
 }
 
-// The largest e0 of `range` with N(e0) = n_target; none when the range does
-// not bracket the target. An infinite end is searched geometrically.
-// A softening branch (past the peak of Sargin, tension softening, a fibre
-// past its bound) makes N non-monotone and the range may hold several roots:
-// the physical one is the LARGEST e0 (the least compressed state, on the
-// rising branch), so scan down from the top to the first point below the
-// target and bisect there.
 template <class AxialForce>
 std::optional<double> largest_axial_root(const AxialForce& N, double n_target, const StrainRange& range) {
   constexpr double kFirstReach = 0.05, kGrowth = 1.5;
@@ -451,9 +432,6 @@ std::optional<double> largest_axial_root(const AxialForce& N, double n_target, c
   return 0.5 * (lo + hi);
 }
 
-// The axial equilibrium at the curvatures (ky, kz) that keeps the section
-// within its strain bounds (see strains_within_bounds); none past the ultimate
-// curvature of this N.
 std::optional<double> equilibrium_within_bounds(const FiberSection& s, double n_target, double ky, double kz,
                                                 double eps_steel_max) {
   const StrainRange range = strains_within_bounds(s, ky, kz, eps_steel_max);
@@ -461,10 +439,9 @@ std::optional<double> equilibrium_within_bounds(const FiberSection& s, double n_
   return largest_axial_root([&](double e0) { return s.resultants(Vec3(e0, ky, kz))(0); }, n_target, range);
 }
 
-}  // namespace
+}
 
 Vec3 FiberSection::solve_state(const Vec3& target, int max_iter, double tol) const {
-  // scale from the sup-tangent stiffness
   Mat3 k0 = Mat3::Zero();
   for (const Fiber& f : fibers) {
     double Es = laws[static_cast<std::size_t>(f.law)].sup_tangent();
@@ -482,24 +459,16 @@ Vec3 FiberSection::solve_state(const Vec3& target, int max_iter, double tol) con
   Eigen::FullPivLU<Mat3> lu0(k0);
   require(lu0.isInvertible(), "fiber: degenerate section (all fibers on a line?)");
 
-  // largest component of a residual, each relative to its target (or its floor)
   auto scaled = [&](const Vec3& rho) {
     double err = 0;
     for (int c = 0; c < 3; ++c) err = std::max(err, std::fabs(rho(c)) / std::max(std::fabs(target(c)), scale(c)));
     return err;
   };
-  // A law drops its stress past its strain bound (crushing, rupture): a plane
-  // out there, the steels left carrying the target alone, is a root of the
-  // residual and no state of the section. The search stays where every fibre
-  // and bonded tendon is within the bounds of its law.
   constexpr double kNoCap = std::numeric_limits<double>::infinity();
   auto within_bounds = [&](const Vec3& e) {
     const StrainRange range = strains_within_bounds(*this, e(1), e(2), kNoCap);
     return e(0) >= range.lo && e(0) <= range.hi;
   };
-  // Start on the plane of the section at its initial moduli: at a zero strain
-  // a concrete without tension has no tangent at all, and the first step would
-  // be that of the steels alone.
   Vec3 e = lu0.solve(target - resultants(Vec3::Zero()));
   for (int it = 0; it < max_iter; ++it) {
     const Vec3 rho = target - resultants(e);
@@ -511,8 +480,7 @@ Vec3 FiberSection::solve_state(const Vec3& target, int max_iter, double tol) con
     if (lu.isInvertible() && k.determinant() > 1e-12 * k0.determinant())
       de = lu.solve(rho);
     else
-      de = lu0.solve(rho);  // sup-tangent gradient descent (monotone energy)
-    // backtracking on the scaled residual, within the strain bounds
+      de = lu0.solve(rho);
     double s = 1.0;
     bool ok = false;
     for (int back = 0; back < 40; ++back) {
@@ -526,18 +494,12 @@ Vec3 FiberSection::solve_state(const Vec3& target, int max_iter, double tol) con
     }
     if (!ok) fail("fiber: state determination stalled (target outside capacity?)");
   }
-  fail("fiber: state determination did not converge (target outside the capacity polytope)");
+  fail_convergence("fiber: state determination did not converge (target outside the capacity polytope)");
 }
 
 double FiberSection::solve_axial(double n_target, double ky, double kz) const {
-  // A law drops its stress past its strain bound (crushing, rupture): N(e0)
-  // steps back across the target right below the equilibrium that sits at
-  // the bound, and a search over every e0 lands on a post-limit state.
-  // Where no fibre is past a bound N has no such step, so an equilibrium
-  // there is the physical one and is searched first.
   if (const auto e0 = equilibrium_within_bounds(*this, n_target, ky, kz, std::numeric_limits<double>::infinity()))
     return *e0;
-  // past the ultimate curvature of this N: the post-limit equilibrium
   const auto e0 =
       largest_axial_root([&](double e) { return resultants(Vec3(e, ky, kz))(0); }, n_target, StrainRange{});
   require(e0.has_value(), "fiber: axial target unreachable at this curvature");
@@ -578,7 +540,6 @@ void FiberSection::add_rebar(double y, double z, double A, const UniaxialLaw& la
 }
 
 void FiberSection::add_rebar(double y, double z, double A, const UniaxialLaw& law, double eps0) {
-  // strictly inside the bounds of the law (which a NaN or an infinite value is not)
   require(eps0 > law.eps_min() && eps0 < law.eps_max(),
           "fiber rebar: an initial strain finite and within the strain bounds of the law");
   add_rebar(y, z, A, law);
@@ -590,7 +551,7 @@ double FiberSection::fiber_stress(std::size_t i, const Vec3& e) const {
   return laws[static_cast<std::size_t>(f.law)].sigma(f.eps0 + e(0) + e(1) * f.z - e(2) * f.y);
 }
 
-}  // namespace keta
+}
 
 namespace keta {
 
@@ -630,4 +591,4 @@ std::vector<InteractionPoint> interaction_curve(const FiberSection& s, double n_
   return out;
 }
 
-}  // namespace keta
+}

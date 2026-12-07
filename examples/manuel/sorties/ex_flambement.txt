@@ -1,4 +1,4 @@
-<keta.Buckling: lambda_1 = 11.503589, 3 mode(s)>
+<keta.results.Buckling: 3 mode(s), first factor 11.5036>
 facteurs critiques : [11.5036, 32.0456, 45.6615]
 Euler (axe faible) : Pcr / P = 11.5339
 mode 1 : composantes du noeud à mi-hauteur = [1.0, 0.0, 0.0, 0.0, 0.0, 0.0]

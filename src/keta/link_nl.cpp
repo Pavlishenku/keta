@@ -1,4 +1,5 @@
 #include "keta/link_nl.h"
+#include "keta/errors.h"
 
 #include <Eigen/SparseLU>
 #include <functional>
@@ -36,16 +37,12 @@ LinkLawCore::LinkLawCore(const Model& model, const std::vector<std::pair<std::si
               "link laws: a component with a law takes no coupling term in k");
     list.push_back(e);
   }
-  // a unit marker while the DOF map is built: the zero-stiffness auto-fix
-  // must keep the DOFs a law holds (a node held by a law alone was
-  // eliminated, and an empty system crashed the solve)
   for (const auto& [i, c] : list) {
     comps_.push_back({i, c, {}, {}});
     w_.links[i].k(c, c) = 1.0;
   }
   for (ElasticLink& l : w_.links) l.law = {};
   asm_ = assemble_elements(w_, true);
-  // the linear part proper: the laws' components out of the links
   for (const Comp& q : comps_) w_.links[q.link].k(q.c, q.c) = 0;
   for (std::size_t i = 0; i < w_.links.size(); ++i) asm_.links[i] = link_element(w_, w_.links[i]);
   K_ = assemble_stiffness(w_, asm_);
@@ -115,10 +112,9 @@ int LinkLawCore::solve(const VecX& rhs, const std::vector<double>& d0, const std
   double fscale = n > 0 ? rhs.cwiseAbs().maxCoeff() : 0.0;
   for (std::size_t j = 0; j < comps_.size(); ++j) fscale = std::max(fscale, std::fabs(laws[j]->force(d0[j])));
   int it = 0;
-  // every DOF prescribed: the state is known, nothing to solve
+  double last_rn = 0;
   for (; n > 0 && it < max_iter; ++it) {
     const VecX r = residual(v);
-    // tangent: K + sum kt b b' (the slope of each law's current segment)
     std::vector<Triplet> trips;
     for (int k = 0; k < K_.outerSize(); ++k)
       for (SpMat::InnerIterator iter(K_, k); iter; ++iter) trips.emplace_back(iter.row(), iter.col(), iter.value());
@@ -130,18 +126,11 @@ int LinkLawCore::solve(const VecX& rhs, const std::vector<double>& d0, const std
     }
     SpMat Kt(n, n);
     Kt.setFromTriplets(trips.begin(), trips.end());
-    // the round-off floor of the residual: K v carries ~ eps max|K| |v| of
-    // noise (a stiff contact law, 1e12 against a beam's 1e5, sits far above
-    // a tolerance relative to the loads)
     double kmax = 0;
     for (int k = 0; k < Kt.outerSize(); ++k)
       for (SpMat::InnerIterator iter(Kt, k); iter; ++iter) kmax = std::max(kmax, std::fabs(iter.value()));
-    // a slack component leaves its DOFs without stiffness only if nothing
-    // else holds them: a mechanism is a typed error of the factorization
     cache.factorize(Kt);
     const VecX dv = cache.solve(r);
-    // backtracking on the convex energy (the full step is exact once the
-    // segments are right)
     const double e0 = energy(v);
     double alpha = 1.0;
     VecX vn = v + dv;
@@ -151,16 +140,12 @@ int LinkLawCore::solve(const VecX& rhs, const std::vector<double>& d0, const std
     }
     v = vn;
     const double rn = reduced_norm(residual(v));
+    last_rn = rn;
     const double floor = 64 * std::numeric_limits<double>::epsilon() * kmax * v.cwiseAbs().maxCoeff();
     if (alpha == 1.0 && (rn <= 1e-11 * std::max(fscale, 1.0) || rn <= floor)) {
       ++it;
       break;
     }
-    // the energy's own resolution: once the backtracking cannot decrease it
-    // any more, the residual it can still certify is ~ sqrt(eps |E| kmax)
-    // (a step of residual r lowers the energy by ~ r^2 / k): very stiff
-    // components (1e12 against 1e7) put that floor above the round-off of
-    // K v. The minimum is then reached to the precision of the energy.
     const double efloor =
         std::sqrt(64 * std::numeric_limits<double>::epsilon() * std::max(1.0, std::fabs(e0)) * kmax);
     if (alpha < 1e-6 && rn <= efloor) {
@@ -168,14 +153,12 @@ int LinkLawCore::solve(const VecX& rhs, const std::vector<double>& d0, const std
       break;
     }
   }
-  require(it < max_iter, "link laws: no convergence (non-monotone law, or a mechanism)");
+  require_converged(it < max_iter, "link laws: no convergence (non-monotone law, or a mechanism)", it, last_rn);
   return it;
 }
 
 CaseResult LinkLawCore::recover(const CaseLoads& cl, const VecX& v, const std::vector<double>& F, int stations, Id id,
                                 const std::string& name) const {
-  // the laws' forces enter as nodal actions on the structure (the reactions
-  // of the supported nodes and the rigid links' transfers see them)
   CaseLoads cr = cl;
   for (std::size_t j = 0; j < comps_.size(); ++j)
     for (const auto& [full, c] : comps_[j].bfull) cr.nodal_full(full) -= c * F[j];
@@ -208,7 +191,6 @@ LinkPathResult solve_link_laws_path(const Model& model, Id case_id, const LinkPa
   require((!opt.targets.empty() || opt.arc_steps > 0) && opt.steps_per_leg >= 1,
           "link path: targets (or arc_steps) and steps_per_leg >= 1 needed");
   require(opt.ctrl_comp >= 0 && opt.ctrl_comp < 6, "link path: ctrl_comp 0..5");
-  // the family components (not carrying a model law) join as extra components
   std::vector<std::pair<std::size_t, int>> extra;
   auto link_ix = [&](Id id) {
     for (std::size_t i = 0; i < model.links.size(); ++i)
@@ -257,7 +239,6 @@ LinkPathResult solve_link_laws_path(const Model& model, Id case_id, const LinkPa
   const std::vector<double> d0(comps.size(), 0.0);
   const int cf = as.dofs.free_of(model.node_index(opt.ctrl_node), opt.ctrl_comp);
   require(cf >= 0, "link path: the controlled DOF is not free");
-  // forces and tangents of the components at u
   struct St {
     std::vector<double> d, F, k, dFdN;
   };
@@ -316,12 +297,6 @@ LinkPathResult solve_link_laws_path(const Model& model, Id case_id, const LinkPa
   VecX u = VecX::Zero(n);
   double lam = 0;
   const double fscale = std::max({f.cwiseAbs().maxCoeff(), fdead.cwiseAbs().maxCoeff(), 1e-30});
-  // one bordered Newton to u_ctrl = tgt from (u, lam); false on failure.
-  // The augmented system [Kt -f; e_c' 0] (du, dlam) = (r, tgt - u_c) is
-  // solved whole: it stays regular on a plateau (Kt singular) and through
-  // limit points. After the first (full) step the control holds exactly and
-  // every later step keeps it, so it is damped by backtracking on |r| (a
-  // Newton cycle between two segments of a law cannot persist).
   auto rnorm = [&](const VecX& uu, double ll) {
     const St s = state(uu);
     return residual(uu, ll, s).cwiseAbs().maxCoeff();
@@ -382,16 +357,15 @@ LinkPathResult solve_link_laws_path(const Model& model, Id case_id, const LinkPa
     const St s = state(u);
     out.trace.push_back({lam, u(cf), s.d, s.F});
   };
-  // the dead load first (lambda = 0, the controlled DOF free): plain Newton
   if (opt.dead_case != 0) {
     for (int it = 0;; ++it) {
-      require(it < opt.max_iter, "link path: the dead load does not converge");
       const St s = state(u);
       const VecX r = residual(u, 0, s);
       if (r.cwiseAbs().maxCoeff() <= opt.tol * fscale) break;
+      require_converged(it < opt.max_iter, "link path: the dead load does not converge", it, r.cwiseAbs().maxCoeff());
       Eigen::SparseLU<SpMat, Eigen::COLAMDOrdering<int>> lu;
       lu.compute(tangent(s));
-      require(lu.info() == Eigen::Success, "link path: singular tangent under the dead load");
+      require_regular(lu.info() == Eigen::Success, "link path: singular tangent under the dead load");
       u += lu.solve(r);
       ++out.iterations;
     }
@@ -400,17 +374,14 @@ LinkPathResult solve_link_laws_path(const Model& model, Id case_id, const LinkPa
   if (opt.arc_steps > 0) {
     require(opt.arc_length > 0 && opt.arc_psi >= 0 && (opt.arc_first_sign == 1 || opt.arc_first_sign == -1),
             "link path: arc_length > 0, arc_psi >= 0, arc_first_sign = +-1");
-    const double w = opt.arc_psi * opt.arc_psi * f.squaredNorm();  // weight of dlam^2 in the arc norm
+    const double w = opt.arc_psi * opt.arc_psi * f.squaredNorm();
     const std::size_t m = comps.size();
     std::vector<const HingeLawFamily*> famof(m, nullptr);
     for (std::size_t q = 0; q < opt.families.size(); ++q) famof[nm + q] = opt.families[q].family.get();
-    // ---- cells: per component its law segment (and, for a family, its N
-    // interval); within a cell the forces are smooth (linear for a plain
-    // law, rational in N for a family whose points move with N) ----
     struct Cell {
       std::vector<int> seg, iv;
     };
-    auto law_pts = [&](std::size_t j, int iv, double t) {  // the points of the law (family: at N parameter t in interval iv)
+    auto law_pts = [&](std::size_t j, int iv, double t) {
       if (!famof[j]) return laws[j]->pts;
       const HingeLawFamily& fm = *famof[j];
       if (fm.N.size() == 1) return fm.laws[0].pts;
@@ -421,7 +392,6 @@ LinkPathResult solve_link_laws_path(const Model& model, Id case_id, const LinkPa
         p.emplace_back(A[i].first + t * (B[i].first - A[i].first), A[i].second + t * (B[i].second - A[i].second));
       return p;
     };
-    // the N interval parameter of a family component: t = (N - N_lo) / dN
     auto tN = [&](std::size_t j, int iv, double N, double& dN) {
       const HingeLawFamily& fm = *famof[j];
       if (fm.N.size() == 1) {
@@ -431,7 +401,6 @@ LinkPathResult solve_link_laws_path(const Model& model, Id case_id, const LinkPa
       dN = fm.N[static_cast<std::size_t>(iv)] - fm.N[static_cast<std::size_t>(iv) - 1];
       return (N - fm.N[static_cast<std::size_t>(iv) - 1]) / dN;
     };
-    // the state of the cell at u: deformations, forces, slopes, dF/dN (exact)
     auto eval = [&](const VecX& uu, const Cell& c) {
       St s;
       s.d.assign(m, 0);
@@ -468,11 +437,10 @@ LinkPathResult solve_link_laws_path(const Model& model, Id case_id, const LinkPa
       }
       return s;
     };
-    // the boundaries of a cell: g >= 0 inside, with the gradient over u
     struct Bound {
       double g = 0;
       VecX grad;
-      bool hard = false;  // the family's tabulated N range: no cell beyond (no continuation outward)
+      bool hard = false;
     };
     auto bvec = [&](std::size_t j) {
       VecX b = VecX::Zero(n);
@@ -491,7 +459,7 @@ LinkPathResult solve_link_laws_path(const Model& model, Id case_id, const LinkPa
       for (std::size_t j = nm; j < m; ++j) {
         const HingeLawFamily& fm = *famof[j];
         const std::size_t ax = axial_of[j];
-        const VecX gN = s.k[ax] * bvec(ax);  // dN/du
+        const VecX gN = s.k[ax] * bvec(ax);
         const double N = s.F[ax];
         double dN = 1;
         const double t = tN(j, c.iv[j], N, dN);
@@ -513,9 +481,8 @@ LinkPathResult solve_link_laws_path(const Model& model, Id case_id, const LinkPa
     };
     const double gtol = 1e-11;
     auto gscale = [&](const Bound& b) { return std::max(1.0, b.grad.cwiseAbs().maxCoeff()); };
-    // the candidate cells of each component at u (those holding the point)
     auto candidates = [&](const VecX& uu, std::size_t j, const St& nat) {
-      std::vector<std::pair<int, int>> c;  // (seg, iv)
+      std::vector<std::pair<int, int>> c;
       const double d = core.deformation(j, uu, d0);
       auto segs_holding = [&](const std::vector<std::pair<double, double>>& P) {
         std::vector<int> r;
@@ -547,14 +514,12 @@ LinkPathResult solve_link_laws_path(const Model& model, Id case_id, const LinkPa
       }
       return c;
     };
-    // the plain-law forces at u (the axial forces of the families: plain laws)
     auto natural = [&](const VecX& uu) {
       St s;
       s.F.assign(m, 0);
       for (std::size_t j = 0; j < nm; ++j) s.F[j] = laws[j]->force(core.deformation(j, uu, d0));
       return s;
     };
-    // bordered solve [Kt -f; a' b] x = rhs
     auto bsolve = [&](const St& s, const VecX& a_u, double a_l, const VecX& rhs, VecX& x) {
       const SpMat Kt = tangent(s);
       std::vector<Triplet> t;
@@ -581,10 +546,6 @@ LinkPathResult solve_link_laws_path(const Model& model, Id case_id, const LinkPa
     double travelled = 0;
     int recorded = 0;
     for (int guard = 0; recorded < opt.arc_steps && guard < 100 * opt.arc_steps + 1000; ++guard) {
-      // the cell to leave in, and the direction: every candidate combination,
-      // the cells different from the previous one (continuing) first, both
-      // signs of the tangent (the one along the previous direction first);
-      // consistent = every boundary at zero opening into the cell
       const St nat = natural(u);
       std::vector<std::vector<std::pair<int, int>>> cand(m);
       std::size_t combos = 1;
@@ -637,8 +598,6 @@ LinkPathResult solve_link_laws_path(const Model& model, Id case_id, const LinkPa
         }
       }
       require(found, "link path: no consistent continuation at a breakpoint");
-      // the first boundary met (linear estimate), then the corrector: the
-      // arc's normal plane, or the boundary itself (an exact event)
       const VecX u0 = u;
       const double l0 = lam;
       const double rest = opt.arc_length - travelled;
@@ -662,9 +621,11 @@ LinkPathResult solve_link_laws_path(const Model& model, Id case_id, const LinkPa
         un = u0 + s_t * tu;
         ln = l0 + s_t * tl;
         bool conv = false;
+        double last_r = 0;
         for (int it = 0; it < opt.max_iter; ++it) {
           const St s = eval(un, cell);
           const VecX r = residual(un, ln, s);
+          last_r = r.cwiseAbs().maxCoeff();
           double c;
           VecX a_u;
           double a_l = 0;
@@ -691,9 +652,13 @@ LinkPathResult solve_link_laws_path(const Model& model, Id case_id, const LinkPa
           un += x.head(n);
           ln += x(n);
         }
-        require(conv, "link path: the arc corrector did not converge");
-        // a boundary crossed on the way (the path bends): retarget to the
-        // one crossed first (linear interpolation of its opening)
+        if (!conv) {
+          try {
+            last_r = residual(un, ln, eval(un, cell)).cwiseAbs().maxCoeff();
+          } catch (const Error&) {
+          }
+        }
+        require_converged(conv, "link path: the arc corrector did not converge", std::nullopt, last_r, ln);
         const std::vector<Bound> B1 = bounds(un, cell);
         int crossed = -1;
         double frac = 2;
@@ -755,4 +720,4 @@ LinkPathResult solve_link_laws_path(const Model& model, Id case_id, const LinkPa
   return out;
 }
 
-}  // namespace keta
+}

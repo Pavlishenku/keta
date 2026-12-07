@@ -6,7 +6,7 @@
 
 #include "keta/assembly.h"
 #include "keta/fiber_elem.h"
-#include "keta/nonlinear.h"  // rot_exp / rot_log
+#include "keta/nonlinear.h"
 
 namespace keta {
 
@@ -48,15 +48,14 @@ using Vec5 = Eigen::Matrix<double, 5, 1>;
 struct BarInfo3 {
   bool fiber = false;
   double L0 = 0;
-  Mat612 Blin = Mat612::Zero();  // a6 * blkdiag(R,R,R,R): linear basic map
-  Mat12 ke = Mat12::Zero();      // geometrically linear elastic bars
-  Mat6 kb6 = Mat6::Zero();       // corotational elastic bars: basic stiffness
-  Mat3 E0 = Mat3::Identity();    // columns = initial local axes (global frame)
+  Mat612 Blin = Mat612::Zero();
+  Mat12 ke = Mat12::Zero();
+  Mat6 kb6 = Mat6::Zero();
+  Mat3 E0 = Mat3::Identity();
   Vec3 Xi = Vec3::Zero(), Xj = Vec3::Zero();
   int gi[12] = {0};
 };
 
-// Corotational basic deformation extraction — see the header block.
 Vec6 corot_v(const BarInfo3& bi, const Vec12& ue) {
   Vec3 ui = ue.segment<3>(0), thi = ue.segment<3>(3);
   Vec3 uj = ue.segment<3>(6), thj = ue.segment<3>(9);
@@ -64,7 +63,6 @@ Vec6 corot_v(const BarInfo3& bi, const Vec12& ue) {
   Vec3 dv = d0 + (uj - ui);
   double ln = dv.norm();
   require(ln > 1e-9 * bi.L0, "fiber_frame: corotational element collapsed to zero length");
-  // Cancellation-safe elongation: (ln^2 - L0^2) / (ln + L0).
   double delta = ((uj - ui).dot(dv + d0)) / (ln + bi.L0);
   Mat3 Ri = rot_exp(thi), Rj = rot_exp(thj);
   Vec3 xhat = dv / ln;
@@ -85,9 +83,6 @@ Vec6 corot_v(const BarInfo3& bi, const Vec12& ue) {
   return v;
 }
 
-// B = dv/du by 4th-order central differences (see header: FD is the house
-// pattern for corotational kinematics; h = 1e-5 * scale keeps the roundoff on
-// the equilibrium residual ~1e-11 relative).
 Mat612 corot_B(const BarInfo3& bi, const Vec12& ue) {
   Mat612 B;
   for (int j = 0; j < 12; ++j) {
@@ -104,8 +99,6 @@ Mat612 corot_B(const BarInfo3& bi, const Vec12& ue) {
   return B;
 }
 
-// Geometric part of the tangent: Hessian of g(u) = q . v(u) at frozen q, by
-// central second differences (tangent-only accuracy).
 Mat12 corot_geom(const BarInfo3& bi, const Vec12& ue, const Vec6& q6) {
   auto g = [&](const Vec12& u) { return q6.dot(corot_v(bi, u)); };
   double g0 = g(ue);
@@ -135,9 +128,7 @@ Mat12 corot_geom(const BarInfo3& bi, const Vec12& ue, const Vec6& q6) {
   return H;
 }
 
-}  // namespace
-
-// ---------------- spatial driver ----------------
+}
 
 FiberFrame3DResult solve_fiber_frame3d(const Model& model, Id case_id,
                                        const FiberFrame3DOptions& opt) {
@@ -152,7 +143,6 @@ FiberFrame3DResult solve_fiber_frame3d(const Model& model, Id case_id,
 
   Assembled asm_ = assemble_elements(model);
 
-  // ---- supports ----
   std::vector<bool> blocked(static_cast<std::size_t>(ndof), false);
   std::vector<double> spring(static_cast<std::size_t>(ndof), 0.0);
   for (const Support& sp : model.supports) {
@@ -165,7 +155,6 @@ FiberFrame3DResult solve_fiber_frame3d(const Model& model, Id case_id,
     }
   }
 
-  // ---- per-bar setup ----
   std::vector<BarInfo3> info(model.bars.size());
   std::vector<FiberElement3D> elems(model.bars.size());
   for (std::size_t e = 0; e < model.bars.size(); ++e) {
@@ -180,7 +169,7 @@ FiberFrame3DResult solve_fiber_frame3d(const Model& model, Id case_id,
     bi.L0 = el.L();
     bi.Xi = model.nodes[static_cast<std::size_t>(ni)].x;
     bi.Xj = model.nodes[static_cast<std::size_t>(nj)].x;
-    bi.E0 = el.R().transpose();  // columns = local axes
+    bi.E0 = el.R().transpose();
     auto it = opt.sections.find(b.id);
     bi.fiber = (it != opt.sections.end());
     Mat12 T = Mat12::Zero();
@@ -197,7 +186,7 @@ FiberFrame3DResult solve_fiber_frame3d(const Model& model, Id case_id,
       elems[e].init(it->second, bi.L0, GJ, opt.n_ip, opt.tangent_floor, opt.max_element_iter,
                     opt.tol_element);
     } else if (!corot) {
-      bi.ke = el.ke();  // releases / ecc / soil / taper folded in
+      bi.ke = el.ke();
       if (model.tapered_of(b.id)) bi.ke = bar_ke_assembled(model, el);
     } else {
       require(b.kind != BarKind::Cable, "fiber_frame: cable bars in corotational mode");
@@ -206,13 +195,10 @@ FiberFrame3DResult solve_fiber_frame3d(const Model& model, Id case_id,
       require(!model.tapered_of(b.id), "fiber_frame: tapered bars in corotational mode");
       bi.Blin = basic_transform6(bi.L0) * T;
       Mat12 kl = el.k_local();
-      // Rotate the LOCAL condensed matrix into the basic system.
       bi.kb6 = elastic_basic6(kl, bi.L0);
     }
   }
 
-  // ---- external load pattern ----
-  // `weigh`: the bars a SelfWeight load weighs (null: all)
   auto build_loads = [&](const LoadCase& lc, const std::vector<char>* weigh) {
   VecX fext = VecX::Zero(ndof);
   for (const Load& l : lc.loads) {
@@ -266,12 +252,11 @@ FiberFrame3DResult solve_fiber_frame3d(const Model& model, Id case_id,
   return fext;
   };
   VecX fext = staged ? VecX(VecX::Zero(ndof)) : build_loads(model.load_case(case_id), nullptr);
-  VecX fbase = VecX::Zero(ndof);  // staged: the loads of the completed stages
+  VecX fbase = VecX::Zero(ndof);
   std::vector<char> active(model.bars.size(), staged ? 0 : 1);
-  std::vector<Vec12> ue_act(model.bars.size(), Vec12::Zero());  // displacements at activation
-  std::vector<Vec6> v_act(model.bars.size(), Vec6::Zero());     // corotational: basic deformations then
+  std::vector<Vec12> ue_act(model.bars.size(), Vec12::Zero());
+  std::vector<Vec6> v_act(model.bars.size(), Vec6::Zero());
 
-  // ---- residual / tangent at a trial displacement ----
   FiberFrame3DResult out;
   auto evaluate = [&](const VecX& u, MatX& K, VecX& fint) {
     K = MatX::Zero(ndof, ndof);
@@ -328,7 +313,6 @@ FiberFrame3DResult solve_fiber_frame3d(const Model& model, Id case_id,
         K(i, i) = 1.0;
         fint(i) = 0;
       }
-    // a DOF that received no stiffness at all (isolated component) is fixed
     for (int i = 0; i < ndof; ++i)
       if (!blocked[static_cast<std::size_t>(i)] && K(i, i) == 0.0) {
         K(i, i) = 1.0;
@@ -357,7 +341,23 @@ FiberFrame3DResult solve_fiber_frame3d(const Model& model, Id case_id,
     for (int i = 0; i < ndof; ++i)
       if (blocked[static_cast<std::size_t>(i)]) r(i) = 0;
   };
+  int planned = 0;
+  if (!opt.stages.empty()) {
+    for (const auto& st : opt.stages) planned += st.load_steps + (st.duration > 0 ? st.time_steps : 0);
+  } else if (opt.control == FiberFrame3DOptions::Control::Load) {
+    planned = opt.load_steps;
+  } else if (opt.control == FiberFrame3DOptions::Control::Displacement) {
+    planned = int(opt.ctrl_targets.size()) * opt.steps_per_leg;
+  } else {
+    planned = opt.max_steps;
+  }
+  hooks_check(opt.hooks);
   auto record = [&](double u_ctrl) {
+    if (opt.hooks) {
+      opt.hooks->check();
+      opt.hooks->report(planned > 0 ? std::min(1.0, double(out.steps) / planned) : 0.0,
+                        "step " + std::to_string(out.steps) + "/" + std::to_string(planned));
+    }
     FiberTracePoint p;
     p.lambda = lambda;
     p.u_ctrl = u_ctrl;
@@ -366,8 +366,6 @@ FiberFrame3DResult solve_fiber_frame3d(const Model& model, Id case_id,
     out.trace.push_back(std::move(p));
   };
 
-  // One load-controlled Newton step to `lam_target` (line search + q restore
-  // on backtracks; commits on success). Throws NonConvergence on failure.
   auto newton_to = [&](double lam_target, double res_scale) {
     VecX target = fbase + lam_target * fext;
     save_q();
@@ -375,11 +373,10 @@ FiberFrame3DResult solve_fiber_frame3d(const Model& model, Id case_id,
     VecX res = target - fint;
     zero_blocked(res);
     double r0 = res.norm();
-    // (scaled by the internal forces too: a step driven by imposed strains
-    // alone — restrained shrinkage — has no external load to measure by)
     const double scale = std::max(res_scale, fint.norm());
     bool converged = r0 <= opt.tol_force * scale;
-    for (int it = 0; it < opt.max_global_iter && !converged; ++it) {
+    int its = 0;
+    for (int it = 0; it < opt.max_global_iter && !converged; ++it, ++its) {
       ++out.iterations;
       Eigen::FullPivLU<MatX> lu(K);
       if (!lu.isInvertible())
@@ -415,35 +412,31 @@ FiberFrame3DResult solve_fiber_frame3d(const Model& model, Id case_id,
       }
       if (!accepted)
         throw NonConvergence("fiber_frame: line search failed at load factor " +
-                             std::to_string(lam_target));
+                             std::to_string(lam_target), its, r0, lam_target);
       converged = r0 <= opt.tol_force * scale;
     }
     if (!converged)
       throw NonConvergence("fiber_frame: no equilibrium at load factor " +
-                           std::to_string(lam_target));
+                           std::to_string(lam_target), its, r0, lam_target);
     lambda = lam_target;
     commit_all();
   };
 
-  // ---- control dispatch ----
   if (staged) {
     require(opt.control == FiberFrame3DOptions::Control::Load, "fiber_frame: staged construction runs under load control");
     std::vector<char> in_place(static_cast<std::size_t>(nn), 0);
-    // in place from the start: the nodes whose three translations are held
     for (const Support& sp : model.supports)
       if (sp.fixed[0] && sp.fixed[1] && sp.fixed[2]) in_place[static_cast<std::size_t>(model.node_index(sp.node))] = 1;
     record(0.0);
     double clock = 0;
     out.trace_time.push_back(clock);
-    // the step duration seen by every committed fiber state (creep)
-    std::vector<double> born(model.bars.size(), 0.0);  // the clock time of age 0 of each bar's concrete
-    // drying bars: their humidity fields (from their activation)
+    std::vector<double> born(model.bars.size(), 0.0);
     std::map<std::size_t, DryingField> fields;
     for (const auto& [bid, ds] : opt.drying) {
       const std::size_t e = static_cast<std::size_t>(model.bar_index(bid));
       require(info[e].fiber, "fiber_frame: drying of bar " + std::to_string(bid) + ", not a fiber bar");
       const HystFiberSection& hs = opt.sections.at(bid);
-      (void)drying_init(ds);  // (validation)
+      (void)drying_init(ds);
       require(static_cast<int>(hs.fibers.size()) >= ds.ny * ds.nz, "fiber_frame: the drying grid exceeds the section's fibers");
       for (int i = 0; i < ds.ny; ++i)
         for (int j = 0; j < ds.nz; ++j) {
@@ -455,7 +448,6 @@ FiberFrame3DResult solve_fiber_frame3d(const Model& model, Id case_id,
                   "fiber_frame: a drying fiber's law carries a shrinkage table too");
         }
     }
-    // the drying step of every active drying bar, its fibers' shrinkage at the step's end
     auto dry = [&](double dt) {
       for (auto& [e, fld] : fields) {
         const DryingSection& ds = opt.drying.at(model.bars[e].id);
@@ -487,7 +479,6 @@ FiberFrame3DResult solve_fiber_frame3d(const Model& model, Id case_id,
         fresh.push_back(e);
         weigh[e] = 1;
       }
-      // place the new nodes by rigid continuation through the new bars
       std::vector<char> todo(fresh.size(), 1);
       for (bool grew = true; grew;) {
         grew = false;
@@ -514,7 +505,6 @@ FiberFrame3DResult solve_fiber_frame3d(const Model& model, Id case_id,
         }
       }
       for (char t : todo) require(!t, "fiber_frame: a stage activates a bar with neither end in place");
-      // stress-free activation: the deformation counts from now
       for (std::size_t e : fresh) {
         born[e] = clock - st.activation_age;
         if (opt.drying.count(model.bars[e].id)) fields[e] = drying_init(opt.drying.at(model.bars[e].id));
@@ -541,7 +531,7 @@ FiberFrame3DResult solve_fiber_frame3d(const Model& model, Id case_id,
         require(st.time_steps >= 1, "fiber_frame: a stage's creep needs time_steps >= 1");
         const double dt = st.duration / st.time_steps;
         for (int k = 1; k <= st.time_steps; ++k) {
-          set_dt(dt);  // (the ages advance with the clock)
+          set_dt(dt);
           dry(dt);
           newton_to(1.0, fscale);
           ++out.steps;
@@ -574,16 +564,17 @@ FiberFrame3DResult solve_fiber_frame3d(const Model& model, Id case_id,
     require(!blocked[static_cast<std::size_t>(cdof)],
             "fiber_frame: the controlled DOF is blocked by a support");
     double lam_hist = 0;
-    // One increment of the controlled DOF to `tgt` (bordered Newton).
     std::function<void(double, int)> disp_step = [&](double tgt, int depth) {
       VecX u_in = u;
       double lam_in = lambda;
       save_q();
       try {
+        double last_r = 0;
         for (int it = 0; it < opt.max_global_iter; ++it) {
           evaluate(u, K, fint);
           VecX r = lambda * fext - fint;
           zero_blocked(r);
+          last_r = r.norm();
           double scale = fref * std::max({std::fabs(lambda), 0.05 * lam_hist, 1e-9});
           if (r.norm() <= opt.tol_force * scale &&
               std::fabs(u(cdof) - tgt) <= 1e-10 * std::max(1.0, std::fabs(tgt))) {
@@ -592,8 +583,6 @@ FiberFrame3DResult solve_fiber_frame3d(const Model& model, Id case_id,
             return;
           }
           ++out.iterations;
-          // Near-singular tangents are legal here (the bordered system stays
-          // regular through load limit points): solve and check finiteness.
           Eigen::FullPivLU<MatX> lu(K);
           VecX du1 = lu.solve(r);
           VecX du2 = lu.solve(fext);
@@ -607,9 +596,9 @@ FiberFrame3DResult solve_fiber_frame3d(const Model& model, Id case_id,
           if (!u.allFinite() || !std::isfinite(lambda))
             throw NonConvergence("fiber_frame: non-finite step (displacement control)");
         }
-        throw NonConvergence("fiber_frame: no equilibrium (displacement control)");
+        throw NonConvergence("fiber_frame: no equilibrium (displacement control)", opt.max_global_iter, last_r,
+                             lambda);
       } catch (const Error&) {
-        // cut the increment in half (restore, do the two halves)
         if (depth >= opt.max_cuts) throw;
         u = u_in;
         lambda = lam_in;
@@ -630,7 +619,7 @@ FiberFrame3DResult solve_fiber_frame3d(const Model& model, Id case_id,
       }
       prev = target;
     }
-  } else {  // Control::ArcLength
+  } else {
     require(fref > 0, "fiber_frame: arc length needs a non-zero load pattern");
     require(opt.dl0 > 0, "fiber_frame: dl0 must be > 0");
     double dl = opt.dl0;
@@ -650,11 +639,6 @@ FiberFrame3DResult solve_fiber_frame3d(const Model& model, Id case_id,
         lambda = lam0;
         try {
           evaluate(u, K, fint);
-          // Near the limit point the tangent is near-singular BY DESIGN: solve
-          // anyway and let the cylindrical constraint tame the large solution
-          // (an exactly singular factorization yields non-finite values, which
-          // are caught below). Gating on isInvertible() here would deadlock the
-          // continuation exactly at the point it exists to cross.
           Eigen::FullPivLU<MatX> lu(K);
           VecX duF = lu.solve(fext);
           if (!duF.allFinite()) throw NonConvergence("fiber_frame: singular arc tangent");
@@ -683,10 +667,9 @@ FiberFrame3DResult solve_fiber_frame3d(const Model& model, Id case_id,
             double b = 2 * duF2.dot(t);
             double c = t.dot(t) - dl * dl;
             double disc = b * b - 4 * a * c;
-            if (disc < 0) break;  // step cut
+            if (disc < 0) break;
             double r1 = (-b + std::sqrt(disc)) / (2 * a);
             double r2 = (-b - std::sqrt(disc)) / (2 * a);
-            // Crisfield root selection: maximize dot(Du_new, Du).
             VecX c1 = t + r1 * duF2, c2 = t + r2 * duF2;
             double pick = c1.dot(Du) >= c2.dot(Du) ? r1 : r2;
             uu += dur + pick * duF2;
@@ -717,7 +700,6 @@ FiberFrame3DResult solve_fiber_frame3d(const Model& model, Id case_id,
     }
   }
 
-  // ---- results ----
   out.lambda = lambda;
   out.node_disp.assign(model.nodes.size(), Vec6::Zero());
   for (int i = 0; i < nn; ++i) out.node_disp[static_cast<std::size_t>(i)] = u.segment<6>(6 * i);
@@ -742,10 +724,9 @@ FiberFrame3DResult solve_fiber_frame3d(const Model& model, Id case_id,
     }
     out.bars.push_back(std::move(st));
   }
+  hooks_report(opt.hooks, 1.0, "done");
   return out;
 }
-
-// ---------------- plane compatibility wrapper ----------------
 
 FiberFrameResult solve_fiber_frame(const Model& model, Id case_id, const FiberFrameOptions& opt) {
   require(model.continua.empty(), "solve_fiber_frame: continuum elements are not supported (linear statics, modal and dynamics take them)");
@@ -753,7 +734,6 @@ FiberFrameResult solve_fiber_frame(const Model& model, Id case_id, const FiberFr
   require(opt.load_steps >= 1, "fiber_frame: load_steps must be >= 1");
   const LoadCase& lc = model.load_case(case_id);
 
-  // ---- plane-frame gate ----
   double extent = 0;
   for (const Node& n : model.nodes) extent = std::max(extent, n.x.norm());
   double ytol = 1e-9 * std::max(1.0, extent);
@@ -761,7 +741,6 @@ FiberFrameResult solve_fiber_frame(const Model& model, Id case_id, const FiberFr
     require(std::fabs(n.x.y()) <= ytol,
             "fiber_frame: node " + std::to_string(n.id) + " is out of the global X-Z plane");
 
-  // ---- plane load gate (out-of-plane components are typed errors) ----
   for (const Load& l : lc.loads) {
     switch (l.kind) {
       case Load::Kind::NodalForce:
@@ -781,7 +760,6 @@ FiberFrameResult solve_fiber_frame(const Model& model, Id case_id, const FiberFr
     }
   }
 
-  // ---- plane fiber-bar gate ----
   for (const Bar& b : model.bars) {
     if (opt.sections.find(b.id) == opt.sections.end()) continue;
     Mat3 R = bar_rotation(model.node(b.ni).x, model.node(b.nj).x, b.roll);
@@ -802,6 +780,7 @@ FiberFrameResult solve_fiber_frame(const Model& model, Id case_id, const FiberFr
   o3.tol_force = opt.tol_force;
   o3.tol_element = opt.tol_element;
   o3.tangent_floor = opt.tangent_floor;
+  o3.hooks = opt.hooks;
 
   FiberFrame3DResult r3 = solve_fiber_frame3d(model, case_id, o3);
 
@@ -832,4 +811,4 @@ FiberFrameResult solve_fiber_frame(const Model& model, Id case_id, const FiberFr
   return out;
 }
 
-}  // namespace keta
+}

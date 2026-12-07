@@ -16,10 +16,6 @@ std::vector<Diagnostic> diagnose(const Model& model, bool mechanism_probe, doubl
     out.push_back({k, sev, std::move(nodes), std::move(bars), dof, std::move(msg), std::move(sug)});
   };
 
-  // coincident nodes: the pairs (i < j) closer than tol, reported in (i, j)
-  // order. A uniform grid of cell tol: two such nodes lie in the same or in
-  // adjacent cells, so each node meets only its 27-cell neighbourhood
-  // (O(N) for spread-out nodes) instead of every other node (O(N^2)).
   std::vector<std::pair<std::size_t, std::size_t>> close;
   {
     const std::size_t N = model.nodes.size();
@@ -54,8 +50,6 @@ std::vector<Diagnostic> diagnose(const Model& model, bool mechanism_probe, doubl
             }
       std::sort(close.begin(), close.end());
     } else {
-      // non-finite coordinates or tolerance, or a grid too fine for the
-      // extent: the direct pair test
       for (std::size_t i = 0; i < N; ++i)
         for (std::size_t j = i + 1; j < N; ++j)
           if ((model.nodes[i].x - model.nodes[j].x).norm() < tol) close.emplace_back(i, j);
@@ -68,7 +62,6 @@ std::vector<Diagnostic> diagnose(const Model& model, bool mechanism_probe, doubl
             std::to_string(model.nodes[j].id) + " coincide within tolerance",
         "weld them or increase the spacing — an unwelded seam carries no force");
 
-  // zero-length / degenerate bars, degenerate properties
   for (const Bar& b : model.bars) {
     double L = 0;
     bool ok = true;
@@ -93,7 +86,6 @@ std::vector<Diagnostic> diagnose(const Model& model, bool mechanism_probe, doubl
     }
   }
 
-  // isolated nodes and floating islands (union-find over bars)
   std::vector<int> parent(model.nodes.size());
   for (std::size_t i = 0; i < parent.size(); ++i) parent[i] = static_cast<int>(i);
   std::function<int(int)> find = [&](int a) {
@@ -112,7 +104,6 @@ std::vector<Diagnostic> diagnose(const Model& model, bool mechanism_probe, doubl
       add(DiagnosticKind::IsolatedNode, Severity::Warning, {model.nodes[i].id}, {}, -1,
           "node " + std::to_string(model.nodes[i].id) + " is connected to nothing",
           "remove it or connect a bar");
-  // islands: a component with no support
   std::unordered_map<int, bool> comp_supported;
   for (std::size_t i = 0; i < model.nodes.size(); ++i)
     if (touched[i]) comp_supported.emplace(find(static_cast<int>(i)), false);
@@ -130,7 +121,6 @@ std::vector<Diagnostic> diagnose(const Model& model, bool mechanism_probe, doubl
           "support the island or connect it to the supported structure");
     }
 
-  // mechanism probe: factorization verdict first, localization only on failure
   if (mechanism_probe) {
     try {
       Assembled asm_ = assemble_elements(model);
@@ -141,10 +131,6 @@ std::vector<Diagnostic> diagnose(const Model& model, bool mechanism_probe, doubl
         int n_neg = 0;
         try {
           fac.factorize(K);
-          // Signed pivot classification: |d| <= tol*max is a NULL pivot (an
-          // effective mechanism — a rounding-level null may come out slightly
-          // negative and must not masquerade as indefiniteness); only
-          // d < -tol*max counts as genuinely negative.
           double dmax = fac.max_abs_pivot();
           if (fac.min_abs_pivot() <= 1e-10 * dmax) singular = true;
           if (!singular && fac.inertia().n_neg > 0) n_neg = fac.inertia().n_neg;
@@ -157,7 +143,6 @@ std::vector<Diagnostic> diagnose(const Model& model, bool mechanism_probe, doubl
                   " negative pivots)",
               "check spring signs and geometric assumptions");
         } else if (singular) {
-          // localize with the lowest pencil mode of (K + shift, I)
           Diagnostic d{DiagnosticKind::Mechanism, Severity::Error, {}, {}, -1,
                        "the model contains a mechanism (singular stiffness)",
                        "restrain the reported DOF or connect the reported nodes"};
@@ -167,8 +152,7 @@ std::vector<Diagnostic> diagnose(const Model& model, bool mechanism_probe, doubl
             SpMat Ks = (K + 1e-6 * I).eval();
             auto pairs = dense_pencil(Ks, I);
             if (!pairs.empty()) {
-              const VecX& mode = pairs.front().x;  // largest mu of I vs K = softest direction
-              // find the largest components
+              const VecX& mode = pairs.front().x;
               double best = 0;
               int best_dof = -1;
               for (Eigen::Index i = 0; i < mode.size(); ++i)
@@ -199,4 +183,4 @@ std::vector<Diagnostic> diagnose(const Model& model, bool mechanism_probe, doubl
   return out;
 }
 
-}  // namespace keta
+}

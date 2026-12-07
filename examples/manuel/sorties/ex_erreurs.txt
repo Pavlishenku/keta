@@ -1,5 +1,8 @@
-KeyError   : "unknown profile 'IPE999'"
-ValueError : frame must be 'global' | 'local' | 'projected', got 'oblique'
-ValueError : solver: factorization failed (singular or structurally deficient stiffness)
-KeyError   : 'no load case 2'
-validate() : ['model: unknown node id 7']
+NotFoundError  : unknown profile 'IPE999'
+ModelError     : udl frame: 'oblique' is not a Frame (global, local, projected)
+IdKindError    : supports.add: a Node is expected, got the int 1: write m.nodes[1]
+validate()     : floating_island: a connected group of bars has no support at all (nodes 1, 2)
+validate()     : mechanism: the model contains a mechanism (singular stiffness) (nodes 1)
+MechanismError : solver: factorization failed (singular or structurally deficient stiffness) — probable mechanism at node 2 DX
+  nœud 2 composante dx
+NotFoundError  : no case or combination named 'Q'

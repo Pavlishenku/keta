@@ -1,126 +1,5 @@
-// 2-D constrained Delaunay triangulation with Ruppert-style refinement.
-//
-// Pipeline (every stage is deterministic; no container is iterated in an
-// address- or hash-dependent order, so the output is byte-reproducible):
-//
-//   0. VALIDATION.  Finiteness of every coordinate; |signed area| of the
-//      outline > 0; simplicity of the outline and of each hole (no proper
-//      crossing, no fold-back spike); holes inside the outline and pairwise
-//      disjoint; internal segments not crossing a boundary; extra `points`
-//      inside the domain; no two input vertices closer than
-//      kDupRel * bbox_diagonal.  Every violation is a keta::fail.
-//
-//   1. DELAUNAY.  Incremental Bowyer-Watson (A. Bowyer / D. F. Watson, Computer
-//      Journal 24(2), 1981) inside a super-triangle of circumradius
-//      5 * bbox_diagonal.  The insertion order is the input order (outline
-//      vertices, then hole vertices hole by hole, then new segment endpoints,
-//      then `points`), so the vertex numbering of the result is a pure function
-//      of the input.  Point location is a deterministic visibility walk seeded
-//      at the previously created triangle, with a linear-scan fallback if the
-//      walk stalls.  The cavity grows across non-constrained edges whose
-//      neighbour fails the in-circle test AND whose two far edges keep the
-//      inserted point strictly to their left ("star-shape guard"): that is what
-//      keeps the cavity valid in the presence of constraints and forbids the
-//      creation of inverted or zero-area triangles.
-//
-//   2. CONSTRAINT RECOVERY.  Anglada-style edge flipping (M. V. Anglada, "An
-//      improved incremental algorithm for constructing restricted Delaunay
-//      triangulations", Computers & Graphics 21(2), 1997): the edges crossed by
-//      the missing constraint are enumerated by a straight walk, and the first
-//      strictly-convex crossing quadrilateral is flipped; the walk is redone
-//      after each flip (O(k^2) per constraint, k = crossed triangles).  Three
-//      special cases are handled before any flip:
-//        * an existing vertex lying ON the constraint -> the constraint is
-//          split there and both halves are recovered recursively;
-//        * a crossed edge that is itself constrained -> the intersection point
-//          is inserted and BOTH constraints are split there;
-//        * no flippable crossing edge at all -> the constraint is split at its
-//          midpoint and both halves are recovered (Shewchuk's fallback).
-//      Split points are always evaluated as a + t*(b-a) on the ORIGINAL segment
-//      endpoints, so a chain of splits stays collinear with the input segment
-//      to ~1e-16 * |ab| instead of accumulating midpoint round-off.
-//
-//   3. DOMAIN CLASSIFICATION.  Breadth-first flood from the triangles touching
-//      the super-triangle (outside by construction), toggling the inside flag
-//      each time a BOUNDARY constraint (outline or hole edge) is crossed and
-//      keeping it across internal constraints and free edges.  Parity, not
-//      reachability, so arbitrarily nested holes work.
-//
-//   4. RUPPERT REFINEMENT (J. Ruppert, "A Delaunay Refinement Algorithm for
-//      Quality 2-Dimensional Mesh Generation", J. Algorithms 18(3), 1995;
-//      J. R. Shewchuk, "Delaunay Refinement Algorithms for Triangular Mesh
-//      Generation", Comput. Geom. 22(1-3), 2002, pp. 21-74 -- the canonical
-//      reference for the encroachment rules and termination bounds used here).
-//      a. every constraint sub-segment longer than h is pre-split into
-//         ceil(L/h) equal pieces, so the boundary discretisation honours the
-//         target edge length independently of the interior;
-//      b. loop: split every ENCROACHED sub-segment first (a sub-segment is
-//         encroached when the apex of an adjacent IN-DOMAIN triangle lies
-//         strictly inside its diametral circle, i.e. (a-p).(b-p) < 0), then
-//         take the first bad triangle and insert its circumcenter -- unless the
-//         circumcenter itself encroaches upon sub-segments (those are split and
-//         the circumcenter discarded) or is not visible from the bad triangle
-//         (the blocking sub-segment is split).
-//
-// QUALITY CRITERION.  A triangle of the domain is "bad" when either
-//      * SIZE:   R > h / sqrt(3), i.e. its circumradius exceeds that of the
-//        equilateral triangle of side h.  Since every edge of a triangle is at
-//        most 2R, this bounds every edge by 2h/sqrt(3) ~ 1.155 h while
-//        accepting an exactly equilateral triangle of side h; or
-//      * SHAPE:  R / shortest_edge > 1 / (2 sin(min_angle)), the classical
-//        radius-edge ratio.  R/e = 1/(2 sin(theta_min)) exactly, so this is the
-//        minimum-angle policy written without a trigonometric evaluation.
-//
-// TERMINATION AND LIMITS.  Ruppert's proof of termination holds for a radius-
-// edge bound of sqrt(2), i.e. min_angle <= 20.7 deg.  Between 20.7 and 34 deg
-// termination is empirical (it is what every practical mesher ships); above
-// 34 deg it is known to diverge, so min_angle_deg is required to lie in
-// [20, 34].  Two further, unavoidable exceptions:
-//      * INPUT ANGLES.  Two constraints meeting at an angle smaller than
-//        min_angle_deg can never be honoured -- no triangle in that corner can
-//        have a larger smallest angle.  Ruppert's algorithm may then cycle on
-//        shrinking sub-segments; the size budget stops it.  The angle policy is
-//        therefore guaranteed only for triangles that are NOT incident to an
-//        input vertex whose input angle is itself below the policy.
-//      * SIZE BUDGET.  Refinement stops when the vertex count exceeds
-//        200 * the expected node count (domain_area / (sqrt(3)/4 h^2) / 2,
-//        floored at 16).  Reaching the budget, or leaving a bad triangle or an
-//        encroached sub-segment behind, sets refinement_complete = false, which
-//        is a keta::fail unless the caller passed allow_partial.
-//
-// TOLERANCE POLICY (predicates).  orient2d and incircle are evaluated in double
-// with the classical static error filter (|det| > c * sum of the magnitudes of
-// the products).  When the filter fails, the same expression is re-evaluated in
-// `long double` and accepted when it exceeds 8 * eps_ld times the same
-// magnitude sum; otherwise the predicate returns an exact 0 (collinear /
-// cocircular).  On x86-64 `long double` carries 64 mantissa bits (11 more than
-// double) and on aarch64 113 bits, so the ladder buys 3 to 18 decimal digits;
-// where `long double == double` it degenerates gracefully to "declare
-// degenerate", never to a wrong sign.  Every consumer treats 0 as a hard
-// degeneracy: a cocircular quadrilateral is never flipped, a collinear triple
-// never grows the cavity, so a misclassified near-degeneracy costs mesh
-// quality, never mesh validity.  Collinear runs, cocircular quads and
-// grid-aligned point sets are handled.
-//   Two length tolerances, both relative to the bounding-box diagonal:
-//      * kDupRel = 1e-12 -- two input vertices closer than this are a typed
-//        failure (contract); a COMPUTED point closer than this to an existing
-//        vertex is snapped to it instead of inserted;
-//      * the same value serves as the "on the boundary" band of the
-//        containment checks.
-//
-// KNOWN LIMITATIONS.
-//   * The validation pass is O(n^2) in the number of boundary edges (with a
-//     bounding-box pre-filter) and the encroachment rescan is O(S) per inserted
-//     vertex.  Both are fine for the mesh sizes the kernel produces
-//     (10^3..10^5 triangles) but neither is asymptotically optimal.
-//   * locate() rebuilds a vertex->triangle incidence table on every call
-//     (O(N+T)) because the frozen TriMesh carries no adjacency; the walk itself
-//     is O(sqrt(T)).  A persistent locator belongs to a future header revision.
-//   * Curved boundaries must be pre-discretised by the caller: the mesher never
-//     moves an input vertex and never adds one on a curve.
-//   * Dead triangle slots are never recycled, so peak memory is ~5x the final
-//     triangle count.
 #include "keta/mesh2d.h"
+#include "keta/errors.h"
 
 #include <algorithm>
 #include <array>
@@ -134,18 +13,13 @@
 namespace keta::mesh2 {
 namespace {
 
-// ---------------------------------------------------------------------------
-// Geometric predicates (see the tolerance policy in the module header).
-// ---------------------------------------------------------------------------
-
-constexpr double kOrientFilter = 3.3e-16;    // ~3 eps, the classical static filter
-constexpr double kInCircleFilter = 1.1e-14;  // ~48 eps, Shewchuk's iccerrboundA order
-constexpr double kDupRel = 1e-12;            // duplicate / on-boundary band, relative to bbox
+constexpr double kOrientFilter = 3.3e-16;
+constexpr double kInCircleFilter = 1.1e-14;
+constexpr double kDupRel = 1e-12;
 
 inline long double ld_bound() { return 8.0L * std::numeric_limits<long double>::epsilon(); }
 inline long double labs_(long double v) { return v < 0 ? -v : v; }
 
-// > 0 if c is strictly left of a->b, < 0 if right, 0 if collinear.
 double orient2d(const Vec2& a, const Vec2& b, const Vec2& c) {
   const double acx = a.x() - c.x(), acy = a.y() - c.y();
   const double bcx = b.x() - c.x(), bcy = b.y() - c.y();
@@ -164,7 +38,6 @@ double orient2d(const Vec2& a, const Vec2& b, const Vec2& c) {
   return 0.0;
 }
 
-// > 0 if d is strictly inside the circumcircle of the CCW triangle abc.
 double incircle(const Vec2& a, const Vec2& b, const Vec2& c, const Vec2& d) {
   const double adx = a.x() - d.x(), ady = a.y() - d.y();
   const double bdx = b.x() - d.x(), bdy = b.y() - d.y();
@@ -205,10 +78,6 @@ Vec2 circumcenter(const Vec2& a, const Vec2& b, const Vec2& c) {
   return Vec2(a.x() + (cy * bl - by * cl) / d, a.y() + (bx * cl - cx * bl) / d);
 }
 
-// ---------------------------------------------------------------------------
-// Polygon helpers used by the validation pass.
-// ---------------------------------------------------------------------------
-
 double poly_signed_area(const std::vector<Vec2>& p) {
   double s = 0;
   const std::size_t n = p.size();
@@ -229,7 +98,6 @@ double dist_point_seg(const Vec2& a, const Vec2& b, const Vec2& q) {
   return (q - (a + ab * t)).norm();
 }
 
-// +1 strictly inside, 0 within `tol` of the boundary, -1 strictly outside.
 int point_vs_poly(const std::vector<Vec2>& poly, const Vec2& q, double tol) {
   const std::size_t n = poly.size();
   for (std::size_t i = 0; i < n; ++i)
@@ -251,8 +119,6 @@ bool strictly_between(const Vec2& a, const Vec2& b, const Vec2& q) {
   return (q - a).dot(b - a) > 0.0 && (q - b).dot(a - b) > 0.0;
 }
 
-// True when the two closed segments share more than a common endpoint: a proper
-// crossing, an endpoint strictly inside the other, or a duplicated edge.
 bool segments_conflict(const Vec2& a, const Vec2& b, const Vec2& c, const Vec2& d) {
   if (std::min(a.x(), b.x()) > std::max(c.x(), d.x())) return false;
   if (std::max(a.x(), b.x()) < std::min(c.x(), d.x())) return false;
@@ -272,10 +138,6 @@ bool segments_conflict(const Vec2& a, const Vec2& b, const Vec2& c, const Vec2& 
   return false;
 }
 
-// Weaker relation used for "does this internal segment leave the domain?": a
-// PROPER crossing or a collinear overlap of positive length.  Merely touching
-// (an endpoint sitting on the boundary, which is the normal way to anchor a rib
-// or a line support) is legal and must not be rejected.
 bool segments_properly_cross(const Vec2& a, const Vec2& b, const Vec2& c, const Vec2& d) {
   if (std::min(a.x(), b.x()) > std::max(c.x(), d.x())) return false;
   if (std::max(a.x(), b.x()) < std::min(c.x(), d.x())) return false;
@@ -285,7 +147,7 @@ bool segments_properly_cross(const Vec2& a, const Vec2& b, const Vec2& c, const 
   const double o3 = orient2d(c, d, a), o4 = orient2d(c, d, b);
   if (o1 != 0 && o2 != 0 && o3 != 0 && o4 != 0 && (o1 > 0) != (o2 > 0) && (o3 > 0) != (o4 > 0))
     return true;
-  if (o1 == 0 && o2 == 0) {  // collinear: reject an overlap of positive length
+  if (o1 == 0 && o2 == 0) {
     const Vec2 dir = b - a;
     const double ta = 0.0, tb = dir.dot(dir);
     const double tc = (c - a).dot(dir), td = (d - a).dot(dir);
@@ -295,14 +157,6 @@ bool segments_properly_cross(const Vec2& a, const Vec2& b, const Vec2& c, const 
   }
   return false;
 }
-
-// ---------------------------------------------------------------------------
-// Triangulation data structures.
-//
-// Triangles are CCW.  nb[i] is the triangle across the edge OPPOSITE v[i], that
-// is the edge (v[(i+1)%3], v[(i+2)%3]).  con[i] carries that edge's flags:
-// bit 0 = constrained, bit 1 = domain boundary (outline or hole edge).
-// ---------------------------------------------------------------------------
 
 constexpr unsigned char kConstrained = 1;
 constexpr unsigned char kBoundary = 2;
@@ -315,13 +169,11 @@ struct Tri {
   bool inside = false;
 };
 
-// One original (unsplit) constraint: a polygon edge or an input segment.
 struct OrigSeg {
   Vec2 a, b;
   bool boundary = false;
 };
 
-// One sub-segment of an original constraint, covering [t0, t1] of it.
 struct SubSeg {
   int a = -1, b = -1;
   int orig = -1;
@@ -330,22 +182,21 @@ struct SubSeg {
 };
 
 struct Mesher {
-  std::vector<Vec2> P;    // 0,1,2 = super-triangle vertices
-  std::vector<int> vtri;  // vertex -> one live incident triangle
+  std::vector<Vec2> P;
+  std::vector<int> vtri;
   std::vector<Tri> T;
   std::vector<OrigSeg> orig;
   std::vector<SubSeg> segs;
 
-  std::vector<int> stamp;  // cavity marker, compared against `gen`
+  std::vector<int> stamp;
   int gen = 0;
 
-  double eps = 0;        // absolute length tolerance = kDupRel * bbox diagonal
-  double h = 0;          // target edge length
-  double max_ratio = 1;  // circumradius / shortest-edge bound
-  double size_r = 0;     // circumradius bound = h / sqrt(3)
+  double eps = 0;
+  double h = 0;
+  double max_ratio = 1;
+  double size_r = 0;
   int vert_budget = 0;
 
-  // -- small accessors ------------------------------------------------------
   int local(int t, int u) const {
     for (int i = 0; i < 3; ++i)
       if (T[t].v[i] == u) return i;
@@ -390,7 +241,6 @@ struct Mesher {
     return -1;
   }
 
-  // Triangles incident to vertex u, as (triangle, local index of u).
   void ring(int u, std::vector<std::array<int, 2>>& out) const {
     out.clear();
     const int t0 = vtri[static_cast<std::size_t>(u)];
@@ -403,7 +253,6 @@ struct Mesher {
       const int nx = T[t].nb[(k + 2) % 3];
       if (nx == t0) return;
       if (nx < 0) {
-        // Open fan: sweep the other way from the seed.
         int t2 = T[t0].nb[(k0 + 1) % 3];
         for (int g2 = 0; t2 >= 0 && g2 < (1 << 22); ++g2) {
           const int k2 = local(t2, u);
@@ -419,7 +268,6 @@ struct Mesher {
     }
   }
 
-  // (triangle, edge index) of the edge {a,b}; {-1,-1} when it does not exist.
   std::array<int, 2> find_edge(int a, int b) const {
     std::vector<std::array<int, 2>> r;
     ring(a, r);
@@ -439,8 +287,6 @@ struct Mesher {
     if (n >= 0) T[n].con[mate(e[0], e[1])] |= mask;
   }
 
-  // -- point classification / location -------------------------------------
-  // -1 outside, 0 strictly inside, 1+i on edge i, 10+k at vertex k.
   int classify(int t, const Vec2& p) const {
     int zeros = 0, zi = -1, zj = -1;
     for (int i = 0; i < 3; ++i) {
@@ -457,12 +303,9 @@ struct Mesher {
     if (zeros == 0) return 0;
     if (zeros == 1) return 1 + zi;
     if (zeros == 2) return 10 + (3 - zi - zj);
-    return -1;  // fully degenerate triangle
+    return -1;
   }
 
-  // Deterministic visibility walk. Returns the containing triangle, or -1.
-  // With `respect_con`, a constrained edge blocking the way is reported through
-  // `blocked` and the walk returns -1.
   int walk(int start, const Vec2& target, bool respect_con, std::array<int, 2>* blocked) const {
     if (blocked) *blocked = {{-1, -1}};
     int t = (start >= 0 && T[start].alive) ? start : -1;
@@ -503,8 +346,6 @@ struct Mesher {
     return -1;
   }
 
-  // -- Bowyer-Watson insertion ---------------------------------------------
-  // `seed_edge` >= 0 declares that p lies on edge `seed_edge` of `t0`.
   int insert_vertex(const Vec2& p, int t0, int seed_edge) {
     const int np = static_cast<int>(P.size());
     P.push_back(p);
@@ -582,7 +423,6 @@ struct Mesher {
     return np;
   }
 
-  // Insert p, reusing an existing vertex when p falls on (or within eps of) one.
   int insert_point(const Vec2& p, int hint) {
     const int t = walk(hint, p, false, nullptr);
     require(t >= 0, "mesh2d: internal error, point location failed");
@@ -594,19 +434,15 @@ struct Mesher {
     return insert_vertex(p, t, c == 0 ? -1 : c - 1);
   }
 
-  // -- edge flip ------------------------------------------------------------
-  // Flip edge `i` of triangle `t`; the caller guarantees it is flippable and
-  // unconstrained.  Triangle slots are reused so neighbour back-pointers of the
-  // two untouched sides stay valid.
   void flip(int t, int i) {
     const int t2 = T[t].nb[i];
     const int j = mate(t, i);
     const int p = T[t].v[i], u = T[t].v[(i + 1) % 3], w = T[t].v[(i + 2) % 3];
     const int qv = T[t2].v[j];
-    const int A = T[t].nb[(i + 1) % 3];   // across (w,p)
-    const int B = T[t].nb[(i + 2) % 3];   // across (p,u)
-    const int C = T[t2].nb[(j + 1) % 3];  // across (u,q)
-    const int D = T[t2].nb[(j + 2) % 3];  // across (q,w)
+    const int A = T[t].nb[(i + 1) % 3];
+    const int B = T[t].nb[(i + 2) % 3];
+    const int C = T[t2].nb[(j + 1) % 3];
+    const int D = T[t2].nb[(j + 2) % 3];
     const unsigned char cA = T[t].con[(i + 1) % 3], cB = T[t].con[(i + 2) % 3];
     const unsigned char cC = T[t2].con[(j + 1) % 3], cD = T[t2].con[(j + 2) % 3];
     const int Ai = mate(t, (i + 1) % 3);
@@ -632,7 +468,6 @@ struct Mesher {
     vtri[static_cast<std::size_t>(w)] = t2;
   }
 
-  // -- constraints ----------------------------------------------------------
   double param_on(int oi, const Vec2& p) const {
     const Vec2 d = orig[static_cast<std::size_t>(oi)].b - orig[static_cast<std::size_t>(oi)].a;
     const double l2 = d.squaredNorm();
@@ -666,10 +501,6 @@ struct Mesher {
     return a + r * t;
   }
 
-  // Split sub-segment `si` at parameter `t` of its ORIGINAL segment; returns
-  // the new vertex, or -1 when the split point would collapse onto one of the
-  // endpoints (the floating-point floor of segment splitting, reached only in
-  // the small-input-angle cycle -- a soft refusal, never a corrupt mesh).
   int split_subseg_at(int si, double t) {
     const SubSeg s = segs[static_cast<std::size_t>(si)];
     const OrigSeg o = orig[static_cast<std::size_t>(s.orig)];
@@ -691,8 +522,6 @@ struct Mesher {
     return nv;
   }
 
-  // Edges crossed by segment (a,b) starting at vertex a, as (u, w, triangle).
-  // Sets *split_v when an existing vertex lies strictly on the segment.
   bool crossings(int a, int b, std::vector<std::array<int, 3>>& out, int* split_v) const {
     out.clear();
     *split_v = -1;
@@ -766,7 +595,6 @@ struct Mesher {
         return;
       }
 
-      // A crossed edge that is itself constrained: cut both at the crossing.
       bool cut = false;
       for (const auto& c : cross) {
         const int t = c[2];
@@ -811,7 +639,6 @@ struct Mesher {
       }
       if (flipped) continue;
 
-      // Nothing recoverable by flipping: split the constraint (Shewchuk).
       const double tm = 0.5 * (t0 + t1);
       const Vec2 m = orig[static_cast<std::size_t>(oi)].a +
                      (orig[static_cast<std::size_t>(oi)].b - orig[static_cast<std::size_t>(oi)].a) * tm;
@@ -821,10 +648,9 @@ struct Mesher {
       insert_constraint(nv, b, oi, tm, t1, depth + 1);
       return;
     }
-    fail("mesh2d: constraint recovery did not converge");
+    fail_convergence("mesh2d: constraint recovery did not converge");
   }
 
-  // -- domain classification ------------------------------------------------
   void flood_domain() {
     std::vector<char> seen(T.size(), 0);
     std::deque<int> q;
@@ -851,7 +677,6 @@ struct Mesher {
     }
   }
 
-  // -- quality --------------------------------------------------------------
   double circumradius(int t) const {
     const Vec2& a = pt(t, 0);
     const Vec2& b = pt(t, 1);
@@ -900,21 +725,11 @@ struct Mesher {
     return (P[static_cast<std::size_t>(s.a)] - p).dot(P[static_cast<std::size_t>(s.b)] - p) < 0;
   }
 
-  // ---- diametral-disk grid of the sub-segments (Ruppert queries) ----------
-  // The refinement asks, after every insertion, which sub-segments have the
-  // new point inside their diametral circle: a scan of every sub-segment made
-  // it O(insertions x sub-segments) = O(N^1.5). Each sub-segment is entered
-  // (once, lazily: they are append-only, endpoints never move, a split one is
-  // only marked dead) in the cells of a uniform grid its disk's bounding box
-  // overlaps, inflated so that rounding can never put a point the exact test
-  // accepts outside it; a query reads the point's cell, sorts the candidates
-  // and applies the very same `in_diametral` — the same hits in the same
-  // (index) order as the scan. Off-grid boxes or points use the scan.
-  double gcell = 0;                                     // 0 = no grid
+  double gcell = 0;
   std::unordered_map<long long, std::vector<int>> grid;
-  std::vector<int> grid_big;                            // boxes too wide for cells
+  std::vector<int> grid_big;
   std::size_t grid_done = 0;
-  static constexpr double kGridSpan = 1e8;              // |coordinate / cell| bound
+  static constexpr double kGridSpan = 1e8;
   static long long cell_key(long long ix, long long iy) { return ix * 4000000007LL + iy; }
   void grid_init(double cell) {
     gcell = cell > 0 && std::isfinite(cell) ? cell : 0;
@@ -925,7 +740,7 @@ struct Mesher {
   void grid_sync() {
     for (; grid_done < segs.size(); ++grid_done) {
       const SubSeg& s = segs[grid_done];
-      if (!s.alive) continue;  // a dead sub-segment never revives (the pre-split parents)
+      if (!s.alive) continue;
       const Vec2 A = P[static_cast<std::size_t>(s.a)], B = P[static_cast<std::size_t>(s.b)];
       const Vec2 c = 0.5 * (A + B);
       const double r = 0.5 * (B - A).norm() * (1 + 1e-6) + 1e-9 * (c.cwiseAbs().maxCoeff() + gcell);
@@ -942,7 +757,6 @@ struct Mesher {
           grid[cell_key(ix, iy)].push_back(static_cast<int>(grid_done));
     }
   }
-  // the sub-segments i < below whose diametral circle holds p, ascending
   void diametral_hits(const Vec2& p, std::size_t below, std::vector<int>& out) {
     out.clear();
     const double px = p.x() / gcell, py = p.y() / gcell;
@@ -978,14 +792,14 @@ void check_simple(const std::vector<Vec2>& poly, const char* what) {
     if (orient2d(a, b, c) == 0 && (a - b).dot(c - b) > 0)
       fail(std::string("mesh2d: self-intersecting ") + what + " (fold-back spike)");
     for (std::size_t j = i + 2; j < n; ++j) {
-      if (i == 0 && j == n - 1) continue;  // adjacent through the wrap
+      if (i == 0 && j == n - 1) continue;
       if (segments_conflict(a, b, poly[j], poly[(j + 1) % n]))
         fail(std::string("mesh2d: self-intersecting ") + what);
     }
   }
 }
 
-}  // namespace
+}
 
 double TriMesh::area() const {
   double s = 0;
@@ -999,7 +813,6 @@ double TriMesh::area() const {
 }
 
 TriMesh triangulate(const MeshInput& in) {
-  // ---- 0. validation ------------------------------------------------------
   require(in.outline.size() >= 3, "mesh2d: outline needs at least 3 vertices");
   check_finite(in.outline, "outline");
   for (const auto& hl : in.holes) {
@@ -1051,7 +864,7 @@ TriMesh triangulate(const MeshInput& in) {
     double ah = poly_signed_area(hl);
     require(std::fabs(ah) > 1e-24 * diag * diag, "mesh2d: zero-area hole");
     if (ah > 0) {
-      std::reverse(hl.begin(), hl.end());  // holes stored CW
+      std::reverse(hl.begin(), hl.end());
       ah = -ah;
     }
     check_simple(hl, "hole");
@@ -1071,7 +884,7 @@ TriMesh triangulate(const MeshInput& in) {
 
   for (std::size_t i = 0; i < bedges.size(); ++i)
     for (std::size_t j = i + 1; j < bedges.size(); ++j) {
-      if (i < n_out && j < n_out) continue;  // covered by check_simple
+      if (i < n_out && j < n_out) continue;
       if (segments_conflict(bedges[i][0], bedges[i][1], bedges[j][0], bedges[j][1]))
         fail("mesh2d: boundary polygons intersect");
     }
@@ -1093,7 +906,6 @@ TriMesh triangulate(const MeshInput& in) {
         fail("mesh2d: constraint segment crosses a domain boundary");
   }
 
-  // ---- 1. vertex list (deterministic order, duplicates rejected) ----------
   std::vector<Vec2> verts;
   auto push_input = [&](const Vec2& p, bool strict) -> int {
     for (std::size_t i = 0; i < verts.size(); ++i)
@@ -1117,7 +929,6 @@ TriMesh triangulate(const MeshInput& in) {
     seg_id.push_back({{push_input(s.first, false), push_input(s.second, false)}});
   for (const auto& p : in.points) push_input(p, true);
 
-  // ---- 2. Delaunay triangulation of the vertex list -----------------------
   Mesher M;
   M.eps = eps;
   M.P.assign(3, Vec2::Zero());
@@ -1142,7 +953,6 @@ TriMesh triangulate(const MeshInput& in) {
     hint = M.vtri[static_cast<std::size_t>(nv)];
   }
 
-  // ---- 3. constraint recovery --------------------------------------------
   auto add_chain = [&](const std::vector<int>& ids, bool boundary) {
     for (std::size_t i = 0; i < ids.size(); ++i) {
       const int a = ids[i] + 3;
@@ -1161,10 +971,8 @@ TriMesh triangulate(const MeshInput& in) {
     M.insert_constraint(a, b, static_cast<int>(M.orig.size()) - 1, 0.0, 1.0, 0);
   }
 
-  // ---- 4. domain classification ------------------------------------------
   M.flood_domain();
 
-  // ---- 5. refinement parameters ------------------------------------------
   M.h = in.target_h > 0 ? in.target_h : std::max(hi.x() - lo.x(), hi.y() - lo.y()) / 10.0;
   require(M.h > 0, "mesh2d: could not derive a target edge length");
   M.size_r = M.h / std::sqrt(3.0);
@@ -1176,7 +984,6 @@ TriMesh triangulate(const MeshInput& in) {
   M.vert_budget = 3 + static_cast<int>(verts.size()) +
                   static_cast<int>(std::min(2.0e8, 200.0 * exp_nodes));
 
-  // ---- 6. pre-split every constraint to at most h -------------------------
   if (in.refine) {
     const std::size_t n0 = M.segs.size();
     for (std::size_t si = 0; si < n0; ++si) {
@@ -1198,7 +1005,6 @@ TriMesh triangulate(const MeshInput& in) {
     }
   }
 
-  // ---- 7. Ruppert refinement ---------------------------------------------
   bool complete = true;
   if (in.refine) {
     std::deque<int> segq, triq;
@@ -1207,7 +1013,6 @@ TriMesh triangulate(const MeshInput& in) {
     auto after_insert = [&](const Vec2& p, std::size_t t_before, std::size_t s_before) {
       for (std::size_t i = t_before; i < M.T.size(); ++i)
         if (M.tri_bad(static_cast<int>(i))) triq.push_back(static_cast<int>(i));
-      // the older sub-segments the point encroaches upon, then every new one
       M.diametral_hits(p, s_before, hits);
       for (int i : hits) segq.push_back(i);
       for (std::size_t i = s_before; i < M.segs.size(); ++i)
@@ -1217,7 +1022,7 @@ TriMesh triangulate(const MeshInput& in) {
       const std::size_t tb = M.T.size(), sb = M.segs.size();
       const int nv = M.split_subseg_at(si, 0.5 * (M.segs[static_cast<std::size_t>(si)].t0 +
                                                   M.segs[static_cast<std::size_t>(si)].t1));
-      if (nv < 0) return false;  // hit the splitting floor: leave it, stay honest
+      if (nv < 0) return false;
       after_insert(M.P[static_cast<std::size_t>(nv)], tb, sb);
       return true;
     };
@@ -1251,8 +1056,6 @@ TriMesh triangulate(const MeshInput& in) {
         const Vec2 cc = circumcenter(M.pt(t, 0), M.pt(t, 1), M.pt(t, 2));
         if (!cc.allFinite()) continue;
 
-        // Ruppert: a circumcenter that encroaches upon sub-segments is
-        // discarded and the sub-segments are split instead.
         std::vector<int> enc;
         M.diametral_hits(cc, M.segs.size(), enc);
         if (!enc.empty()) {
@@ -1260,8 +1063,6 @@ TriMesh triangulate(const MeshInput& in) {
             if (M.segs[static_cast<std::size_t>(si)].alive && split_seg(si)) progress = true;
           continue;
         }
-        // Visibility: a sub-segment blocking the way to the circumcenter is
-        // itself encroached by it, so split that one.
         std::array<int, 2> blocked{{-1, -1}};
         const int loc = M.walk(t, cc, true, &blocked);
         if (loc < 0) {
@@ -1294,7 +1095,6 @@ TriMesh triangulate(const MeshInput& in) {
     }
   }
 
-  // ---- 8. output ----------------------------------------------------------
   TriMesh m;
   m.nodes.assign(M.P.begin() + 3, M.P.end());
   for (std::size_t i = 0; i < M.T.size(); ++i) {
@@ -1331,7 +1131,6 @@ int locate(const TriMesh& m, const Vec2& p) {
   const int nN = static_cast<int>(m.nodes.size());
   if (nT == 0 || nN == 0) return -1;
 
-  // Vertex -> incident triangles, by counting sort (deterministic, no hashing).
   std::vector<int> start(static_cast<std::size_t>(nN) + 1, 0);
   for (const auto& t : m.tris)
     for (int k = 0; k < 3; ++k) ++start[static_cast<std::size_t>(t[k]) + 1];
@@ -1386,11 +1185,9 @@ int locate(const TriMesh& m, const Vec2& p) {
       break;
     }
   }
-  // The walk left the triangulated region (non-convex domain, hole, or the
-  // point is simply outside): finish with a deterministic linear scan.
   for (int i = 0; i < nT; ++i)
     if (contains(i)) return i;
   return -1;
 }
 
-}  // namespace keta::mesh2
+}

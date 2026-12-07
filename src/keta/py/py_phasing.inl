@@ -1,16 +1,3 @@
-// keta Python bindings — staged construction, prestressing tendons and the
-// time-dependent concrete laws. Included by keta_py.cpp inside its
-// anonymous namespace: it reuses PyModel and the result helpers there.
-//
-//   m.set_concrete_law(mat, "EC2", fc=35e6, rh=70, h_mm=300, cement="N")
-//   t = m.add_tendon([b1, b2, b3], P0=3e6, profile=[(0, 0, -0.4), (30, 0, 0.3)],
-//                    Ap=2.8e-3, fpk=1860e6)
-//   r = m.phased([
-//       dict(name="coulage", time=28, cases=[g]),
-//       dict(name="mise en tension", time=35, tension=[dict(tendon=t)]),
-//       dict(name="10 000 j", time=10000)])
-//   r.phase(2).displacement(node), r.phase(2).tendons()
-
 struct PyPhased {
   ModelPtr model;
   std::shared_ptr<const PhasedResults> r;
@@ -36,9 +23,17 @@ MatLaw::Code law_code(const std::string& s) {
   return it->second;
 }
 
-MatLaw make_law(const std::string& code, const py::kwargs& kw) {
+MatLaw make_law(const std::string& code, const py::dict& kw) {
   MatLaw L;
   L.code = law_code(code);
+  check_keys(kw,
+             {"fc", "e_direct", "rh", "rm_cm", "h_mm", "ros", "ts_dry", "es", "er", "theta", "kb", "k1_consistency",
+              "phi_f2", "silica", "fib_secant", "k_modulus", "k_shrinkage_autogenous", "k_shrinkage_drying",
+              "k_creep_basic", "k_creep_drying", "k_creep_kinetics", "k_shrinkage_autogenous_kinetics",
+              "k_shrinkage_drying_kinetics", "k_creep_basic_kinetics", "k_creep_drying_kinetics", "cement",
+              "robs", "ea", "b3_cement_type", "k_forme", "k_cure", "water", "cement_qty", "aggregate",
+              "creep_tension", "shrinkage_law", "ts", "nonlinear"},
+             "concrete law");
   for (const auto& [k, v] : kw) {
     const std::string key = py::str(k);
     if (key == "fc") L.fc = v.cast<double>();
@@ -56,7 +51,14 @@ MatLaw make_law(const std::string& code, const py::kwargs& kw) {
     else if (key == "phi_f2") L.phi_f2 = v.cast<double>();
     else if (key == "silica") L.silica = v.cast<bool>();
     else if (key == "fib_secant") L.fib_secant = v.cast<bool>();
-    // affinity coefficients of the law's terms (1 = the law as published)
+    else if (key == "robs") L.robs = v.cast<double>();
+    else if (key == "ea") L.ea = v.cast<double>();
+    else if (key == "b3_cement_type") L.b3_cement_type = v.cast<int>();
+    else if (key == "k_forme") L.k_forme = v.cast<double>();
+    else if (key == "k_cure") L.k_cure = v.cast<double>();
+    else if (key == "water") L.water = v.cast<double>();
+    else if (key == "cement_qty") L.cement_qty = v.cast<double>();
+    else if (key == "aggregate") L.aggregate = v.cast<double>();
     else if (key == "k_modulus") L.avance.k_module = v.cast<double>();
     else if (key == "k_shrinkage_autogenous") L.avance.k_retrait_endogene = v.cast<double>();
     else if (key == "k_shrinkage_drying") L.avance.k_retrait_dessication = v.cast<double>();
@@ -75,12 +77,11 @@ MatLaw make_law(const std::string& code, const py::kwargs& kw) {
       else if (c == "RS") L.cement = CementClass::RS;
       else throw py::value_error("cement class S, N, R or RS");
     } else if (key != "creep_tension" && key != "shrinkage_law" && key != "ts" && key != "nonlinear")
-      throw py::value_error("unknown concrete-law parameter '" + key + "'");
+      throw_unknown_key("unknown concrete-law parameter '" + key + "'");
   }
   return L;
 }
 
-// a piecewise-linear eccentricity profile (s, e_y, e_z) as polynomial segments
 std::vector<PolySegment> linear_profile(const std::vector<std::array<double, 3>>& pts) {
   if (pts.size() < 1) throw py::value_error("tendon profile: at least one point (s, e_y, e_z)");
   std::vector<PolySegment> out;
@@ -111,12 +112,11 @@ T opt_get(const py::dict& d, const char* k, T def) {
 }
 
 Phase make_phase(const PyModel& self, const py::dict& d, std::size_t index) {
-  static const std::set<std::string> known = {
-      "name", "time", "activate", "deactivate", "add_supports", "remove_supports", "cases", "tension", "inject",
-      "inject_partial", "activate_age", "regime", "imperfection", "cable_actions", "modify_sections", "place_hinges",
-      "close_hinges"};
-  for (const auto& [k, v] : d)
-    if (!known.count(py::str(k))) throw py::value_error("phase " + std::to_string(index) + ": unknown key '" + std::string(py::str(k)) + "'");
+  check_keys(d,
+             {"name", "time", "activate", "deactivate", "add_supports", "remove_supports", "cases", "tension", "inject",
+              "inject_partial", "activate_age", "regime", "imperfection", "cable_actions", "modify_sections",
+              "place_hinges", "close_hinges"},
+             "phase " + std::to_string(index));
   Phase p;
   p.name = opt_get<std::string>(d, "name", "phase " + std::to_string(index + 1));
   p.time = opt_get<double>(d, "time", 0.0);
@@ -127,6 +127,7 @@ Phase make_phase(const PyModel& self, const py::dict& d, std::size_t index) {
   if (d.contains("add_supports"))
     for (const py::handle h : d["add_supports"]) {
       const py::dict s = h.cast<py::dict>();
+      check_keys(s, {"node", "dx", "dy", "dz", "rx", "ry", "rz"}, "phase " + std::to_string(index) + " add_supports");
       Support sp;
       sp.node = s["node"].cast<Id>();
       const char* names[6] = {"dx", "dy", "dz", "rx", "ry", "rz"};
@@ -136,6 +137,7 @@ Phase make_phase(const PyModel& self, const py::dict& d, std::size_t index) {
   if (d.contains("tension"))
     for (const py::handle h : d["tension"]) {
       const py::dict t = h.cast<py::dict>();
+      check_keys(t, {"tendon", "fraction", "mode", "unbonded", "group"}, "phase " + std::to_string(index) + " tension");
       TensionAction a;
       a.tendon = t["tendon"].cast<Id>();
       a.fraction = opt_get<double>(t, "fraction", 1.0);
@@ -173,6 +175,7 @@ Phase make_phase(const PyModel& self, const py::dict& d, std::size_t index) {
     if (!d.contains(key)) return;
     for (const py::handle h : d[key]) {
       const py::dict x = h.cast<py::dict>();
+      check_keys(x, {"bar", "end", "dofs"}, "phase " + std::to_string(index) + " " + key);
       Phase::HingeAction a;
       a.bar = x["bar"].cast<Id>();
       a.end = opt_get<int>(x, "end", 1);
@@ -189,6 +192,7 @@ Phase make_phase(const PyModel& self, const py::dict& d, std::size_t index) {
   if (d.contains("cable_actions"))
     for (const py::handle h : d["cable_actions"]) {
       const py::dict x = h.cast<py::dict>();
+      check_keys(x, {"cable", "kind", "value"}, "phase " + std::to_string(index) + " cable_actions");
       Phase::CableAction a;
       const Id cable = x["cable"].cast<Id>();
       a.bar = self.cable_bar_id(cable);
@@ -213,8 +217,16 @@ void bind_phasing(py::module_& mod) {
          [](PyModel& self, Id material, const std::string& code, const py::kwargs& kw) {
            const MatLaw L = make_law(code, kw);
            MatLaw shr = L;
-           // the shrinkage law takes the same parameters (fc, rh, h_mm, cement ...)
-           if (kw.contains("shrinkage_law")) shr = make_law(kw["shrinkage_law"].cast<std::string>(), kw);
+           if (kw.contains("shrinkage_law")) {
+             const py::object s = kw["shrinkage_law"];
+             if (py::isinstance<py::dict>(s)) {
+               py::dict d;
+               for (const auto& [k, v] : s.cast<py::dict>())
+                 if (py::str(k).cast<std::string>() != "code") d[k] = v;
+               shr = make_law(s.cast<py::dict>()["code"].cast<std::string>(), d);
+             } else
+               shr = make_law(s.cast<std::string>(), kw);
+           }
            const double ts = kw.contains("ts") ? kw["ts"].cast<double>() : 0.0;
            const bool nonlinear = kw.contains("nonlinear") && kw["nonlinear"].cast<bool>();
            std::shared_ptr<ConcreteLaw> cl = engine([&] { return concrete_law_from(L, shr, ts, 1.0, nonlinear); });
@@ -231,8 +243,9 @@ void bind_phasing(py::module_& mod) {
          "analysis. code: EC2, EC2_2027, EC2_BHP1/2, CEB, FIB2010, BPEL, BHP1/2, BPEL_BL, ACI_B3, IP2, MC78, "
          "COURBON, DIRECT. Keywords (SI, ages in days): fc, rh [%], h_mm (2Ac/u), rm_cm (Ac/u, BPEL family), "
          "ts_dry, cement ('S','N','R','RS'), e_direct, er, ros, theta, kb, k1_consistency, phi_f2 (MC78), "
-         "silica, creep_tension (False: no creep in tension), shrinkage_law (another code for the shrinkage, same "
-         "parameters), ts, nonlinear (True: EN 1992-1-1 §3.1.4(4) non-linear creep above 0.45 fcm(t0); default "
+         "silica, robs, ea (BPEL_BL), b3_cement_type, k_forme, k_cure, water, cement_qty, aggregate (ACI_B3), "
+         "creep_tension (False: no creep in tension), shrinkage_law (another code for the shrinkage, same "
+         "parameters, or a dict {'code': ..., parameters}), ts, nonlinear (True: EN 1992-1-1 §3.1.4(4) non-linear creep above 0.45 fcm(t0); default "
          "linear). Affinity coefficients (default 1, multiply the law's terms): k_modulus, k_shrinkage_autogenous, "
          "k_shrinkage_drying, k_creep_basic, k_creep_drying, k_creep_kinetics, and the kinetics factors "
          "k_shrinkage_autogenous_kinetics, k_shrinkage_drying_kinetics, k_creep_basic_kinetics, "
@@ -286,6 +299,7 @@ void bind_phasing(py::module_& mod) {
               if (!profile.empty()) throw py::value_error("tendon: give profile= or segments=, not both");
               for (const py::handle& h : *segments) {
                 const py::dict d = py::reinterpret_borrow<py::dict>(h);
+                check_keys(d, {"s0", "s1", "cy", "cz"}, "tendon segment");
                 PolySegment ps;
                 ps.s0 = d["s0"].cast<double>();
                 ps.s1 = d["s1"].cast<double>();
@@ -375,7 +389,7 @@ void bind_phasing(py::module_& mod) {
             if (creep_engine == "exact") o.creep_engine = CreepEngine::Exact;
             else if (creep_engine == "kelvin") o.creep_engine = CreepEngine::Kelvin;
             else if (creep_engine == "aaem") o.creep_engine = CreepEngine::Aaem;
-            else if (creep_engine == "incremental" || creep_engine == "st1") o.creep_engine = CreepEngine::St1;
+            else if (creep_engine == "incremental" || creep_engine == "legacy") o.creep_engine = CreepEngine::Legacy;
             else throw py::value_error("creep_engine 'exact', 'kelvin', 'aaem' or 'incremental'");
             o.stations_per_bar = stations;
             o.exact_losses = exact_losses;
@@ -432,12 +446,15 @@ void bind_phasing(py::module_& mod) {
   py::class_<PyPhase>(mod, "PhaseResult", "The state at the end of one phase (cumulated) and its increment.")
       .def_property_readonly("name", [](const PyPhase& s) { return s.get().name; })
       .def_property_readonly("time", [](const PyPhase& s) { return s.get().time; })
-      .def("displacement", [](const PyPhase& s, Id node) { return dof6(s.get().cumulated.node_disp.at(node_pos(*s.model, node))); })
+      .def("displacement", [](const PyPhase& s, Id node) { return dof6(s.get().cumulated.node_disp.at(node_pos(*s.model, node))); },
+           py::arg("node"))
       .def("increment_displacement",
-           [](const PyPhase& s, Id node) { return dof6(s.get().incremental.node_disp.at(node_pos(*s.model, node))); })
+           [](const PyPhase& s, Id node) { return dof6(s.get().incremental.node_disp.at(node_pos(*s.model, node))); },
+           py::arg("node"))
       .def("bar_forces", [](const PyPhase& s, Id bar) { return stations_of(bar_of(s.get().cumulated, bar)); },
-           "Stations (x, N, Vy, Vz, T, My, Mz) of the cumulated state.")
-      .def("increment_bar_forces", [](const PyPhase& s, Id bar) { return stations_of(bar_of(s.get().incremental, bar)); })
+           py::arg("bar"), "Stations (x, N, Vy, Vz, T, My, Mz) of the cumulated state.")
+      .def("increment_bar_forces", [](const PyPhase& s, Id bar) { return stations_of(bar_of(s.get().incremental, bar)); },
+           py::arg("bar"))
       .def("reactions", [](const PyPhase& s) { return reactions_of(s.get().cumulated); })
       .def("tendons",
            [](const PyPhase& s) {

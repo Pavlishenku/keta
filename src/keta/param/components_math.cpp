@@ -1,4 +1,3 @@
-// Maths components.
 #include <algorithm>
 #include <cctype>
 #include <cmath>
@@ -21,7 +20,6 @@ bool boolean(const Value& v) {
   throw ComponentError("expected a boolean, got " + v.type_tag());
 }
 
-// The node-side adapters of the shared guards / finiteness check.
 double finite(double x, const std::string& op) {
   try {
     return expr::finite_or_throw(x, op);
@@ -74,7 +72,7 @@ double apply_unary(UnaryOp op, double x) {
     case UnaryOp::Tan: return std::tan(x);
     case UnaryOp::Floor: return std::floor(x);
     case UnaryOp::Ceil: return std::ceil(x);
-    case UnaryOp::Round: return std::round(x);  // half away from zero
+    case UnaryOp::Round: return std::round(x);
   }
   return x;
 }
@@ -83,7 +81,7 @@ struct BinaryInfo {
   const char* id;
   const char* name;
   const char* desc;
-  const char* operand_tag;  // "number" | "bool"
+  const char* operand_tag;
   const char* result_tag;
 };
 BinaryInfo binary_info(BinaryOp op) {
@@ -126,7 +124,7 @@ Value combine(BinaryOp op, const Value& a, const Value& b) {
       if (x && y) return Value::number(finite(*x - *y, "subtract"));
       if (va && vb) return Value::of(Vector{finite_vec3(va->v - vb->v, "subtract")});
       if (pa && vb) return Value::of(Point{finite_vec3(pa->p - vb->v, "subtract")});
-      if (pa && pb) return Value::of(Vector{finite_vec3(pa->p - pb->p, "subtract")});  // connecting vector
+      if (pa && pb) return Value::of(Vector{finite_vec3(pa->p - pb->p, "subtract")});
       throw ComponentError("cannot subtract " + b.type_tag() + " from " + a.type_tag());
     case BinaryOp::Multiply:
       if (x && y) return Value::number(finite(*x * *y, "multiply"));
@@ -139,8 +137,6 @@ Value combine(BinaryOp op, const Value& a, const Value& b) {
         return Value::number(finite(*x / *y, "divide"));
       }
       if (va && y) {
-        // True component-wise division (not v * (1/s): a subnormal s would
-        // give inf and a false NaN).
         guard(expr::guard_div(*y));
         return Value::of(Vector{finite_vec3(Vec3(va->v.x() / *y, va->v.y() / *y, va->v.z() / *y), "divide")});
       }
@@ -163,9 +159,7 @@ Value combine(BinaryOp op, const Value& a, const Value& b) {
   return Value();
 }
 
-}  // namespace
-
-// ---------------- unary ----------------
+}
 
 ComponentInfo UnaryMathNode::info() const {
   auto u = unary_info(op);
@@ -180,8 +174,6 @@ Outputs<Value> UnaryMathNode::solve(const SolveCtx&, const std::vector<Tree>& in
   })};
 }
 
-// ---------------- binary ----------------
-
 ComponentInfo BinaryMathNode::info() const {
   auto b = binary_info(op);
   return {b.id, b.name, kCategory, b.desc};
@@ -195,8 +187,6 @@ Outputs<Value> BinaryMathNode::solve(const SolveCtx&, const std::vector<Tree>& i
   return {map_items({{"A", &in[0]}, {"B", &in[1]}},
                     [&](const std::vector<const Value*>& it) { return combine(op, *it[0], *it[1]); })};
 }
-
-// ---------------- Not / Equals / Range / Remap / Mass Addition ----------------
 
 ComponentInfo NotNode::info() const { return {"keta.gate_not", "Not", kCategory, "Logical NOT of a boolean"}; }
 std::vector<PinSpec> NotNode::inputs() const { return {PinSpec::item("x", "bool", "Input value")}; }
@@ -286,8 +276,6 @@ Outputs<Value> MassAdditionNode::solve(const SolveCtx&, const std::vector<Tree>&
   return {sums, partials};
 }
 
-// ---------------- Expression ----------------
-
 ComponentInfo ExpressionNode::info() const {
   return {"keta.expression", "Expression", kCategory, "Evaluate a textual formula over the inputs x, y, z, u, v, w"};
 }
@@ -314,8 +302,6 @@ Outputs<Value> ExpressionNode::solve(const SolveCtx&, const std::vector<Tree>& i
     double vars[6];
     for (std::size_t k = 0; k < 6; ++k) vars[k] = num(*it[k]);
     try {
-      // Operators finiteness-check themselves; a bare literal (1e400) does not,
-      // so the top-level result is checked too.
       return Value::number(expr::finite_or_throw(ast.eval(vars), "expression"));
     } catch (const expr::EvalError& e) {
       throw ComponentError("expression '" + formula + "': " + e.what());
@@ -331,4 +317,4 @@ void ExpressionNode::set_params(const json::Value& p) {
   if (const auto* f = p.get("formula"); f && f->is_string()) formula = f->as_string();
 }
 
-}  // namespace keta::param
+}

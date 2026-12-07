@@ -1,6 +1,5 @@
-// Concentrated plastic hinges (moment and N-M interaction), exact
-// event-to-event pushover — see plastic_hinge.h.
 #include "keta/plastic_hinge.h"
+#include "keta/errors.h"
 
 #include <algorithm>
 #include <cmath>
@@ -10,8 +9,6 @@
 #include "keta/linsolve.h"
 
 namespace keta {
-
-// ------------------------------------------------------- interaction surface
 
 InteractionSurface InteractionSurface::from_vertices(const std::vector<std::pair<double, double>>& v) {
   require(v.size() >= 3, "interaction surface: at least three vertices");
@@ -27,7 +24,6 @@ InteractionSurface InteractionSurface::from_vertices(const std::vector<std::pair
   for (std::size_t i = 0; i < n; ++i) {
     const auto& a = v[i];
     const auto& b = v[(i + 1) % n];
-    // outward normal of edge a -> b for a counter-clockwise polygon
     double aN = b.second - a.second, aM = -(b.first - a.first);
     if (orient < 0) {
       aN = -aN;
@@ -49,21 +45,15 @@ InteractionSurface InteractionSurface::diamond(double Nt, double Nc, double Mpl)
 
 namespace {
 
-// A facet counts as reached when f >= -kTie r: the hinge forces come out of a
-// global solve whose relative accuracy is ~ cond(K) eps (a stiff elastic
-// hinge, My / k1 ~ 1e-6 rad, makes cond(K) ~ 1e5 .. 1e7), so a reach within
-// 1e-9 of the facet's capacity is a tie, not a missed event.
 constexpr double kTie = 1e-9;
 
-// One hinge in its spring coordinates: m deformations (rotation, or axial
-// slip + rotation) at local DOFs q, elastic Ke, hardening H, facets n . s <= r
 struct HingeModel {
   int m = 1;
   int q[2] = {0, 0};
   Eigen::Matrix2d Ke = Eigen::Matrix2d::Zero(), H = Eigen::Matrix2d::Zero();
-  std::vector<Eigen::Vector2d> n;  // facet normals (first m components used)
+  std::vector<Eigen::Vector2d> n;
   std::vector<double> r;
-  double sgnN = 1;  // N = sgnN * s_axial (tension positive)
+  double sgnN = 1;
 };
 
 struct HingeVar {
@@ -74,7 +64,6 @@ struct HingeVar {
 Eigen::MatrixXd blk(const Eigen::Matrix2d& A, int m) { return A.topLeftCorner(m, m); }
 Eigen::VectorXd vec(const Eigen::Vector2d& a, int m) { return a.head(m); }
 
-// active-set matrices: N (k x m), G = N (Ke + H) N^T
 struct ActiveOps {
   Eigen::MatrixXd N, Ginv;
   Eigen::MatrixXd Kt;
@@ -99,12 +88,12 @@ ActiveOps active_ops(const HingeModel& h, const std::vector<int>& act) {
 
 struct HingedBar {
   std::size_t e = 0;
-  std::vector<int> hinges;   // hinge indices on this bar
-  std::vector<int> qs;       // all hinged local DOFs, in hinge order
+  std::vector<int> hinges;
+  std::vector<int> qs;
   int gdof[12];
   Mat12 kc_minus_k = Mat12::Zero();
-  MatX G;                    // hinge deformations = G * u_nodal (+ load offset, rows: qs order)
-  MatX Kii_inv, Kbi;         // internal block inverse, bar-end / internal coupling (span loads)
+  MatX G;
+  MatX Kii_inv, Kbi;
 };
 
 void condense(const BarElement& el, HingedBar& hb, const std::vector<HingeModel>& hm,
@@ -117,7 +106,6 @@ void condense(const BarElement& el, HingedBar& hb, const std::vector<HingeModel>
   for (int h = 0; h < m; ++h) map[static_cast<std::size_t>(hb.qs[static_cast<std::size_t>(h)])] = 12 + h;
   for (int a = 0; a < 12; ++a)
     for (int b = 0; b < 12; ++b) Ka(map[static_cast<std::size_t>(a)], map[static_cast<std::size_t>(b)]) += k(a, b);
-  // springs: 1/2 (u_q - t)^T Kt (u_q - t), one block per hinge
   int off = 0;
   for (int hi : hb.hinges) {
     const HingeModel& h = hm[static_cast<std::size_t>(hi)];
@@ -134,9 +122,9 @@ void condense(const BarElement& el, HingedBar& hb, const std::vector<HingeModel>
   }
   const MatX Kii = Ka.bottomRightCorner(m, m), Kib = Ka.bottomLeftCorner(m, 12);
   const Eigen::FullPivLU<MatX> f(Kii);
-  require(f.isInvertible(), "plastic hinge: singular hinge condensation (a fully plastic hinge with no hardening "
+  require_regular(f.isInvertible(), "plastic hinge: singular hinge condensation (a fully plastic hinge with no hardening "
                             "on an otherwise free bar end)");
-  const MatX X = f.solve(Kib);  // t = -X u (+ Kii^-1 f_i under span loads)
+  const MatX X = f.solve(Kib);
   hb.Kii_inv = f.inverse();
   hb.Kbi = Ka.topRightCorner(12, m);
   const Mat12 Kc = Ka.topLeftCorner(12, 12) - Ka.topRightCorner(12, m) * X;
@@ -146,7 +134,7 @@ void condense(const BarElement& el, HingedBar& hb, const std::vector<HingeModel>
   hb.G = Gl * el.T();
 }
 
-}  // namespace
+}
 
 HingePushoverResult hinge_pushover(const Model& model, Id case_id, const std::vector<HingeSpec>& hinges,
                                    const std::vector<double>& lambdas, const HingePushoverOptions& opt) {
@@ -164,12 +152,11 @@ HingePushoverResult hinge_pushover(const Model& model, Id case_id, const std::ve
   const CaseLoads clP = load_case(case_id);
   const CaseLoads clPerm = opt.permanent_case ? load_case(*opt.permanent_case) : empty_case_loads(asm_);
 
-  // hinge models
   std::vector<HingeModel> hm(hinges.size());
   std::map<std::size_t, std::size_t> bar_slot;
   std::vector<HingedBar> hbars;
   std::vector<std::size_t> hinge_bar(hinges.size());
-  std::vector<int> hinge_row(hinges.size());  // first row of the hinge in its bar's G
+  std::vector<int> hinge_row(hinges.size());
   for (std::size_t i = 0; i < hinges.size(); ++i) {
     const std::size_t e = static_cast<std::size_t>(model.bar_index(hinges[i].bar));
     for (const CaseLoads* c : {&clP, &clPerm}) {
@@ -193,7 +180,7 @@ HingePushoverResult hinge_pushover(const Model& model, Id case_id, const std::ve
                   nm.H.selfadjointView<Eigen::Lower>().eigenvalues().minCoeff() >= 0,
               "hinge pushover: hardening must be symmetric positive semi-definite");
       h.m = 2;
-      h.q[0] = 6 * s.end;  // local axial
+      h.q[0] = 6 * s.end;
       h.q[1] = qrot;
       h.sgnN = s.end == 1 ? 1.0 : -1.0;
       h.Ke << nm.kN, 0, 0, nm.kM;
@@ -210,7 +197,7 @@ HingePushoverResult hinge_pushover(const Model& model, Id case_id, const std::ve
       h.m = 1;
       h.q[0] = qrot;
       h.Ke(0, 0) = L.k1;
-      h.H(0, 0) = L.k2 == 0 ? 0.0 : L.k1 * L.k2 / (L.k1 - L.k2);  // plastic slope k1 H / (k1 + H) = k2
+      h.H(0, 0) = L.k2 == 0 ? 0.0 : L.k1 * L.k2 / (L.k1 - L.k2);
       h.n = {Eigen::Vector2d(1, 0), Eigen::Vector2d(-1, 0)};
       h.r = {L.My, L.My};
     }
@@ -242,7 +229,6 @@ HingePushoverResult hinge_pushover(const Model& model, Id case_id, const std::ve
   }
 
   if (opt.second_order) {
-    // ======================= second order (Theory II) =======================
     require(opt.substeps >= 1, "hinge pushover: substeps must be >= 1");
     std::vector<int> bar_hb(model.bars.size(), -1);
     for (std::size_t b = 0; b < hbars.size(); ++b) bar_hb[hbars[b].e] = static_cast<int>(b);
@@ -252,8 +238,6 @@ HingePushoverResult hinge_pushover(const Model& model, Id case_id, const std::ve
       require(model.tapered_of(b.id) == nullptr, "hinge pushover (second order): tapered bars are not supported");
       if (bar_hb[e] >= 0) require(!b.soil.any(), "hinge pushover (second order): a Winkler bed on a hinged bar");
     }
-    // nodal-only parts of the phases (the bars' equivalent loads are
-    // re-lowered with f0(N) at every state)
     auto nodal_only = [&](const CaseLoads& cl) {
       VecX F = cl.rhs;
       for (std::size_t e = 0; e < model.bars.size(); ++e) {
@@ -279,7 +263,6 @@ HingePushoverResult hinge_pushover(const Model& model, Id case_id, const std::ve
           if (fa >= 0 && fc2 >= 0 && K6(a, c) != 0.0) spring_trips.emplace_back(fa, fc2, K6(a, c));
         }
 
-    // segment base (constant active set): hinge vars at the segment start
     struct Base {
       std::vector<HingeVar> v;
       std::vector<Eigen::MatrixXd> Kt;
@@ -300,14 +283,13 @@ HingePushoverResult hinge_pushover(const Model& model, Id case_id, const std::ve
     struct Sol {
       VecX u;
       std::vector<double> N;
-      std::vector<Eigen::Vector2d> e;  // hinge deformations
+      std::vector<Eigen::Vector2d> e;
     };
     Sol warm;
     warm.u = VecX::Zero(d.n_free);
     warm.N.assign(model.bars.size(), 0.0);
     warm.e.assign(hinges.size(), Eigen::Vector2d::Zero());
 
-    // Theory-II equilibrium at (mu, lam) for the current segment base
     auto solve_at = [&](double mu, double lam) {
       Sol S = warm;
       for (int it = 0;; ++it) {
@@ -364,7 +346,6 @@ HingePushoverResult hinge_pushover(const Model& model, Id case_id, const std::ve
               const std::size_t i = static_cast<std::size_t>(hi);
               const HingeModel& h = hm[i];
               const Eigen::MatrixXd& K = base.Kt[i];
-              // s = Kt e + c, c = s_base - Kt e_base
               const Eigen::VectorXd c = sbase(i) - K * base.v[i].e.head(h.m);
               for (int a = 0; a < h.m; ++a) {
                 for (int b = 0; b < h.m; ++b) {
@@ -381,7 +362,7 @@ HingePushoverResult hinge_pushover(const Model& model, Id case_id, const std::ve
             }
             const MatX Kii = Ka.bottomRightCorner(m, m), Kib = Ka.bottomLeftCorner(m, 12), Kbi = Ka.topRightCorner(12, m);
             const Eigen::FullPivLU<MatX> lu(Kii);
-            if (!lu.isInvertible()) throw Error("hinge pushover (second order): singular hinge condensation (mechanism)");
+            if (!lu.isInvertible()) throw MechanismError("hinge pushover (second order): singular hinge condensation (mechanism)");
             B.Kii_inv = lu.inverse();
             B.X = B.Kii_inv * Kib;
             const Mat12 Kc = Ka.topLeftCorner(12, 12) - Kbi * B.X;
@@ -403,11 +384,10 @@ HingePushoverResult hinge_pushover(const Model& model, Id case_id, const std::ve
           f2.factorize(K);
           f2.require_spd();
         } catch (const Error&) {
-          throw Error("hinge pushover (second order): K(N) singular or indefinite at load factor " +
+          throw MechanismError("hinge pushover (second order): K(N) singular or indefinite at load factor " +
                       std::to_string(lam) + " (limit point or mechanism)");
         }
         S.u = f2.solve(F);
-        // new axial forces and the hinge deformations
         double dN = 0, Nmax = 1.0;
         for (std::size_t e = 0; e < model.bars.size(); ++e) {
           const BarElement& el = asm_.elements[e];
@@ -447,10 +427,9 @@ HingePushoverResult hinge_pushover(const Model& model, Id case_id, const std::ve
       }
       return S;
     };
-    // hinge quantities at a solution, from the segment base
     struct HQ {
-      std::vector<Eigen::VectorXd> dlam;  // multiplier increments of the active facets
-      std::vector<std::vector<double>> f; // all facets
+      std::vector<Eigen::VectorXd> dlam;
+      std::vector<std::vector<double>> f;
     };
     auto hinge_q = [&](const Sol& S) {
       HQ q;
@@ -473,7 +452,6 @@ HingePushoverResult hinge_pushover(const Model& model, Id case_id, const std::ve
     auto is_active = [&](std::size_t i, int j) {
       return std::find(base.v[i].active.begin(), base.v[i].active.end(), j) != base.v[i].active.end();
     };
-    // move the segment base to the solution S (commit the hinge states)
     auto rebase = [&](const Sol& S) {
       for (std::size_t i = 0; i < hinges.size(); ++i) {
         const HingeModel& h = hm[i];
@@ -494,7 +472,6 @@ HingePushoverResult hinge_pushover(const Model& model, Id case_id, const std::ve
       base.ops[i] = active_ops(hm[i], act);
       base.Kt[i] = base.ops[i].Kt;
     };
-    // consistent active set at the base, probed by a tiny step along the path
     auto make_consistent = [&](double mu, double lam, double dmu, double dlam) {
       for (std::size_t pass = 0;; ++pass) {
         require(pass < 4 * hinges.size() + 8, "hinge pushover (second order): no consistent active set");
@@ -523,7 +500,6 @@ HingePushoverResult hinge_pushover(const Model& model, Id case_id, const std::ve
         if (!changed) return;
       }
     };
-    // first violation in [a, b] of the path (phase direction), or b
     auto advance2 = [&](bool perm_phase, double& par, double target, std::vector<double>& events) {
       auto at = [&](double x) { return perm_phase ? solve_at(x, 0.0) : solve_at(1.0, x); };
       const double h0 = (target - par) / opt.substeps;
@@ -536,9 +512,7 @@ HingePushoverResult hinge_pushover(const Model& model, Id case_id, const std::ve
         const double a = par, b = std::min(target, par + h0);
         const Sol Sb = at(b);
         const HQ qb = hinge_q(Sb);
-        // the multipliers' slope at b (a step back along the path)
         const HQ qbm = hinge_q(at(b - std::min(probe, 0.5 * (b - a))));
-        // (i) an inactive facet reached; (ii) an active multiplier decreasing
         double xev = b;
         bool ev = false;
         for (std::size_t i = 0; i < hinges.size(); ++i) {
@@ -549,14 +523,13 @@ HingePushoverResult hinge_pushover(const Model& model, Id case_id, const std::ve
             double lo = a, hi = b;
             for (int it = 0; it < 200 && hi - lo > 4e-16 * std::max(1.0, std::fabs(hi)); ++it) {
               const double mid = 0.5 * (lo + hi);
-              (hinge_q(at(mid)).f[i][static_cast<std::size_t>(j)] >= 0 ? hi : lo) = mid;  // the root itself
+              (hinge_q(at(mid)).f[i][static_cast<std::size_t>(j)] >= 0 ? hi : lo) = mid;
             }
             if (hi < xev || !ev) xev = std::min(xev, hi);
             ev = true;
           }
           for (Eigen::Index k = 0; k < qb.dlam[i].size(); ++k) {
-            if (qb.dlam[i](k) >= qbm.dlam[i](k)) continue;  // still loading at b
-            // golden section for the maximum of the multiplier in [a, b]
+            if (qb.dlam[i](k) >= qbm.dlam[i](k)) continue;
             double l = a, r = b;
             const double g = 0.5 * (std::sqrt(5.0) - 1);
             double c = r - g * (r - l), dd = l + g * (r - l);
@@ -589,10 +562,7 @@ HingePushoverResult hinge_pushover(const Model& model, Id case_id, const std::ve
         rebase(Se);
         par = xev;
         events.push_back(xev);
-        // an event located (to bisection precision) at the requested load
-        // factor: the state there is the target's
         if (target - par <= 1e-12 * std::max(1.0, std::fabs(target))) par = target;
-        // facets reached join (the next consistency pass settles the rest)
         const HQ qe = hinge_q(Se);
         for (std::size_t i = 0; i < hinges.size(); ++i) {
           const HingeModel& h = hm[i];
@@ -687,7 +657,7 @@ HingePushoverResult hinge_pushover(const Model& model, Id case_id, const std::ve
       fc.factorize(K);
       fc.require_spd();
     } catch (const Error&) {
-      throw Error("hinge pushover: the tangent is singular or indefinite — a plastic mechanism has formed "
+      throw MechanismError("hinge pushover: the tangent is singular or indefinite — a plastic mechanism has formed "
                   "(the limit load is reached)");
     }
     need_factor = false;
@@ -709,15 +679,9 @@ HingePushoverResult hinge_pushover(const Model& model, Id case_id, const std::ve
            h.r[static_cast<std::size_t>(j)];
   };
 
-  // A load phase: its assembled vector and, per hinged bar, the span-load
-  // fixed-end forces (release-condensed, local). With hinges the bar's span
-  // load splits between the nodes and the internal hinge DOFs: the
-  // equivalent nodal load is f_b - K_bi K_ii^-1 f_i and the hinge
-  // deformations carry the offset -K_ii^-1 f_i — both with the CURRENT hinge
-  // tangents, exact in rate form between events.
   struct Phase {
     const CaseLoads* cl = nullptr;
-    std::vector<Vec12> cf0;  // per hinged bar
+    std::vector<Vec12> cf0;
   };
   auto make_phase = [&](const CaseLoads& cl) {
     Phase ph;
@@ -772,7 +736,6 @@ HingePushoverResult hinge_pushover(const Model& model, Id case_id, const std::ve
 
   VecX u = VecX::Zero(d.n_free);
   const std::size_t max_passes = 4 * hinges.size() + 8;
-  // advance the load parameter from 0 to `target` along `dir` (base load held)
   auto advance = [&](const Phase& dir, double& par, double target, std::vector<double>& events) {
     while (par < target) {
       Rates R;
@@ -783,7 +746,6 @@ HingePushoverResult hinge_pushover(const Model& model, Id case_id, const std::ve
         bool changed = false;
         for (std::size_t i = 0; i < hinges.size() && !changed; ++i) {
           const HingeModel& h = hm[i];
-          // active facets must load (lambda_dot >= 0)
           if (!st[i].active.empty()) {
             const Eigen::VectorXd lam = ops[i].Ginv * ops[i].N * blk(h.Ke, h.m) * R.de[i].head(h.m);
             for (Eigen::Index k = 0; k < lam.size(); ++k)
@@ -796,7 +758,6 @@ HingePushoverResult hinge_pushover(const Model& model, Id case_id, const std::ve
               }
             if (changed) break;
           }
-          // inactive facets on the bound and loading join
           const Eigen::Vector2d ds = Eigen::Vector2d::Zero() + [&] {
             Eigen::Vector2d v = Eigen::Vector2d::Zero();
             v.head(h.m) = blk(h.Ke, h.m) * (R.de[i] - R.dep[i]).head(h.m);
@@ -817,7 +778,6 @@ HingePushoverResult hinge_pushover(const Model& model, Id case_id, const std::ve
         }
         if (!changed) break;
       }
-      // next event: an inactive facet reached
       double dl = target - par;
       for (std::size_t i = 0; i < hinges.size(); ++i) {
         const HingeModel& h = hm[i];
@@ -838,8 +798,6 @@ HingePushoverResult hinge_pushover(const Model& model, Id case_id, const std::ve
         st[i].ep += dl * R.dep[i];
         st[i].beta += dl * (hm[i].H * R.dep[i]);
       }
-      // facets reached (ties included) join at once; the next consistency
-      // pass drops any whose multiplier rate turns out negative
       bool event = false;
       for (std::size_t i = 0; i < hinges.size(); ++i) {
         const HingeModel& h = hm[i];
@@ -882,7 +840,7 @@ HingePushoverResult hinge_pushover(const Model& model, Id case_id, const std::ve
         hs.theta_p = st[i].ep(0);
         hs.M = s(0);
       } else {
-        hs.delta = h.sgnN * st[i].e(0);  // elongation, conjugate to N
+        hs.delta = h.sgnN * st[i].e(0);
         hs.delta_p = h.sgnN * st[i].ep(0);
         hs.N = h.sgnN * s(0);
         hs.theta = st[i].e(1);
@@ -909,4 +867,4 @@ HingePushoverResult hinge_pushover(const Model& model, Id case_id, const std::ve
   return out;
 }
 
-}  // namespace keta
+}

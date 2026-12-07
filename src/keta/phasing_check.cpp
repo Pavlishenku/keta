@@ -10,11 +10,11 @@ namespace keta {
 
 namespace {
 struct TState {
-  double applied = 0;  // jack fraction applied so far
+  double applied = 0;
   bool live = false, on_bed = false, unbonded = false;
 };
 std::string id(Id x) { return std::to_string(x); }
-}  // namespace
+}
 
 std::vector<PlanIssue> check_plan(const Model& model, const PhasePlan& plan) {
   std::vector<PlanIssue> out;
@@ -25,7 +25,6 @@ std::vector<PlanIssue> check_plan(const Model& model, const PhasePlan& plan) {
   auto warn = [&](const char* kind, const std::string& msg) {
     out.push_back({PlanIssue::Severity::Avertissement, ip, kind, msg});
   };
-  // model indexes
   std::unordered_map<Id, const Bar*> bars;
   for (const Bar& b : model.bars) bars.emplace(b.id, &b);
   std::unordered_set<Id> nodes, cases, elinks, rlinks, shell_t;
@@ -36,11 +35,10 @@ std::vector<PlanIssue> check_plan(const Model& model, const PhasePlan& plan) {
   for (const ShellTendon& t : model.shell_tendons) shell_t.insert(t.id);
   std::unordered_map<Id, const Tendon*> tendons;
   for (const Tendon& t : model.tendons) tendons.emplace(t.id, &t);
-  std::unordered_map<Id, std::vector<Id>> tendons_on_bar;  // bar -> tendons through it
+  std::unordered_map<Id, std::vector<Id>> tendons_on_bar;
   for (const Tendon& t : model.tendons)
     for (Id b : t.bars) tendons_on_bar[b].push_back(t.id);
 
-  // the initial state, as solve_phased builds it
   std::set<Id> later_bars, later_el, later_rl;
   std::set<std::pair<Id, int>> later_parts;
   for (const Phase& ph : plan.phases) {
@@ -51,28 +49,28 @@ std::vector<PlanIssue> check_plan(const Model& model, const PhasePlan& plan) {
   }
   std::unordered_set<Id> active;
   for (const Bar& b : model.bars)
-    if (!later_bars.count(b.id) && b.kind != BarKind::Cable) active.insert(b.id);  // a catenary enters by name only
-  std::unordered_set<Id> catenary;  // installed catenary cables (Phase::cable_actions)
+    if (!later_bars.count(b.id) && b.kind != BarKind::Cable) active.insert(b.id);
+  std::unordered_set<Id> catenary;
   std::unordered_set<Id> el_on, rl_on;
   for (Id l : elinks)
     if (!later_el.count(l)) el_on.insert(l);
   for (Id l : rlinks)
     if (!later_rl.count(l)) rl_on.insert(l);
-  std::map<Id, const Support*> supports;  // active, non-implicit, by node
+  std::map<Id, const Support*> supports;
   for (const Support& s : model.supports)
     if (!s.implicit) supports[s.node] = &s;
-  std::set<std::pair<Id, int>> cast;  // composite parts cast so far
+  std::set<std::pair<Id, int>> cast;
   for (const auto& [bid, cb] : model.composite)
     for (int i = 0; i < static_cast<int>(cb.parts.size()); ++i)
       if (!later_parts.count({bid, i})) cast.insert({bid, i});
-  std::unordered_map<Id, int> degree;  // node -> active bars + supports there
+  std::unordered_map<Id, int> degree;
   for (Id b : active) {
     ++degree[bars.at(b)->ni];
     ++degree[bars.at(b)->nj];
   }
   for (const auto& [n, s] : supports) ++degree[n];
   std::unordered_map<Id, TState> ts;
-  std::unordered_map<Id, Releases> rel;  // bar releases changed by the plan so far
+  std::unordered_map<Id, Releases> rel;
   std::unordered_set<Id> sections;
   for (const Section& x : model.sections) sections.insert(x.id);
   double date = plan.phases.empty() ? 0.0 : plan.phases.front().time;
@@ -85,7 +83,6 @@ std::vector<PlanIssue> check_plan(const Model& model, const PhasePlan& plan) {
     const Phase& ph = plan.phases[ip];
     if (ph.time < date) err("date_retrograde", "date " + std::to_string(ph.time) + " antérieure à " + std::to_string(date));
     date = std::max(date, ph.time);
-    // 1. activations: supports, bars, links, parts
     for (const Support& s : ph.add_supports) {
       if (!nodes.count(s.node)) {
         err("noeud_inconnu", "appui ajouté au nœud inconnu " + id(s.node));
@@ -94,7 +91,7 @@ std::vector<PlanIssue> check_plan(const Model& model, const PhasePlan& plan) {
       if (!s.implicit && supports.emplace(s.node, &s).second) ++degree[s.node];
     }
     std::unordered_set<Id> cast_now;
-    std::vector<const Bar*> install;  // catenaries: installed after the hinges
+    std::vector<const Bar*> install;
     for (Id b : ph.activate_bars) {
       const auto it = bars.find(b);
       if (it == bars.end()) {
@@ -134,7 +131,6 @@ std::vector<PlanIssue> check_plan(const Model& model, const PhasePlan& plan) {
       else if (!cast.insert({b, pi}).second)
         err("partie_deja_coulee", "partie " + std::to_string(pi) + " de la barre " + id(b) + " déjà coulée");
     }
-    // 3. deactivations
     for (Id b : ph.deactivate_bars) {
       const auto it = bars.find(b);
       if (it == bars.end()) {
@@ -161,7 +157,6 @@ std::vector<PlanIssue> check_plan(const Model& model, const PhasePlan& plan) {
       else if (!supports.erase(n)) err("appui_inactif", "retrait de l'appui inactif au nœud " + id(n));
       else --degree[n];
     }
-    // 3b. modifications and jacking
     for (const Support& s : ph.modify_supports) {
       const auto it = supports.find(s.node);
       if (!nodes.count(s.node)) err("noeud_inconnu", "modification d'appui au nœud inconnu " + id(s.node));
@@ -174,7 +169,6 @@ std::vector<PlanIssue> check_plan(const Model& model, const PhasePlan& plan) {
       else if (it == supports.end()) err("appui_inactif", "vérinage de l'appui inactif au nœud " + id(n));
       else if (it->second->rot != 0.0) err("verinage_rot", "vérinage de l'appui ROT au nœud " + id(n));
     }
-    // 3c. section changes and phase hinges (the order of the engine)
     for (const auto& [b, sec] : ph.modify_sections) {
       const auto it = bars.find(b);
       if (it == bars.end()) {
@@ -216,7 +210,6 @@ std::vector<PlanIssue> check_plan(const Model& model, const PhasePlan& plan) {
     };
     for (const Phase::HingeAction& h : ph.place_hinges) hinge(h, true);
     for (const Phase::HingeAction& h : ph.close_hinges) hinge(h, false);
-    // 3d. catenary cables: installations, then the actions (engine order)
     for (const Bar* b : install) {
       if (!b->cable) err("catenaire_sans_proprietes", "câble caténaire " + id(b->id) + " sans CableProps");
       if (!catenary.insert(b->id).second) err("catenaire_deja_active", "câble caténaire " + id(b->id) + " déjà installé");
@@ -242,7 +235,6 @@ std::vector<PlanIssue> check_plan(const Model& model, const PhasePlan& plan) {
       if (a.kind == K::Rupture) catenary.erase(a.bar);
     }
     if (!catenary.empty()) {
-      // the coupled increment refuses these (typed engine errors)
       bool unilateral = !rl_on.empty();
       for (const auto& [n, sp] : supports) {
         if (sp->decol_axis >= 0) unilateral = true;
@@ -257,7 +249,6 @@ std::vector<PlanIssue> check_plan(const Model& model, const PhasePlan& plan) {
             err("catenaire_ancrage_libre", "câble caténaire " + id(c) + " : son ancrage au nœud " + id(n) + " a quitté la structure");
       }
     }
-    // second-order regime: the engine's typed refusals
     for (const auto& [n, v] : ph.imperfection)
       if (!nodes.count(n)) err("noeud_inconnu", "imperfection au nœud inconnu " + id(n));
     if (ph.regime == Phase::Regime::SecondOrder) {
@@ -286,7 +277,6 @@ std::vector<PlanIssue> check_plan(const Model& model, const PhasePlan& plan) {
         err("injection_partielle_sans_cable_libre", "injection partielle du câble " + id(pg.tendon) + " qui n'est pas tendu non injecté");
       if (pg.s1 < pg.s0) err("intervalle_invalide", "injection partielle du câble " + id(pg.tendon) + " : s1 < s0");
     }
-    // 4. loads
     for (Id c : ph.cases) {
       if (!cases.count(c)) {
         err("cas_inconnu", "cas de charge inconnu " + id(c));
@@ -303,7 +293,6 @@ std::vector<PlanIssue> check_plan(const Model& model, const PhasePlan& plan) {
           warn("charge_hors_structure", "cas " + id(c) + " : charge au nœud " + id(l.node) + " hors de la structure active");
       }
     }
-    // 5. tensioning
     for (const TensionAction& ta : ph.tension) {
       if (ta.shell) {
         if (!shell_t.count(ta.tendon)) err("cable_inconnu", "câble de coque inconnu " + id(ta.tendon));
@@ -323,8 +312,6 @@ std::vector<PlanIssue> check_plan(const Model& model, const PhasePlan& plan) {
         s.applied = 1.0;
         continue;
       }
-      // the engine requires the whole chain active from here on (release,
-      // tensioning and detensioning alike)
       for (Id b : it->second->bars)
         if (!active.count(b)) err("cable_sur_barre_inactive", "câble " + id(ta.tendon) + " sur la barre inactive " + id(b));
       if (ta.mode == M::Release) {
@@ -347,4 +334,4 @@ std::vector<PlanIssue> check_plan(const Model& model, const PhasePlan& plan) {
   return out;
 }
 
-}  // namespace keta
+}

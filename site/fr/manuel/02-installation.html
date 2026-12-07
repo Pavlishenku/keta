@@ -1,12 +1,15 @@
-<!doctype html><html lang="fr"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width, initial-scale=1"/><title>Installation — Manuel d&#x27;utilisation de l&#x27;API Python — keta</title><meta name="description" content="Le module Python keta est une extension compilée : le noyau de calcul, écrit en C++, est livré avec sa liaison Python dans un même paquet. Il s&#x27;installe de …"/><link rel="canonical" href="https://pavlishenku.github.io/keta/fr/manuel/02-installation.html"/><link rel="alternate" hreflang="fr" href="https://pavlishenku.github.io/keta/fr/manuel/02-installation.html"/><link rel="alternate" hreflang="en" href="https://pavlishenku.github.io/keta/en/manual/02-installation.html"/><link rel="stylesheet" href="../../assets/fonts.css"/><link rel="stylesheet" href="../../assets/katex/katex.min.css"/><link rel="stylesheet" href="../../assets/site.css"/></head><body><header class="bandeau"><div class="bandeau-int"><a class="nom" href="../../fr/index.html">keta</a><nav><a href="../../fr/index.html">Accueil</a><a href="../../fr/manuel/index.html" class="actif">Manuel d'utilisation</a><a href="../../fr/principes/index.html">Principes de calcul</a><a href="../../fr/manuel/commandes.html">Aide-mémoire</a></nav><span class="langue"><b>FR</b> · <a href="../../en/manual/02-installation.html" hreflang="en">English</a></span></div></header><div class="cadre"><nav class="table-nav"><div class="doc"><a href="../../fr/manuel/index.html">Manuel d'utilisation de l'API Python</a></div><div class="partie">Présentation et installation</div><ol><li><a href="../../fr/manuel/01-presentation-de-keta.html"><span class="n">1</span>Présentation de keta</a></li><li class="courant"><a href="../../fr/manuel/02-installation.html"><span class="n">2</span>Installation</a><ol class="sections"><li><a href="#s2.1"><span class="n">2.1</span>Principe</a></li><li><a href="#s2.2"><span class="n">2.2</span>Installation par pip</a></li><li><a href="#s2.3"><span class="n">2.3</span>Construction depuis le dépôt</a></li><li><a href="#s2.4"><span class="n">2.4</span>Éditeur de code</a></li><li><a href="#s2.5"><span class="n">2.5</span>Vérification de l'installation</a></li><li><a href="#s2.6"><span class="n">2.6</span>Paramètres d'exécution</a></li><li><a href="#s2.7"><span class="n">2.7</span>Reconstruction de ce manuel</a></li></ol></li><li><a href="../../fr/manuel/03-unites-reperes-et-conventions-de-signe.html"><span class="n">3</span>Unités, repères et conventions de signe</a></li><li><a href="../../fr/manuel/04-organisation-d-un-calcul.html"><span class="n">4</span>Organisation d'un calcul</a></li></ol><div class="partie">Description des commandes</div><ol><li><a href="../../fr/manuel/05-commandes-generales.html"><span class="n">5</span>Commandes générales</a></li><li><a href="../../fr/manuel/06-description-de-la-geometrie.html"><span class="n">6</span>Description de la géométrie</a></li><li><a href="../../fr/manuel/07-materiaux.html"><span class="n">7</span>Matériaux</a></li><li><a href="../../fr/manuel/08-precontrainte.html"><span class="n">8</span>Précontrainte</a></li><li><a href="../../fr/manuel/09-activation-selective.html"><span class="n">9</span>Activation sélective</a></li><li><a href="../../fr/manuel/10-domaine-d-etude.html"><span class="n">10</span>Domaine d'étude</a></li><li><a href="../../fr/manuel/11-chargements-fixes.html"><span class="n">11</span>Chargements fixes</a></li><li><a href="../../fr/manuel/12-charges-d-exploitation.html"><span class="n">12</span>Charges d'exploitation</a></li><li><a href="../../fr/manuel/13-phasage-de-construction.html"><span class="n">13</span>Phasage de construction</a></li><li><a href="../../fr/manuel/14-dynamique.html"><span class="n">14</span>Dynamique</a></li><li><a href="../../fr/manuel/15-vent.html"><span class="n">15</span>Vent</a></li><li><a href="../../fr/manuel/16-flambement-et-non-linearite-geometrique.html"><span class="n">16</span>Flambement et non-linéarité géométrique</a></li><li><a href="../../fr/manuel/17-liaisons-non-lineaires-sols-et-materiaux-non-lineaires.html"><span class="n">17</span>Liaisons non linéaires, sols et matériaux non linéaires</a></li><li><a href="../../fr/manuel/18-calcul-au-feu.html"><span class="n">18</span>Calcul au feu</a></li><li><a href="../../fr/manuel/19-enveloppes-et-combinaisons.html"><span class="n">19</span>Enveloppes et combinaisons</a></li><li><a href="../../fr/manuel/20-rappel-des-donnees-et-edition-des-resultats.html"><span class="n">20</span>Rappel des données et édition des résultats</a></li><li><a href="../../fr/manuel/21-programmation-des-donnees.html"><span class="n">21</span>Programmation des données</a></li><li><a href="../../fr/manuel/22-outils-de-verification-de-sections.html"><span class="n">22</span>Outils de vérification de sections</a></li></ol><div class="partie">Exemples complets commentés</div><ol><li><a href="../../fr/manuel/23-cadre-ferme-sur-sol-elastique.html"><span class="n">23</span>Cadre fermé sur sol élastique</a></li><li><a href="../../fr/manuel/24-pont-a-haubans.html"><span class="n">24</span>Pont à haubans</a></li></ol><div class="partie">Exemples d'application</div><ol><li><a href="../../fr/manuel/25-console-de-timoshenko.html"><span class="n">25</span>Console de Timoshenko</a></li><li><a href="../../fr/manuel/26-poutre-encastree-sur-appui-intermediaire.html"><span class="n">26</span>Poutre encastrée sur appui intermédiaire</a></li><li><a href="../../fr/manuel/27-portique-deux-fois-hyperstatique.html"><span class="n">27</span>Portique deux fois hyperstatique</a></li><li><a href="../../fr/manuel/28-cadre-en-l-soumis-a-un-gradient-thermique.html"><span class="n">28</span>Cadre en L soumis à un gradient thermique</a></li><li><a href="../../fr/manuel/29-treillis-plan-articule.html"><span class="n">29</span>Treillis plan articulé</a></li><li><a href="../../fr/manuel/30-fils-suspendus-sous-action-thermique.html"><span class="n">30</span>Fils suspendus sous action thermique</a></li><li><a href="../../fr/manuel/31-longrine-sur-sol-elastique-chargee-a-son-extremite.html"><span class="n">31</span>Longrine sur sol élastique chargée à son extrémité</a></li><li><a href="../../fr/manuel/32-flambement-d-une-colonne-telescopique.html"><span class="n">32</span>Flambement d'une colonne télescopique</a></li><li><a href="../../fr/manuel/33-elastica-d-un-mat-comprime.html"><span class="n">33</span>Élastica d'un mât comprimé</a></li><li><a href="../../fr/manuel/34-frequences-propres-d-une-poutre-portant-une-annexe.html"><span class="n">34</span>Fréquences propres d'une poutre portant une annexe</a></li><li><a href="../../fr/manuel/35-treillis-de-sierpinski.html"><span class="n">35</span>Treillis de Sierpiński</a></li></ol><div class="partie">Annexes</div><ol><li><a href="../../fr/manuel/a-principes-de-calcul.html"><span class="n">A</span>Principes de calcul</a></li><li><a href="../../fr/manuel/b-formats-des-resultats.html"><span class="n">B</span>Formats des résultats</a></li><li><a href="../../fr/manuel/c-fonctionnalites-en-attente-d-interface-python.html"><span class="n">C</span>Fonctionnalités en attente d'interface Python</a></li></ol></nav><main><h1 class="chapitre" id="c2"><span class="chap-label">Chapitre 2 </span><span class="chap-titre">Installation</span></h1>
+<!doctype html><html lang="fr"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width, initial-scale=1"/><title>Installation — Manuel d&#x27;utilisation de l&#x27;API Python — keta</title><meta name="description" content="Le module Python keta est une extension compilée : le noyau de calcul, écrit en C++, est livré avec sa liaison Python dans un même paquet. Il s&#x27;installe de …"/><link rel="canonical" href="https://pavlishenku.github.io/keta/fr/manuel/02-installation.html"/><link rel="alternate" hreflang="fr" href="https://pavlishenku.github.io/keta/fr/manuel/02-installation.html"/><link rel="alternate" hreflang="en" href="https://pavlishenku.github.io/keta/en/manual/02-installation.html"/><link rel="stylesheet" href="../../assets/fonts.css"/><link rel="stylesheet" href="../../assets/katex/katex.min.css"/><link rel="stylesheet" href="../../assets/site.css"/></head><body><header class="bandeau"><div class="bandeau-int"><a class="nom" href="../../fr/index.html">keta</a><nav><a href="../../fr/index.html">Accueil</a><a href="../../fr/manuel/index.html" class="actif">Manuel d'utilisation</a><a href="../../fr/principes/index.html">Principes de calcul</a><a href="../../fr/manuel/commandes.html">Aide-mémoire</a></nav><span class="langue"><b>FR</b> · <a href="../../en/manual/02-installation.html" hreflang="en">English</a></span></div></header><div class="cadre"><nav class="table-nav"><div class="doc"><a href="../../fr/manuel/index.html">Manuel d'utilisation de l'API Python</a></div><div class="partie">Présentation et installation</div><ol><li><a href="../../fr/manuel/01-presentation-de-keta.html"><span class="n">1</span>Présentation de keta</a></li><li class="courant"><a href="../../fr/manuel/02-installation.html"><span class="n">2</span>Installation</a><ol class="sections"><li><a href="#s2.1"><span class="n">2.1</span>Principe</a></li><li><a href="#s2.2"><span class="n">2.2</span>Installation par pip</a></li><li><a href="#s2.3"><span class="n">2.3</span>Construction depuis le dépôt</a></li><li><a href="#s2.4"><span class="n">2.4</span>Éditeur de code</a></li><li><a href="#s2.5"><span class="n">2.5</span>Vérification de l'installation</a></li><li><a href="#s2.6"><span class="n">2.6</span>Paramètres d'exécution</a></li><li><a href="#s2.7"><span class="n">2.7</span>Reconstruction de ce manuel</a></li></ol></li><li><a href="../../fr/manuel/03-unites-reperes-et-conventions-de-signe.html"><span class="n">3</span>Unités, repères et conventions de signe</a></li><li><a href="../../fr/manuel/04-organisation-d-un-calcul.html"><span class="n">4</span>Organisation d'un calcul</a></li></ol><div class="partie">Description des commandes</div><ol><li><a href="../../fr/manuel/05-commandes-generales.html"><span class="n">5</span>Commandes générales</a></li><li><a href="../../fr/manuel/06-description-de-la-geometrie.html"><span class="n">6</span>Description de la géométrie</a></li><li><a href="../../fr/manuel/07-materiaux.html"><span class="n">7</span>Matériaux</a></li><li><a href="../../fr/manuel/08-precontrainte.html"><span class="n">8</span>Précontrainte</a></li><li><a href="../../fr/manuel/09-activation-selective.html"><span class="n">9</span>Activation sélective</a></li><li><a href="../../fr/manuel/10-domaine-d-etude.html"><span class="n">10</span>Domaine d'étude</a></li><li><a href="../../fr/manuel/11-chargements-fixes.html"><span class="n">11</span>Chargements fixes</a></li><li><a href="../../fr/manuel/12-charges-d-exploitation.html"><span class="n">12</span>Charges d'exploitation</a></li><li><a href="../../fr/manuel/13-phasage-de-construction.html"><span class="n">13</span>Phasage de construction</a></li><li><a href="../../fr/manuel/14-dynamique.html"><span class="n">14</span>Dynamique</a></li><li><a href="../../fr/manuel/15-vent.html"><span class="n">15</span>Vent</a></li><li><a href="../../fr/manuel/16-flambement-et-non-linearite-geometrique.html"><span class="n">16</span>Flambement et non-linéarité géométrique</a></li><li><a href="../../fr/manuel/17-liaisons-non-lineaires-sols-et-materiaux-non-lineaires.html"><span class="n">17</span>Liaisons non linéaires, sols et matériaux non linéaires</a></li><li><a href="../../fr/manuel/18-calcul-au-feu.html"><span class="n">18</span>Calcul au feu</a></li><li><a href="../../fr/manuel/19-enveloppes-et-combinaisons.html"><span class="n">19</span>Enveloppes et combinaisons</a></li><li><a href="../../fr/manuel/20-rappel-des-donnees-et-edition-des-resultats.html"><span class="n">20</span>Rappel des données et édition des résultats</a></li><li><a href="../../fr/manuel/21-programmation-des-donnees.html"><span class="n">21</span>Programmation des données</a></li><li><a href="../../fr/manuel/22-outils-de-verification-de-sections.html"><span class="n">22</span>Outils de vérification de sections</a></li></ol><div class="partie">Exemples complets commentés</div><ol><li><a href="../../fr/manuel/23-cadre-ferme-sur-sol-elastique.html"><span class="n">23</span>Cadre fermé sur sol élastique</a></li><li><a href="../../fr/manuel/24-pont-a-haubans.html"><span class="n">24</span>Pont à haubans</a></li></ol><div class="partie">Exemples d'application</div><ol><li><a href="../../fr/manuel/25-console-de-timoshenko.html"><span class="n">25</span>Console de Timoshenko</a></li><li><a href="../../fr/manuel/26-poutre-encastree-sur-appui-intermediaire.html"><span class="n">26</span>Poutre encastrée sur appui intermédiaire</a></li><li><a href="../../fr/manuel/27-portique-deux-fois-hyperstatique.html"><span class="n">27</span>Portique deux fois hyperstatique</a></li><li><a href="../../fr/manuel/28-cadre-en-l-soumis-a-un-gradient-thermique.html"><span class="n">28</span>Cadre en L soumis à un gradient thermique</a></li><li><a href="../../fr/manuel/29-treillis-plan-articule.html"><span class="n">29</span>Treillis plan articulé</a></li><li><a href="../../fr/manuel/30-fils-suspendus-sous-action-thermique.html"><span class="n">30</span>Fils suspendus sous action thermique</a></li><li><a href="../../fr/manuel/31-longrine-sur-sol-elastique-chargee-a-son-extremite.html"><span class="n">31</span>Longrine sur sol élastique chargée à son extrémité</a></li><li><a href="../../fr/manuel/32-flambement-d-une-colonne-telescopique.html"><span class="n">32</span>Flambement d'une colonne télescopique</a></li><li><a href="../../fr/manuel/33-elastica-d-un-mat-comprime.html"><span class="n">33</span>Élastica d'un mât comprimé</a></li><li><a href="../../fr/manuel/34-frequences-propres-d-une-poutre-portant-une-annexe.html"><span class="n">34</span>Fréquences propres d'une poutre portant une annexe</a></li><li><a href="../../fr/manuel/35-treillis-de-sierpinski.html"><span class="n">35</span>Treillis de Sierpiński</a></li></ol><div class="partie">Annexes</div><ol><li><a href="../../fr/manuel/a-principes-de-calcul.html"><span class="n">A</span>Principes de calcul</a></li><li><a href="../../fr/manuel/b-formats-des-resultats.html"><span class="n">B</span>Formats des résultats</a></li><li><a href="../../fr/manuel/c-fonctionnalites-en-attente-d-interface-python.html"><span class="n">C</span>Fonctionnalités en attente d'interface Python</a></li><li><a href="../../fr/manuel/d-passer-de-la-1-0-a-la-2-0.html"><span class="n">D</span>Passer de la 1.0 à la 2.0</a></li></ol></nav><main><h1 class="chapitre" id="c2"><span class="chap-label">Chapitre 2 </span><span class="chap-titre">Installation</span></h1>
 
 <h2 id="s2.1"><span class="num">2.1</span> Principe<a class="ancre" href="#s2.1" aria-hidden="true">#</a></h2>
 <p>Le module Python <code>keta</code> est une extension compilée : le noyau de calcul, écrit en C++,
 est livré avec sa liaison Python dans un même paquet. Il s'installe de trois façons, de la
 plus simple à la plus complète : une roue précompilée (fichier <code>.whl</code>), l'archive source
 compilée par <code>pip</code>, ou la construction directe depuis le dépôt.</p>
-<p>Le paquet ne dépend d'aucune autre bibliothèque Python ; il s'utilise avec Python 3.10 ou plus
-récent, sous Windows, Linux ou macOS.</p>
+<p>Le paquet s'utilise avec Python 3.11 ou plus récent, sous Windows, Linux ou macOS. Il dépend de
+<b>numpy</b>, installé avec lui par <code>pip</code> : les efforts aux sections d'étude et les séries
+de résultats sont des tableaux numpy. <b>pandas</b> est facultatif : seules les méthodes
+<code>to_frame</code> et <code>…_frame</code>, qui rendent des tableaux de données (chapitre 21),
+l'importent (<code>pip install pandas</code>).</p>
 
 <h2 id="s2.2"><span class="num">2.2</span> Installation par pip<a class="ancre" href="#s2.2" aria-hidden="true">#</a></h2>
 <h3 id="s2.2.1"><span class="num">2.2.1</span> Roue précompilée<a class="ancre" href="#s2.2.1" aria-hidden="true">#</a></h3>
@@ -15,28 +18,29 @@ Il est conseillé de travailler dans un environnement virtuel propre au projet :
 <pre class="court">python -m venv .venv
 .venv\Scripts\activate            (Windows)
 source .venv/bin/activate         (Linux, macOS)
-pip install keta-1.0.0-cp313-cp313-win_amd64.whl</pre>
+pip install keta-2.0.0-cp313-cp313-win_amd64.whl</pre>
 <p>Le nom du fichier indique la version de Python (<code>cp313</code> : Python 3.13) et la
-plateforme (<code>win_amd64</code>, <code>manylinux</code>, <code>macosx</code>). Les roues sont produites
-pour chaque version publiée par l'intégration continue du dépôt ; le répertoire <code>dist</code>
-des sources reçoit, pour chaque version, celle de Windows.</p>
+plateforme (<code>win_amd64</code>, <code>manylinux</code>, <code>macosx</code>). Des roues sont produites
+pour Linux et pour Windows à chaque version publiée ; sur un autre système, ou pour une autre
+version de Python, <code>pip</code> compile l'archive source (paragraphe suivant).</p>
 <h3 id="s2.2.2"><span class="num">2.2.2</span> Archive source<a class="ancre" href="#s2.2.2" aria-hidden="true">#</a></h3>
 <p>À défaut de roue, <code>pip</code> compile le paquet lui-même à partir de l'archive source ou du
 dépôt ; il télécharge CMake et Ninja s'il le faut. Il suffit d'un compilateur C++20 : sous Windows,
 les « Build Tools » de Visual Studio 2022 (charge de travail « Développement Desktop en C++ ») ; sous
 Linux, GCC 13 ou plus récent.</p>
-<pre class="court">pip install keta-1.0.0.tar.gz        (archive source)
+<pre class="court">pip install keta-2.0.0.tar.gz        (archive source)
 pip install .                       (à la racine du dépôt)</pre>
 <p>La compilation complète du noyau demande de dix à vingt minutes.</p>
 
 <h2 id="s2.3"><span class="num">2.3</span> Construction depuis le dépôt<a class="ancre" href="#s2.3" aria-hidden="true">#</a></h2>
 <p>Pour suivre le développement ou exécuter les tests, on construit le module avec CMake :</p>
 <pre class="court">cmake -S . -B build -G Ninja
-cmake --build build --target _keta</pre>
-<p>La construction écrit le paquet dans <code>build/python/keta</code>. On le rend visible de Python
-par la variable <code>PYTHONPATH</code> :</p>
+cmake --build build --target keta_python</pre>
+<p>La construction écrit le paquet dans <code>build/python/keta</code>. On le rend visible de
+Python par la variable <code>PYTHONPATH</code> (numpy doit être installé dans l'interpréteur
+utilisé) :</p>
 <pre class="court">export PYTHONPATH=/chemin/vers/keta/build/python      (Linux, macOS)
-set PYTHONPATH=C:\chemin\vers\keta\build\python       (Windows)
+set PYTHONPATH=C:\chemin\vers\keta\build\python        (Windows)
 python -c "import keta; print(keta.__version__)"</pre>
 <div class="tableau"><table class="simple">
 <thead><tr><th>Option CMake</th><th>Défaut</th><th>Effet</th></tr></thead>
@@ -51,9 +55,12 @@ le nom de la bibliothèque porte cette version (par exemple
 <code>_keta.cpython-313-x86_64-linux-gnu.so</code> ou <code>_keta.cp313-win_amd64.pyd</code>).</p></div>
 
 <h2 id="s2.4"><span class="num">2.4</span> Éditeur de code<a class="ancre" href="#s2.4" aria-hidden="true">#</a></h2>
-<p>Le paquet contient la description complète de ses types (fichiers <code>.pyi</code>) : un éditeur
-comme Visual Studio Code, avec l'extension Python, propose donc la complétion des méthodes, affiche
-leur documentation au survol et signale les arguments mal nommés avant toute exécution.</p>
+<p>Le paquet est entièrement annoté (il porte le marqueur <code>py.typed</code>) : un éditeur comme
+Visual Studio Code, avec l'extension Python, propose donc la complétion des méthodes des
+collections, des cas et des résultats, affiche leur documentation au survol et signale avant toute
+exécution les arguments mal nommés et les entités d'une autre sorte (une section passée à la place
+d'un matériau). Un contrôleur de types comme mypy fait les mêmes vérifications sur un script
+entier.</p>
 
 <h2 id="s2.5"><span class="num">2.5</span> Vérification de l'installation<a class="ancre" href="#s2.5" aria-hidden="true">#</a></h2>
 <p>Les exemples de ce manuel servent à vérifier l'installation. Le script suivant
@@ -65,33 +72,33 @@ d'exemples conformes et renvoie un code de sortie nul si tous le sont. Un écart
 forme d'une différence ligne à ligne.</p>
 <p>Le plus petit calcul possible confirme le bon fonctionnement du module :</p>
 <div class="exemple"><div class="ex-tete"><span>Exemple</span><code>examples/manuel/ex_console.py</code></div><pre class="code"><span class="co"># Premier calcul : console en acier IPE 300 de 4 m chargée en bout.</span>
-<span class="kw">import</span> json
 <span class="kw">import</span> keta
+<span class="kw">from</span> keta.units <span class="kw">import</span> kN, kNm, mm
 
 m = keta.<span class="fn">Model</span>()
-a = m.<span class="fn">add_node</span>(<span class="nu">0.0</span>, <span class="nu">0.0</span>, <span class="nu">0.0</span>)            <span class="co"># encastrement</span>
-b = m.<span class="fn">add_node</span>(<span class="nu">4.0</span>, <span class="nu">0.0</span>, <span class="nu">0.0</span>)            <span class="co"># extrémité libre</span>
-acier = m.<span class="fn">steel</span>()                        <span class="co"># E = 210 GPa, nu = 0,3</span>
-ipe = m.<span class="fn">add_section</span>(<span class="st">&quot;IPE300&quot;</span>)
-poutre = m.<span class="fn">add_beam</span>(a, b, section=ipe, material=acier)
-m.<span class="fn">fix</span>(a)
-m.<span class="fn">add_point_load</span>(b, fz=-<span class="nu">10e3</span>)            <span class="co"># 10 kN vers le bas (cas 1)</span>
+a = m.nodes.<span class="fn">add</span>(<span class="nu">0.0</span>, <span class="nu">0.0</span>, <span class="nu">0.0</span>)           <span class="co"># encastrement</span>
+b = m.nodes.<span class="fn">add</span>(<span class="nu">4.0</span>, <span class="nu">0.0</span>, <span class="nu">0.0</span>)           <span class="co"># extrémité libre</span>
+acier = m.materials.<span class="fn">steel</span>()              <span class="co"># E = 210 GPa, nu = 0,3</span>
+ipe = m.sections.<span class="fn">catalog</span>(<span class="st">&quot;IPE300&quot;</span>)
+poutre = m.bars.<span class="fn">add</span>(a, b, section=ipe, material=acier)
+m.supports.<span class="fn">fix</span>(a)
+P = m.cases.<span class="fn">add</span>(<span class="st">&quot;P&quot;</span>, kind=<span class="st">&quot;variable&quot;</span>)    <span class="co"># un cas se crée avec sa nature</span>
+P.<span class="fn">point</span>(b, fz=-<span class="nu">10</span> * kN)                  <span class="co"># 10 kN vers le bas</span>
 
-res = m.<span class="fn">analyze</span>()
-cas = res.<span class="fn">case</span>(<span class="nu">1</span>)
-ux, uy, uz, rx, ry, rz = cas.<span class="fn">displacement</span>(b)
-<span class="bi">print</span>(<span class="st">f&quot;</span><span class="st">flèche en bout     uz = </span>{uz * <span class="nu">1e3</span>:<span class="st">.4f</span>}<span class="st"> mm</span><span class="st">&quot;</span>)
-<span class="bi">print</span>(<span class="st">f&quot;</span><span class="st">rotation en bout   ry = </span>{ry * <span class="nu">1e3</span>:<span class="st">.4f</span>}<span class="st"> mrad</span><span class="st">&quot;</span>)
-noeud, (fx, fy, fz, mx, my, mz) = cas.<span class="fn">reactions</span>()[<span class="nu">0</span>]
-<span class="bi">print</span>(<span class="st">f&quot;</span><span class="st">réaction au noeud </span>{noeud}<span class="st"> : Fz = </span>{fz / <span class="nu">1e3</span>:<span class="st">.3f</span>}<span class="st"> kN, My = </span>{my / <span class="nu">1e3</span>:<span class="st">.3f</span>}<span class="st"> kN.m</span><span class="st">&quot;</span>)
+r = m.<span class="fn">analyze</span>()
+cas = r[P]                               <span class="co"># ou r[&quot;P&quot;]</span>
+d = cas.<span class="fn">displacement</span>(b)
+<span class="bi">print</span>(<span class="st">f&quot;</span><span class="st">flèche en bout     uz = </span>{d.uz / mm:<span class="st">.4f</span>}<span class="st"> mm</span><span class="st">&quot;</span>)
+<span class="bi">print</span>(<span class="st">f&quot;</span><span class="st">rotation en bout   ry = </span>{d.ry * <span class="nu">1e3</span>:<span class="st">.4f</span>}<span class="st"> mrad</span><span class="st">&quot;</span>)
+noeud, R = <span class="bi">next</span>(iter(cas.reactions.<span class="fn">items</span>()))
+<span class="bi">print</span>(<span class="st">f&quot;</span><span class="st">réaction au noeud </span>{noeud.id}<span class="st"> : Fz = </span>{R.fz / kN:<span class="st">.3f</span>}<span class="st"> kN, My = </span>{R.my / kNm:<span class="st">.3f</span>}<span class="st"> kN.m</span><span class="st">&quot;</span>)
 
 <span class="co"># Contrôle : flexion + effort tranchant (poutre de Timoshenko), avec les</span>
-<span class="co"># caractéristiques effectivement retenues pour la section (modèle JSON)</span>
-p = json.<span class="fn">loads</span>(m.<span class="fn">to_json</span>())[<span class="st">&quot;sections&quot;</span>][<span class="nu">0</span>][<span class="st">&quot;props&quot;</span>]
+<span class="co"># caractéristiques effectivement retenues pour la section (lues sur l&#x27;entité)</span>
 E, G = <span class="nu">210e9</span>, <span class="nu">210e9</span> / (<span class="nu">2</span> * <span class="nu">1.3</span>)
-w = -<span class="nu">10e3</span> * <span class="nu">4.0</span>**<span class="nu">3</span> / (<span class="nu">3</span> * E * p[<span class="st">&quot;Iy&quot;</span>]) - <span class="nu">10e3</span> * <span class="nu">4.0</span> / (G * p[<span class="st">&quot;Avz&quot;</span>])
-<span class="bi">print</span>(<span class="st">f&quot;</span><span class="st">forme fermée       uz = </span>{w * <span class="nu">1e3</span>:<span class="st">.4f</span>}<span class="st"> mm</span><span class="st">&quot;</span>)
-<span class="kw">assert</span> <span class="bi">abs</span>(uz - w) &lt; <span class="nu">1e-9</span> * <span class="bi">abs</span>(w)
+w = -<span class="nu">10e3</span> * <span class="nu">4.0</span>**<span class="nu">3</span> / (<span class="nu">3</span> * E * ipe.Iy) - <span class="nu">10e3</span> * <span class="nu">4.0</span> / (G * ipe.Avz)
+<span class="bi">print</span>(<span class="st">f&quot;</span><span class="st">forme fermée       uz = </span>{w / mm:<span class="st">.4f</span>}<span class="st"> mm</span><span class="st">&quot;</span>)
+<span class="kw">assert</span> <span class="bi">abs</span>(d.uz - w) &lt; <span class="nu">1e-9</span> * <span class="bi">abs</span>(w)
 </pre><div class="ex-sortie-tete">Sortie obtenue</div><pre class="sortie">flèche en bout     uz = -12.3958 mm
 rotation en bout   ry = 4.5590 mrad
 réaction au noeud 1 : Fz = 10.000 kN, My = -40.000 kN.m
@@ -100,12 +107,21 @@ forme fermée       uz = -12.3958 mm
 
 <h2 id="s2.6"><span class="num">2.6</span> Paramètres d'exécution<a class="ancre" href="#s2.6" aria-hidden="true">#</a></h2>
 <p>La factorisation des grands systèmes peut être répartie sur plusieurs cœurs de calcul. Le
-nombre de fils d'exécution est un réglage global du processus :</p>
-<div class="cmd" id="k2"><div class="cmd-tag">Syntaxe</div><pre>keta.<b>set_solver_threads</b>(n)
-keta.solver_threads()  →  int</pre></div>
-<div class="tableau"><table class='params'><thead><tr><th>Paramètre</th><th>Unité</th><th>Défaut</th><th>Signification</th></tr></thead><tbody><tr><td class='pn'><code>n</code></td><td class='pu'>—</td><td class='pd'>1</td><td>nombre de fils de la factorisation supernodale : 1 = séquentiel, 0 = tous les cœurs disponibles</td></tr></tbody></table></div>
-<p>Les résultats sont identiques bit pour bit quel que soit le nombre de fils. Le parallélisme
-n'est utile que pour les modèles de grande taille.</p>
+nombre de fils d'exécution n'est pas un réglage global du processus : il se donne à l'appel d'un
+calcul par l'argument <code>threads=</code>, ou pour un bloc d'instructions par le gestionnaire de
+contexte <code>keta.options</code> :</p>
+<div class="cmd" id="k2"><div class="cmd-tag">Syntaxe</div><pre>m.<b>analyze</b>(stations=11, *, threads=None)  →  Results
+with keta.options(threads=n): …
+keta.options.threads  →  int | None</pre></div>
+<div class="tableau"><table class='params'><thead><tr><th>Paramètre</th><th>Unité</th><th>Défaut</th><th>Signification</th></tr></thead><tbody><tr><td class='pn'><code>threads</code></td><td class='pu'>—</td><td class='pd'>None</td><td>nombre de fils de la factorisation supernodale de cet appel : 1 = séquentiel, 0 = tous les cœurs disponibles ; None : la valeur du bloc <code>keta.options</code> englobant, sinon séquentiel</td></tr><tr><td class='pn'><code>n</code></td><td class='pu'>—</td><td class='pd'>—</td><td>nombre de fils des calculs lancés dans le bloc <code>with</code> (même convention)</td></tr></tbody></table></div>
+<pre class="court">with keta.options(threads=4):
+    r = m.analyze()                      # 4 fils
+    modes = m.dynamics.modal(n_modes=10) # 4 fils
+r = m.analyze(threads=0)                 # tous les cœurs, pour cet appel seulement</pre>
+<p>La valeur donnée à l'appel l'emporte sur celle du bloc ; hors de tout bloc et sans argument, le
+calcul est séquentiel. <code>keta.options.threads</code> lit la valeur du bloc courant. Les
+résultats sont identiques bit pour bit quel que soit le nombre de fils. Le parallélisme n'est utile
+que pour les modèles de grande taille.</p>
 
 <h2 id="s2.7"><span class="num">2.7</span> Reconstruction de ce manuel<a class="ancre" href="#s2.7" aria-hidden="true">#</a></h2>
 <p>Le présent document est produit à partir de ses sources HTML par :</p>

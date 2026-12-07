@@ -3,22 +3,25 @@
 # by the length defect of a prop.
 import math
 import keta
+from keta.params import Target
+from keta.units import kN_m
 
 m = keta.Model()
-mat = m.add_material(e=2e11, nu=0.3, rho=0.0)
-deck = m.add_section_props(sx=0.01, iy=0.04, iz=0.04, ix=0.01)           # EA = 2e9 N
-n = [m.add_node(i * 1.0, 0, 0) for i in range(21)]
-for i in range(20):
-    m.add_udl(m.add_beam(n[i], n[i + 1], deck, mat), wz=-2e4, case=1)
-m.add_support(n[0], dx=True, dy=True, dz=True, rx=True)
-m.add_support(n[20], dy=True, dz=True, rx=True)
-pylon = m.add_node(0, 0, 10)
-m.fix(pylon)
-stay = m.add_cable(pylon, n[10], ea=1e8, w=0.0, h=1e5)                   # unstressed length: the unknown
+mat = m.materials.add(E=2e11, nu=0.3, rho=0.0)
+deck = m.sections.props(A=0.01, Iy=0.04, Iz=0.04, J=0.01)               # EA = 2e9 N
+beam = m.bars.line((0, 0, 0), (20, 0, 0), n=20, section=deck, material=mat)
+n = beam.nodes
+q = m.cases.add("q", kind="permanent")
+q.udl(beam.bars, wz=-20 * kN_m)
+m.supports.add(n[0], block="dx dy dz rx")
+m.supports.add(n[20], block="dy dz rx")
+pylon = m.nodes.add(0, 0, 10)
+m.supports.fix(pylon)
+stay = m.cables.add(pylon, n[10], ea=1e8, w=0.0, h=1e5)                 # unstressed length: the unknown
 
-r = m.tune_cables(1, [stay], [dict(id=n[10], comp=2, value=0.0)], tol=1e-10)
+r = m.cables.tune(q, unknowns=[stay], targets=[Target(n[10], "dz", 0.0)], tol=1e-10)
 F = 5 * 2e4 * 20 / 8
 H = F / (1 + F / 2e9)
-print(f"L0 of the stay {r['x'][0]:.6f} m in {r['iterations']} iterations; midspan deflection "
-      f"{r['displacement'][n[10]][2] * 1e3:.2e} mm")
+print(f"L0 of the stay {r.x[0]:.6f} m in {r.iterations} iterations; midspan deflection "
+      f"{r.displacement[n[10]].uz * 1e3:.2e} mm")
 print(f"by hand: vertical force 5qL/8 = {F / 1e3:.1f} kN, tension {math.hypot(H, F) / 1e3:.2f} kN")

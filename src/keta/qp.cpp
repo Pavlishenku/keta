@@ -17,10 +17,9 @@ QpResult solve_qp(const MatX& G, const VecX& a, const MatX& E, const VecX& e, co
   require(L.info() == Eigen::Success, "qp: G must be symmetric positive definite");
   const Eigen::Index me = E.rows(), mi = I.rows();
   VecX x = -L.solve(a);
-  std::vector<int> act;  // >= 0: inequality; < 0: equality -(k + 1)
+  std::vector<int> act;
   std::vector<double> u;
   auto normal = [&](int c) -> VecX { return c < 0 ? VecX(E.row(-c - 1).transpose()) : VecX(I.row(c).transpose()); };
-  // primal step z = H n and dual step r = N* n for the active set
   auto directions = [&](const VecX& np, VecX& z, VecX& r, VecX& Gn) {
     Gn = L.solve(np);
     const Eigen::Index q = static_cast<Eigen::Index>(act.size());
@@ -44,7 +43,6 @@ QpResult solve_qp(const MatX& G, const VecX& a, const MatX& E, const VecX& e, co
     for (std::size_t k = 0; k < u.size(); ++k) u[k] -= t * r(static_cast<Eigen::Index>(k));
   };
   QpResult out;
-  // the equalities first (their multipliers are free)
   for (Eigen::Index k = 0; k < me; ++k) {
     const VecX np = E.row(k).transpose();
     VecX z, r, Gn;
@@ -61,7 +59,6 @@ QpResult solve_qp(const MatX& G, const VecX& a, const MatX& E, const VecX& e, co
   const int max_it = 50 * static_cast<int>(me + mi + n) + 100;
   for (int it = 0;; ++it) {
     require(it < max_it, "qp: no termination (degenerate constraints)");
-    // the most violated inequality, measured along its normal
     int p = -1;
     double worst = 0;
     for (Eigen::Index j = 0; j < mi; ++j) {
@@ -85,7 +82,6 @@ QpResult solve_qp(const MatX& G, const VecX& a, const MatX& E, const VecX& e, co
       require(inner < max_it, "qp: no termination (degenerate constraints)");
       VecX z, r, Gn;
       directions(np, z, r, Gn);
-      // the dual blocking: an active inequality whose multiplier reaches 0
       double t1 = std::numeric_limits<double>::infinity();
       std::size_t kdrop = 0;
       for (std::size_t k = 0; k < act.size(); ++k)
@@ -98,7 +94,6 @@ QpResult solve_qp(const MatX& G, const VecX& a, const MatX& E, const VecX& e, co
         }
       ++out.iterations;
       if (z.norm() <= 1e-12 * Gn.norm()) {
-        // n_p depends on the active normals: a pure dual step
         require(std::isfinite(t1), "qp: infeasible constraints");
         step_dual(r, t1);
         up += t1;
@@ -133,4 +128,4 @@ QpResult solve_qp(const MatX& G, const VecX& a, const MatX& E, const VecX& e, co
   return out;
 }
 
-}  // namespace keta
+}

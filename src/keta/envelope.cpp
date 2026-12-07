@@ -18,7 +18,6 @@ void check_shapes(const std::vector<const CaseResult*>& sources) {
   }
 }
 
-// Generic per-scalar envelope: value_of(src) -> scalar; returns (lo, hi, src_lo, src_hi).
 template <class F>
 void env_scalar(std::size_t n, F&& value_of, double& lo, double& hi, unsigned& slo,
                 unsigned& shi) {
@@ -48,7 +47,7 @@ Envelope envelope_impl(std::size_t n, const CaseResult& shape,
     if (plain) return accessor(*(*plain)[i]);
     const FactoredSource& fs = (*factored)[i];
     double v = accessor(*fs.result);
-    return v;  // factoring handled by caller wrappers below
+    return v;
   };
   (void)value;
 
@@ -64,7 +63,6 @@ Envelope envelope_impl(std::size_t n, const CaseResult& shape,
         },
         lo, hi, slo, shi);
     if (factored) {
-      // corner rule: choose c per source term-by-term
       double lo2 = 0, hi2 = 0;
       unsigned l2 = 0, h2 = 0;
       env_scalar(
@@ -163,9 +161,6 @@ Envelope envelope_impl(std::size_t n, const CaseResult& shape,
     }
   }
 
-  // Facet shells: the 8 tensor components PLUS m1/m2/n1/n2 are enveloped as
-  // INDEPENDENT scalars (a design check reads each bound on its own). The
-  // per-case principal ANGLES have no meaning on a bound, so they are zeroed.
   env.lo.shell_src.assign(a.shells.size(), ShellSrc{});
   env.hi.shell_src.assign(a.shells.size(), ShellSrc{});
   for (std::size_t s = 0; s < a.shells.size(); ++s) {
@@ -214,7 +209,7 @@ Envelope envelope_impl(std::size_t n, const CaseResult& shape,
   return env;
 }
 
-}  // namespace
+}
 
 Envelope envelope(const std::vector<const CaseResult*>& sources) {
   check_shapes(sources);
@@ -275,4 +270,4 @@ Concomitant envelope_concomitant(const std::vector<const CaseResult*>& sources,
   return c;
 }
 
-}  // namespace keta
+}

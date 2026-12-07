@@ -44,4 +44,4 @@ InfluenceSurface separable_surface(const InfluenceLine& il, const std::vector<do
   return s;
 }
 
-}  // namespace keta
+}

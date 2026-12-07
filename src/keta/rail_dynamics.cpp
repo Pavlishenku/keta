@@ -6,7 +6,6 @@
 namespace keta {
 
 ConvoyPattern rail_hslm_a(int train) {
-  // EN 1991-2 Table 6.3: N, D [m], d [m], P [kN]
   static const double tab[10][4] = {{18, 18, 2.0, 170}, {17, 19, 3.5, 200}, {16, 20, 2.0, 180}, {15, 21, 3.0, 190},
                                     {14, 22, 2.0, 170}, {13, 23, 2.0, 180}, {13, 24, 2.0, 190}, {12, 25, 2.5, 190},
                                     {11, 26, 2.0, 210}, {11, 27, 2.0, 210}};
@@ -27,20 +26,17 @@ ConvoyPattern rail_hslm_a(int train) {
   return c;
 }
 
-
 namespace {
-// one bar of the path: s in [s0, s0 + L], the modal force of a unit load
-// at the four sample abscissas (Lagrange-cubic in the path abscissa)
 struct PathBar {
   double s0 = 0, L = 0;
-  std::array<VecX, 4> g;  // per sample t = 0, 1/3, 2/3, 1: modal forces
+  std::array<VecX, 4> g;
 };
 
 struct SweepContext {
   int nm = 0;
   std::vector<PathBar> bars;
   double path_len = 0;
-  MatX phi;  // observed DOFs x modes
+  MatX phi;
   double wmax = 0;
   std::vector<double> zeta;
 
@@ -94,8 +90,6 @@ struct SweepContext {
           opt.damping.zeta_for(modal.omegas[static_cast<std::size_t>(n)], static_cast<std::size_t>(n));
   }
 
-  // the modal forces of a unit load at s and their first and second
-  // derivatives along the path (zero off the path)
   bool shape(double s, VecX& g, VecX* g1 = nullptr, VecX* g2 = nullptr) const {
     g.setZero(nm);
     if (g1) g1->setZero(nm);
@@ -108,7 +102,6 @@ struct SweepContext {
     const double T[4] = {0, 1.0 / 3, 2.0 / 3, 1};
     for (int i = 0; i < 4; ++i) {
       double den = 1;
-      // l_i(t) = prod_{j != i} (t - T_j) / (T_i - T_j), with its derivatives
       double a[3];
       int m = 0;
       for (int j = 0; j < 4; ++j)
@@ -170,7 +163,7 @@ RailSweepPoint new_point(double v, std::size_t no) {
   pt.a_max.assign(no, 0.0);
   return pt;
 }
-}  // namespace
+}
 
 RailSweepResult rail_speed_sweep(const Model& model, const ModalResults& modal, const std::vector<Id>& path_bars,
                                  const ConvoyPattern& train, const Vec3& dir, const RailSweepOptions& opt) {
@@ -185,7 +178,11 @@ RailSweepResult rail_speed_sweep(const Model& model, const ModalResults& modal, 
   const double train_len = off_max - off_min;
   RailSweepResult out = static_envelope(model, path_bars, train, dir, opt);
   VecX g(nm);
+  std::size_t speed_k = 0;
   for (double v : opt.speeds) {
+    hooks_check(opt.hooks);
+    hooks_report(opt.hooks, double(speed_k) / double(opt.speeds.size()),
+                 "speed " + std::to_string(++speed_k) + "/" + std::to_string(opt.speeds.size()));
     require(v > 0, "rail sweep: speeds > 0");
     const double T = (cx.path_len + train_len) / v + opt.free_time;
     double dt = std::min(2 * kPi / cx.wmax / opt.steps_per_period, opt.max_travel / v);
@@ -214,6 +211,7 @@ RailSweepResult rail_speed_sweep(const Model& model, const ModalResults& modal, 
     }
     finish(out, std::move(pt));
   }
+  hooks_report(opt.hooks, 1.0, "done");
   return out;
 }
 
@@ -235,13 +233,16 @@ RailSweepResult rail_speed_sweep_vbi(const Model& model, const ModalResults& mod
   RailSweepResult out = static_envelope(model, path_bars, weights, dir, opt);
   double wveh = 0;
   for (const SprungAxle& a : train.axles) wveh = std::max(wveh, std::sqrt(a.k / a.m_body));
+  std::size_t speed_k = 0;
   for (double v : opt.speeds) {
+    hooks_check(opt.hooks);
+    hooks_report(opt.hooks, double(speed_k) / double(opt.speeds.size()),
+                 "speed " + std::to_string(++speed_k) + "/" + std::to_string(opt.speeds.size()));
     require(v > 0, "rail sweep: speeds > 0");
     const double T = (cx.path_len + train_len) / v + opt.free_time;
     double dt = std::min({2 * kPi / std::max(cx.wmax, wveh) / opt.steps_per_period, opt.max_travel / v});
     const int nsteps = static_cast<int>(std::ceil(T / dt));
     dt = T / nsteps;
-    // state x = [q; y_s], Newmark average acceleration on M x'' + C x' + K x = f
     VecX x = VecX::Zero(n), xd = VecX::Zero(n), xdd = VecX::Zero(n);
     auto system = [&](double t, MatX& M, MatX& C, MatX& K, VecX& f) {
       M = MatX::Zero(n, n);
@@ -262,7 +263,6 @@ RailSweepResult rail_speed_sweep_vbi(const Model& model, const ModalResults& mod
         C(s, s) = a.c;
         K(s, s) = a.k;
         if (!cx.shape(v * t + a.offset - off_max, ph, &p1, &p2)) continue;
-        // deck rows: + phi [m_w y_w'' + c y_w' + k y_w - c y_s' - k y_s] = phi G
         M.topLeftCorner(nm, nm) += a.m_wheel * ph * ph.transpose();
         C.topLeftCorner(nm, nm) += a.c * ph * ph.transpose() + 2 * a.m_wheel * v * ph * p1.transpose();
         K.topLeftCorner(nm, nm) += a.k * ph * ph.transpose() + a.c * v * ph * p1.transpose() +
@@ -270,7 +270,6 @@ RailSweepResult rail_speed_sweep_vbi(const Model& model, const ModalResults& mod
         C.block(0, s, nm, 1) -= a.c * ph;
         K.block(0, s, nm, 1) -= a.k * ph;
         f.head(nm) += (a.m_wheel + a.m_body) * train.g * ph;
-        // sprung row: m_s y_s'' + c (y_s' - y_w') + k (y_s - y_w) = 0
         C.block(s, 0, 1, nm) -= a.c * ph.transpose();
         K.block(s, 0, 1, nm) -= a.k * ph.transpose() + a.c * v * p1.transpose();
       }
@@ -282,7 +281,6 @@ RailSweepResult rail_speed_sweep_vbi(const Model& model, const ModalResults& mod
     RailSweepPoint pt = new_point(v, opt.observe.size());
     for (int i = 1; i <= nsteps; ++i) {
       system(i * dt, M, C, K, f);
-      // x1 = x + dt xd + dt^2/4 (xdd + xdd1), xd1 = xd + dt/2 (xdd + xdd1)
       const VecX xp = x + dt * xd + dt * dt / 4 * xdd, vp = xd + dt / 2 * xdd;
       const MatX A = M + dt / 2 * C + dt * dt / 4 * K;
       const VecX xdd1 = A.partialPivLu().solve(f - C * vp - K * xp);
@@ -293,7 +291,8 @@ RailSweepResult rail_speed_sweep_vbi(const Model& model, const ModalResults& mod
     }
     finish(out, std::move(pt));
   }
+  hooks_report(opt.hooks, 1.0, "done");
   return out;
 }
 
-}  // namespace keta
+}

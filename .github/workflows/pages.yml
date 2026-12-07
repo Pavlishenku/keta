@@ -1,6 +1,3 @@
-# Publishes the documentation site (site/, with the PDF manuals of docs/ in site/pdf/) on
-# GitHub Pages. Manual run only: GitHub > Actions > pages > Run workflow, once the repository
-# serves Pages (Settings > Pages > Source: GitHub Actions).
 name: pages
 
 on:

@@ -5,25 +5,29 @@ a, t, q, E, nu = 6.0, 0.20, 10e3, 30e9, 0.2
 D = E * t**3 / (12 * (1 - nu**2))
 print(f"Navier solution (0.00406 q a^4 / D): {-0.00406 * q * a**4 / D * 1e3:.4f} mm")
 
-def slab(n):                                       # n x n cells, 2 triangles per cell
+def slab(n: int) -> tuple[float, float]:           # n x n cells, 2 triangles per cell
     m = keta.Model()
-    concrete = m.add_material(e=E, nu=nu)
-    g = [[m.add_node(a * i / n, a * j / n, 0.0) for i in range(n + 1)] for j in range(n + 1)]
+    concrete = m.materials.add(E=E, nu=nu)
+    g = [[m.nodes.add(a * i / n, a * j / n, 0.0) for i in range(n + 1)] for j in range(n + 1)]
     for j in range(n):
         for i in range(n):
             n1, n2, n3, n4 = g[j][i], g[j][i + 1], g[j + 1][i + 1], g[j + 1][i]
-            m.add_shell(n1, n2, n3, t, concrete, slab=1)
-            m.add_shell(n1, n3, n4, t, concrete, slab=1)
+            m.shells.add(n1, n2, n3, t=t, material=concrete, slab=1)
+            m.shells.add(n1, n3, n4, t=t, material=concrete, slab=1)
     for j in range(n + 1):
         for i in range(n + 1):
             if i in (0, n) or j in (0, n):
-                m.add_support(g[j][i], dz=True)                 # simple support along the boundary
-    m.add_support(g[0][0], dx=True, dy=True, rz=True)           # restraint of the rigid-body motions
-    m.add_support(g[0][n], dy=True)
-    m.add_surface_pressure(1, qz=-q)                            # vertical pressure (global axes)
+                block = "dz"                                    # simple support along the boundary
+                if (i, j) == (0, 0):
+                    block += " dx dy rz"                        # restraint of the rigid-body motions
+                elif (i, j) == (n, 0):
+                    block += " dy"
+                m.supports.add(g[j][i], block=block)
+    Q = m.cases.add("q", kind="variable")
+    Q.surface_pressure(1, qz=-q)                                # vertical pressure (global axes)
 
-    case_ = m.analyze().case(1)
-    return case_.displacement(g[n // 2][n // 2])[2], case_.sum_reactions()[2]
+    state = m.analyze()[Q]
+    return state.displacement(g[n // 2][n // 2]).uz, state.sum_reactions().fz
 
 for n in (6, 12, 24):
     w, R = slab(n)

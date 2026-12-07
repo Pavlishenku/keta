@@ -14,8 +14,6 @@ namespace {
 
 thread_local bool tl_in_worker = false;
 
-// One job at a time: the calling thread publishes it, the workers and the
-// caller take contiguous chunks of indices from an atomic counter.
 class Pool {
  public:
   explicit Pool(int n) {
@@ -32,11 +30,8 @@ class Pool {
   }
   int size() const { return static_cast<int>(workers_.size()); }
 
-  // Every worker takes part in every job (and the caller too): they draw
-  // chunks of indices from an atomic counter until none is left; the caller
-  // returns once every worker has checked out of the job.
   void run(std::size_t n, const std::function<void(std::size_t)>& body) {
-    std::lock_guard<std::mutex> job_lock(job_mu_);  // one job at a time
+    std::lock_guard<std::mutex> job_lock(job_mu_);
     errs_.assign(n, nullptr);
     {
       std::lock_guard<std::mutex> lk(mu_);
@@ -48,7 +43,7 @@ class Pool {
       ++generation_;
     }
     cv_.notify_all();
-    tl_in_worker = true;  // the caller works too; nested calls run inline
+    tl_in_worker = true;
     work();
     tl_in_worker = false;
     {
@@ -110,7 +105,7 @@ Pool& pool() {
   return p;
 }
 
-}  // namespace
+}
 
 int resolve_threads(int threads) {
   return threads == 0 ? std::max(1, static_cast<int>(std::thread::hardware_concurrency()))
@@ -134,4 +129,4 @@ void parallel_for(std::size_t n, int threads, const std::function<void(std::size
   pool().run(n, body);
 }
 
-}  // namespace keta
+}

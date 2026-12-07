@@ -1,156 +1,64 @@
-"""keta (桁) — bar-structure analysis kernel, scriptable from Python.
+"""keta (桁) 2.0: bar-structure and bridge analysis, scriptable from Python.
 
-The C++ kernel behind a Python scripting surface: a `Model` built call by
-call (keyword arguments with defaults, auto ids) and analyses returning
-result objects::
+A calculation is written like a design note: named objects instead of
+integers, one indexing convention (everything keta numbers starts at 1),
+named and tabular results, codes grouped by domain, errors that say where
+and what to correct. SI units throughout (``keta.units`` writes them
+readably); global Z up::
 
-    import keta as k
+    import keta
+    from keta.units import kN_m
 
-    m = k.Model()
-    a = m.add_node(0, 0, 0)
-    b = m.add_node(6, 0, 0)
-    steel = m.steel()
-    ipe = m.add_section("IPE300")
-    beam = m.add_beam(a, b, section=ipe, material=steel)
-    m.fix(a)
-    m.add_point_load(b, fz=-10_000)
-    r = m.analyze()
-    print(r.case(1).displacement(b))
+    m = keta.Model()
+    line = m.bars.line((0, 0, 0), (70, 0, 0), n=70,
+                       section=m.sections.catalog("HEB600"), material=m.materials.steel())
+    m.supports.add(line.nodes.at(x=0), block="dx dy dz rx rz")
+    for x in (20, 50, 70):
+        m.supports.roller(line.nodes.at(x=x), free="dx ry")
+    G = m.cases.add("G", kind="permanent"); G.self_weight()
+    Q = m.cases.add("Q", kind="variable");  Q.udl(line.bars, wz=-20 * kN_m)
 
-Analyses: linear statics with cases and combinations, linear buckling and
-imperfections, modal, second-order (P-Delta), geometrically nonlinear
-(co-rotational), arc-length continuation and ruin load, elastic-catenary
-cables, harmonic and PSD forced vibration, response spectra. SI units
-throughout (m, N, Pa, kg, rad); results are plain tuples and lists; a missing
-id raises KeyError, a bad argument or a failed analysis ValueError.
-
-Conventions:
-  * default gravity is the standard 9.80665 m/s^2;
-  * catalog profiles carry their root fillets;
-  * the shear areas of the parametric sections are the energy-consistent
-    ones of Saint-Venant flexure for the material's Poisson ratio —
-    `keta.set_shear_areas("shape_factor")` selects the classical shape
-    factors 5/6 (rectangle), 0.9 (circle) for the beams added afterwards;
-  * Model.to_json / Model.from_json use keta's model JSON;
-  * validate() reports the first problem keta's validation finds.
-
-Build: the CMake target `_keta` (Python development files required) writes
-the package to <build>/python/keta; put that directory on PYTHONPATH.
+The compiled extension ``keta._keta`` is private and raw: this package is
+the only public surface.
 """
 
+from __future__ import annotations
+
+import importlib
+from typing import Any
+
 try:
-    from keta._keta import (  # type: ignore[import-not-found]
-        ArcTrace,
-        Buckling,
-        CableStatic,
-        CaseResult,
-        Harmonic,
-        Modal,
-        Model,
-        Nonlinear,
-        Psd,
-        Results,
-        SecondOrder,
-        Spectrum,
-        LinkLawResult,
-        ec4_deflection,
-        ec4_eta_min,
-        ec4_hogging,
-        ec4_sagging,
-        rc_design_section,
-        rc_shell_reinforcement,
-        section_props,
-        set_shear_areas,
-        shear_areas,
-        wood_armer,
-        wood_armer_assess,
-        clark_nielsen,
-        response_spectrum_of,
-        uniaxial_path,
-        annex_a_vehicle,
-        lm2_wheels,
-        combine_extreme,
-        set_solver_threads,
-        solver_threads,
-        hinge_law_at,
-        track_bridge_uic774,
-        soil_ka_rankine,
-        soil_kp_rankine,
-        soil_k0_jaky,
-        soil_ka_coulomb,
-        soil_kp_coulomb,
-        soil_py_soft_clay,
-        soil_py_stiff_clay,
-        soil_py_sand,
-        soil_tz_clay,
-        soil_tz_sand,
-        soil_qz,
-        soil_earth_law,
-        __version__,
-    )
+    from keta import _keta
 except ImportError as exc:  # pragma: no cover
     raise ImportError(
-        "the compiled keta._keta extension is missing — build the CMake target `_keta` "
+        "the compiled keta._keta extension is missing: build the CMake target `keta_python` "
         "and put <build>/python on PYTHONPATH"
     ) from exc
 
-__all__ = [
-    "Model",
-    "Results",
-    "CaseResult",
-    "Buckling",
-    "SecondOrder",
-    "Nonlinear",
-    "ArcTrace",
-    "Modal",
-    "CableStatic",
-    "Harmonic",
-    "Psd",
-    "Spectrum",
-    "LinkLawResult",
-    "rc_design_section",
-    "rc_shell_reinforcement",
-    "ec4_sagging",
-    "ec4_hogging",
-    "ec4_deflection",
-    "ec4_eta_min",
-    "section_props",
-    "set_shear_areas",
-    "shear_areas",
-    "wood_armer",
-    "wood_armer_assess",
-    "clark_nielsen",
-    "response_spectrum_of",
-    "uniaxial_path",
-    "annex_a_vehicle",
-    "lm2_wheels",
-    "combine_extreme",
-    "set_solver_threads",
-    "solver_threads",
-    "hinge_law_at",
-    "track_bridge_uic774",
-    "soil_ka_rankine",
-    "soil_kp_rankine",
-    "soil_k0_jaky",
-    "soil_ka_coulomb",
-    "soil_kp_coulomb",
-    "soil_py_soft_clay",
-    "soil_py_stiff_clay",
-    "soil_py_sand",
-    "soil_tz_clay",
-    "soil_tz_sand",
-    "soil_qz",
-    "soil_earth_law",
-    "__version__",
+from keta import errors, files, kinds, params, units
+from keta._model import Model
+from keta._options import options
+from keta.errors import ConvergenceError, KetaError, MechanismError, ModelError, NotFoundError, UnitWarning
+
+__version__: str = _keta.__version__
+
+_LAZY = ("results", "ec2", "ec3", "ec4", "ec8", "road", "rail", "footbridge", "soil", "fire", "wind", "prestress",
+         "sections", "rc", "dynamics")
+_AVAILABLE: tuple[str, ...] = ("results", "ec2", "ec3", "ec4", "ec8", "road", "rail", "footbridge", "soil", "fire", "wind", "rc", "prestress", "sections", "dynamics")
+
+__all__: list[str] = [
+    "Model", "options", "__version__",
+    "KetaError", "ModelError", "MechanismError", "ConvergenceError", "NotFoundError", "UnitWarning",
+    "units", "kinds", "params", "files", "errors",
+    *_AVAILABLE,
 ]
 
-# Every other public name of the extension (the bindings added after the list
-# above: phasing, influence lines, load models, fatigue, railway, wind ...),
-# re-exported so `keta.<name>` reaches them without maintaining two lists.
-from keta import _keta as _ext  # noqa: E402
+def __getattr__(name: str) -> Any:
+    if name in _AVAILABLE:
+        mod = importlib.import_module(f"keta.{name}")
+        globals()[name] = mod
+        return mod
+    raise AttributeError(f"module 'keta' has no attribute {name!r}")
 
-for _name in dir(_ext):
-    if not _name.startswith("_") and _name not in globals():
-        globals()[_name] = getattr(_ext, _name)
-        __all__.append(_name)
-del _name, _ext
+def __dir__() -> list[str]:
+    return sorted(__all__)

@@ -33,4 +33,4 @@ LinkLaw HingeLawFamily::at(double n) const {
   return out;
 }
 
-}  // namespace keta
+}

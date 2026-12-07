@@ -37,12 +37,11 @@ double ExposureCurve::alpha_c() const {
 
 double net_heat_flux(double tg, double tm, double ac, double eps_m) {
   constexpr double sigma_sb = 5.67e-8;
-  double Tg = tg + 273.0, Tm = tm + 273.0;  // the standards' literal offset
+  double Tg = tg + 273.0, Tm = tm + 273.0;
   return ac * (tg - tm) + sigma_sb * eps_m * 1.0 * (Tg * Tg * Tg * Tg - Tm * Tm * Tm * Tm);
 }
 
 namespace {
-// EN 1993-1-2 §3.4.1.2 steel specific heat [J/kgK], theta in deg C.
 double steel_cp(double th) {
   if (th < 600)
     return 425.0 + 0.773 * th - 1.69e-3 * th * th + 2.22e-6 * th * th * th;
@@ -51,7 +50,7 @@ double steel_cp(double th) {
   return 650.0;
 }
 constexpr double kSteelRho = 7850.0;
-}  // namespace
+}
 
 std::vector<double> steel_temperature_unprotected(const ExposureCurve& fire, double am_v,
                                                   double ksh, double t_end_min, double dt) {
@@ -84,7 +83,7 @@ std::vector<double> steel_temperature_protected(const ExposureCurve& fire, doubl
     double phi = (cp * rp / (steel_cp(th) * kSteelRho)) * dp * ap_v;
     double dth = (lp * ap_v / (dp * steel_cp(th) * kSteelRho)) * (tg - th) / (1.0 + phi / 3.0) * dt -
                  (std::exp(phi / 10.0) - 1.0) * (tg - tg_prev);
-    if (dth < 0 && tg > th) dth = 0;  // EN rule: no cooling while the gas heats
+    if (dth < 0 && tg > th) dth = 0;
     th += dth;
     tg_prev = tg;
     t += dt;
@@ -97,7 +96,6 @@ namespace {
 struct KRow {
   double th, ky, kp, ke;
 };
-// EN 1993-1-2 Table 3.1.
 const KRow kSteel[] = {
     {20, 1.000, 1.000, 1.000},  {100, 1.000, 1.000, 1.000}, {200, 1.000, 0.807, 0.900},
     {300, 1.000, 0.613, 0.800}, {400, 1.000, 0.420, 0.700}, {500, 0.780, 0.360, 0.600},
@@ -118,8 +116,6 @@ double interp_steel(double th, double KRow::*field) {
 struct CRow {
   double th, kc, kc_cal, ec1, ecu1;
 };
-// EN 1992-1-2 Table 3.1: kc(theta) for siliceous and calcareous aggregates
-// (the eps_c1 / eps_cu1 columns are common to both aggregate families).
 const CRow kConc[] = {{20, 1.00, 1.00, 0.0025, 0.0200},   {100, 1.00, 1.00, 0.0040, 0.0225},
                       {200, 0.95, 0.97, 0.0055, 0.0250},  {300, 0.85, 0.91, 0.0070, 0.0275},
                       {400, 0.75, 0.85, 0.0100, 0.0300},  {500, 0.60, 0.74, 0.0150, 0.0325},
@@ -138,14 +134,11 @@ double interp_conc(double th, double CRow::*field) {
   return kConc[sizeof(kConc) / sizeof(CRow) - 1].*field;
 }
 
-// EN 1992-1-2 Tables 3.2a / 3.2b — reinforcing steel reduction factors.
-// Class N hot rolled reproduces EN 1993-1-2 Table 3.1 column for column
-// (rebar_ks(th, N, HotRolled) == steel_ky(th)).
 struct RRow {
   double th;
-  double ks_nh, kp_nh, ke_nh;  // class N, hot rolled
-  double ks_nc, kp_nc, ke_nc;  // class N, cold worked
-  double ks_x, kp_x, ke_x;     // class X (single column, Table 3.2b)
+  double ks_nh, kp_nh, ke_nh;
+  double ks_nc, kp_nc, ke_nc;
+  double ks_x, kp_x, ke_x;
 };
 const RRow kRebar[] = {
     {20, 1.000, 1.000, 1.000, 1.000, 1.000, 1.000, 1.00, 1.00, 1.00},
@@ -179,7 +172,7 @@ double RRow::*rebar_field(SteelClass cls, SteelForming forming, int which) {
     return which == 0 ? &RRow::ks_nh : (which == 1 ? &RRow::kp_nh : &RRow::ke_nh);
   return which == 0 ? &RRow::ks_nc : (which == 1 ? &RRow::kp_nc : &RRow::ke_nc);
 }
-}  // namespace
+}
 
 double steel_ky(double th) { return interp_steel(th, &KRow::ky); }
 double steel_kp(double th) { return interp_steel(th, &KRow::kp); }
@@ -230,9 +223,6 @@ UniaxialLaw hot_steel_law(double E20, double fy20, double th) {
 
 UniaxialLaw hot_rebar_law(double E20, double fyk, double th, SteelClass cls,
                           SteelForming forming) {
-  // At 20 C the proportional limit meets the yield plateau (kp = ks = 1): the
-  // elliptic branch then degenerates continuously to the bilinear law, so the
-  // only guard needed is fp <= fy.
   double fy = fyk * rebar_ks(th, cls, forming);
   double fp = std::min(fyk * rebar_kp(th, cls, forming), fy);
   return UniaxialLaw::steel_elliptic(E20 * rebar_kE(th, cls, forming), fp, fy);
@@ -252,14 +242,13 @@ double fire_moment_ratio(const FiberSection& cold, double E20, double fy20, doub
   for (auto& law : hot.laws)
     if (law.kind == UniaxialLaw::Kind::SteelBilinear || law.kind == UniaxialLaw::Kind::Elastic)
       law = hot_steel_law(E20, fy20, theta_c);
-  // capacity at a large curvature (fully plastic) at N = 0
   double h = 0;
   for (const Fiber& f : cold.fibers) h = std::max(h, std::fabs(f.z));
-  double kappa_pl = 10.0 * 0.02 / std::max(h, 1e-6);  // ~10x yield strain at the extreme fiber
+  double kappa_pl = 10.0 * 0.02 / std::max(h, 1e-6);
   auto mk_cold = cold.m_kappa(0.0, {kappa_pl});
   auto mk_hot = hot.m_kappa(0.0, {kappa_pl});
   require(std::fabs(mk_cold[0].moment) > 0, "fire: zero cold capacity");
   return mk_hot[0].moment / mk_cold[0].moment;
 }
 
-}  // namespace keta
+}

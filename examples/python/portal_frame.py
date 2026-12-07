@@ -1,63 +1,62 @@
 """A portal frame with load cases and combinations.
 
-    cmake --build build --target _keta  # PYTHONPATH=build/python
+    cmake --build build --target keta_python  # PYTHONPATH=build/python
     python examples/python/portal_frame.py
 """
 
-import keta as k
+from __future__ import annotations
+
+import keta
+from keta.kinds import CaseKind, Combination
+from keta.units import g, kN, kN_m, kNm, kg_m3, mm
 
 SPAN, HEIGHT = 6.0, 3.5
 
-m = k.Model()
-a = m.add_node(0, 0, 0)
-b = m.add_node(0, 0, HEIGHT)
-c = m.add_node(SPAN, 0, HEIGHT)
-d = m.add_node(SPAN, 0, 0)
+m = keta.Model()
+a = m.nodes.add(0, 0, 0)
+b = m.nodes.add(0, 0, HEIGHT)
+c = m.nodes.add(SPAN, 0, HEIGHT)
+d = m.nodes.add(SPAN, 0, 0)
 
-steel = m.steel()
-col_sec = m.add_section("HEB200")
-beam_sec = m.add_section("IPE300")
+steel = m.materials.steel()
+heb = m.sections.catalog("HEB200")
+ipe = m.sections.catalog("IPE300")
 
-col1 = m.add_beam(a, b, section=col_sec, material=steel)
-beam = m.add_beam(b, c, section=beam_sec, material=steel)
-col2 = m.add_beam(d, c, section=col_sec, material=steel)
+col1 = m.bars.add(a, b, section=heb, material=steel)
+beam = m.bars.add(b, c, section=ipe, material=steel)
+col2 = m.bars.add(d, c, section=heb, material=steel)
 
-# In 3D, a planar frame on true pins can still rotate rigidly about the
-# axis through its two feet (a "trap-door" mechanism) -- keta rejects
-# the singular system rather than inventing a result. Block rx at the feet:
-# in-plane bending rotation (ry) stays free, so the frame behaves as pinned.
-m.add_support(a, dx=True, dy=True, dz=True, rx=True)
-m.add_support(d, dx=True, dy=True, dz=True, rx=True)
+m.supports.add(a, block="dx dy dz rx")
+m.supports.add(d, block="dx dy dz rx")
 
-# Case 1: dead load (self-weight), case 2: live UDL, case 3: wind.
-m.add_self_weight(case=1)
-m.name_case(1, "Dead")
-m.add_udl(beam, wz=-12_000, case=2)
-m.name_case(2, "Live")
-m.add_point_load(b, fx=8_000, case=3)
-m.name_case(3, "Wind")
+dead = m.cases.add("Dead", kind=CaseKind.PERMANENT)
+dead.self_weight()
+live = m.cases.add("Live", kind=CaseKind.VARIABLE)
+live.udl(beam, wz=-12 * kN_m)
+wind = m.cases.add("Wind", kind=CaseKind.VARIABLE)
+wind.point(b, fx=8 * kN)
 
-uls = m.add_combination([(1.35, 1), (1.5, 2)], name="ULS gravity")
-uls_w = m.add_combination([(1.35, 1), (1.05, 2), (1.5, 3)], name="ULS wind lead")
+uls = m.combinations.add("ULS gravity", {dead: 1.35, live: 1.5})
+uls_w = m.combinations.add("ULS wind lead", {dead: 1.35, live: 1.05, wind: 1.5})
 
 r = m.analyze()
 
-# Equilibrium by hand: the vertical reactions carry the factored self-weight
-# (steel 7850 kg/m3, g = 9.80665 m/s2, areas of the catalogue) and live load,
-# the horizontal ones the factored wind.
-G, RHO, LIVE, WIND = 9.80665, 7850.0, 12_000.0 * SPAN, 8_000.0
-weight = RHO * G * (2 * HEIGHT * k.section_props("HEB200")["A"] + SPAN * k.section_props("IPE300")["A"])
-expected = {uls: (0.0, 1.35 * weight + 1.5 * LIVE), uls_w: (-1.5 * WIND, 1.35 * weight + 1.05 * LIVE)}
-for combo_id, (fx, fz) in expected.items():
-    sx, _, sz = r.combo(combo_id).sum_reactions()[:3]
-    assert abs(sz - fz) < 1e-9 * fz, f"vertical equilibrium: {sz} vs {fz}"
-    assert abs(sx - fx) < 1e-9 * fz, f"horizontal equilibrium: {sx} vs {fx}"
+RHO, LIVE, WIND = 7850 * kg_m3, 12 * kN_m * SPAN, 8 * kN
+weight = RHO * g * (2 * HEIGHT * heb.A + SPAN * ipe.A)
+expected: dict[Combination, tuple[float, float]] = {
+    uls: (0.0, 1.35 * weight + 1.5 * LIVE),
+    uls_w: (-1.5 * WIND, 1.35 * weight + 1.05 * LIVE),
+}
+for combo, (fx, fz) in expected.items():
+    total = r[combo].sum_reactions()
+    assert abs(total.fz - fz) < 1e-9 * fz, f"vertical equilibrium: {total.fz} vs {fz}"
+    assert abs(total.fx - fx) < 1e-9 * fz, f"horizontal equilibrium: {total.fx} vs {fx}"
 
-for combo_id, label in [(uls, "ULS gravity"), (uls_w, "ULS wind lead")]:
-    res = r.combo(combo_id)
-    print(f"\n=== {label} ===")
-    print(f"max displacement: {res.max_displacement() * 1e3:.2f} mm")
-    print(f"sum reactions   : {tuple(round(v / 1e3, 2) for v in res.sum_reactions())} kN")
-    peaks = [max(abs(row[5]) for row in res.bar_forces(el)) for el in (col1, beam, col2)]
-    for name, peak in zip(("column 1", "beam", "column 2"), peaks):
-        print(f"  |My|max {name:9s}: {peak / 1e3:8.2f} kN.m")
+for combo in (uls, uls_w):
+    res = r[combo]
+    print(f"\n=== {combo.name} ===")
+    print(f"max displacement: {res.max_displacement() / mm:.2f} mm")
+    print(f"sum reactions   : {tuple(round(v / kN, 2) for v in res.sum_reactions())} kN")
+    for name, bar in (("column 1", col1), ("beam", beam), ("column 2", col2)):
+        peak = float(abs(res.forces(bar).My).max())
+        print(f"  |My|max {name:9s}: {peak / kNm:8.2f} kN.m")

@@ -5,8 +5,6 @@
 
 namespace keta {
 
-// ---------------- geometry ----------------
-
 void RcSection::validate() const {
   require(finite(b) && b > 0 && finite(h) && h > 0, "rc: b and h must be positive");
   require(finite(d) && d > 0 && d < h, "rc: d must lie inside the section");
@@ -61,8 +59,6 @@ double RcSection::centroid() const {
   return conc_first_moment(h) / a;
 }
 
-// ---------------- material helpers ----------------
-
 double ec2_fctm(double fck) {
   require(finite(fck) && fck > 0, "rc: fck must be positive");
   double f = fck / 1e6;
@@ -100,25 +96,23 @@ double rc_alpha_e(const RcMaterials& m, double phi) {
   return m.s.Es / ec;
 }
 
-// ---------------- state I ----------------
-
 RcStateI rc_uncracked(const RcSection& s, const RcMaterials& m, double N, double M, double phi) {
   s.validate();
   require(finite(N) && finite(M), "rc: non-finite action");
   RcStateI r;
   r.alpha_e = rc_alpha_e(m, phi);
-  double n = r.alpha_e - 1.0;  // steel replaces concrete
+  double n = r.alpha_e - 1.0;
   double Ac = s.area(), Sc = s.conc_first_moment(s.h), Ic0 = s.conc_second_moment(s.h);
   r.A = Ac + n * (s.As + s.As2);
   double S = Sc + n * (s.As * s.d + s.As2 * s.d2);
   r.x = S / r.A;
-  double I0 = Ic0 + n * (s.As * s.d * s.d + s.As2 * s.d2 * s.d2);  // about the top fibre
-  r.I = I0 - r.A * r.x * r.x;                                      // parallel axis
+  double I0 = Ic0 + n * (s.As * s.d * s.d + s.As2 * s.d2 * s.d2);
+  r.I = I0 - r.A * r.x * r.x;
   require(r.I > 0, "rc: degenerate uncracked section");
 
   double zg = s.centroid();
-  double M_top = M + N * zg;             // internal moment about the top fibre
-  double MI = M_top - N * r.x;           // about the transformed centroid
+  double M_top = M + N * zg;
+  double MI = M_top - N * r.x;
   auto sig = [&](double z) { return N / r.A + MI * (z - r.x) / r.I; };
   r.sigma_c_top = sig(0.0);
   r.sigma_c_bot = sig(s.h);
@@ -133,22 +127,15 @@ double rc_cracking_moment(const RcSection& s, const RcMaterials& m, double N, do
   RcStateI r = rc_uncracked(s, m, N, 0.0, phi);
   double fct = fct_eff > 0 ? fct_eff : rc_fctm(m.c);
   double zg = s.centroid();
-  // sigma_c(h) = N/A + (M + N zg - N x)(h - x)/I = fct
   double lever = s.h - r.x;
   require(lever > 0, "rc: degenerate cracking-moment geometry");
   return (fct - N / r.A) * r.I / lever - N * (zg - r.x);
 }
 
-// ---------------- state II ----------------
-
 namespace {
 
-// Transformed cracked-section resultants for a UNIT stress gradient
-// sigma_c(z) = -(x - z): axial force (tension +) and moment about the top
-// fibre. `alpha_e` on the tension side, `alpha_e - 1` on the compression side.
 void cracked_hat(const RcSection& s, double alpha_e, double x, double& nhat, double& mhat) {
   double t = std::clamp(x, 0.0, s.h);
-  // concrete block: -INT_0^t w (x - z) dz  and  -INT_0^t w (x - z) z dz
   double A0 = s.conc_area(t), A1 = s.conc_first_moment(t), A2 = s.conc_second_moment(t);
   nhat = -(x * A0 - A1);
   mhat = -(x * A1 - A2);
@@ -163,7 +150,7 @@ void cracked_hat(const RcSection& s, double alpha_e, double x, double& nhat, dou
   steel(s.As2, s.d2);
 }
 
-}  // namespace
+}
 
 RcStateII rc_cracked(const RcSection& s, const RcMaterials& m, double N, double M, double phi) {
   s.validate();
@@ -173,8 +160,6 @@ RcStateII rc_cracked(const RcSection& s, const RcMaterials& m, double N, double 
   double zg = s.centroid();
   double M_top = M + N * zg;
 
-  // f(x) = N * mhat(x) - M_top * nhat(x) = 0  (the resultant of the stress
-  // block must act at the eccentricity of the applied action).
   auto f = [&](double x) {
     double nh, mh;
     cracked_hat(s, r.alpha_e, x, nh, mh);
@@ -214,12 +199,9 @@ RcStateII rc_cracked(const RcSection& s, const RcMaterials& m, double N, double 
 
   double nh, mh;
   cracked_hat(s, r.alpha_e, r.x, nh, mh);
-  // Both equilibrium equations (N = lambda nhat, M_top = lambda mhat) hold at
-  // the root; take the least-squares scale so neither degenerate case
-  // (pure bending -> nhat = 0, pure compression -> mhat = 0) divides by zero.
   double den = nh * nh + mh * mh;
   require(den > 0, "rc: degenerate cracked equilibrium");
-  double lambda = (N * nh + M_top * mh) / den;  // stress gradient [Pa/m]
+  double lambda = (N * nh + M_top * mh) / den;
   require(finite(lambda), "rc: degenerate cracked equilibrium");
 
   r.sigma_c_top = -lambda * r.x;
@@ -227,7 +209,6 @@ RcStateII rc_cracked(const RcSection& s, const RcMaterials& m, double N, double 
   r.sigma_s2 = s.As2 > 0 ? -lambda * r.alpha_e * (r.x - s.d2) : 0.0;
   r.kappa = lambda / rc_ec_eff(m.c, phi);
 
-  // cracked transformed inertia about the neutral axis
   double t = std::clamp(r.x, 0.0, s.h);
   double A0 = s.conc_area(t), A1 = s.conc_first_moment(t), A2 = s.conc_second_moment(t);
   r.I = A2 - 2 * r.x * A1 + r.x * r.x * A0;
@@ -242,8 +223,6 @@ RcStateII rc_cracked(const RcSection& s, const RcMaterials& m, double N, double 
   return r;
 }
 
-// ---------------- crack width ----------------
-
 RcCrackResult rc_crack_width(const RcSection& s, const RcMaterials& m, const RcCrackParams& p,
                              double N, double M, double phi) {
   require(p.cover >= 0 && p.bar_dia > 0, "rc: bad crack parameters");
@@ -253,29 +232,24 @@ RcCrackResult rc_crack_width(const RcSection& s, const RcMaterials& m, const RcC
   r.sigma_s = st.sigma_s;
   double fct = p.fct_eff > 0 ? p.fct_eff : rc_fctm(m.c);
 
-  // §7.3.2(3): h_c,ef = min(2.5 (h - d), (h - x)/3, h/2)
   r.hc_ef = std::min({2.5 * (s.h - s.d), (s.h - st.x) / 3.0, s.h / 2.0});
   require(r.hc_ef > 0, "rc: degenerate effective tension height");
-  r.Ac_eff = s.b * r.hc_ef;  // the web width carries the tension zone
+  r.Ac_eff = s.b * r.hc_ef;
   require(s.As > 0, "rc: crack width needs tension reinforcement");
-  r.rho_p_eff = s.As / r.Ac_eff;  // eq. 7.10 (no prestress: xi1 = 0)
+  r.rho_p_eff = s.As / r.Ac_eff;
 
-  // eq. 7.9, floored at 0.6 sigma_s / Es
   double alpha_e = st.alpha_e;
   double num = r.sigma_s - p.kt * fct * (1.0 + alpha_e * r.rho_p_eff) / r.rho_p_eff;
   r.d_eps = std::max(num / m.s.Es, 0.6 * r.sigma_s / m.s.Es);
 
-  // eq. 7.11, or eq. 7.14 when the bars are farther apart than 5(c + phi/2)
   double s_lim = 5.0 * (p.cover + p.bar_dia / 2.0);
   r.wide_spacing = (p.spacing > s_lim);
   r.s_r_max = r.wide_spacing
                   ? 1.3 * (s.h - st.x)
                   : p.k3 * p.cover + p.k1 * p.k2 * p.k4 * p.bar_dia / r.rho_p_eff;
-  r.wk = r.s_r_max * r.d_eps;  // eq. 7.8
+  r.wk = r.s_r_max * r.d_eps;
   return r;
 }
-
-// ---------------- tension stiffening ----------------
 
 RcCurvature rc_curvature(const RcSection& s, const RcMaterials& m, double N, double M, double phi,
                          double beta) {
@@ -290,10 +264,10 @@ RcCurvature rc_curvature(const RcSection& s, const RcMaterials& m, double N, dou
     return r;
   }
   r.kappa_II = rc_cracked(s, m, N, M, phi).kappa;
-  double ratio = r.M_cr / M;                    // = sigma_sr / sigma_s (eq. 7.19)
+  double ratio = r.M_cr / M;
   r.zeta = 1.0 - beta * ratio * ratio;
   r.zeta = std::clamp(r.zeta, 0.0, 1.0);
-  r.kappa = r.zeta * r.kappa_II + (1.0 - r.zeta) * r.kappa_I;  // eq. 7.18
+  r.kappa = r.zeta * r.kappa_II + (1.0 - r.zeta) * r.kappa_I;
   return r;
 }
 
@@ -302,9 +276,9 @@ double rc_deflection_ss(const RcSection& s, const RcMaterials& m, double L,
                         double beta, int n_per_half) {
   require(finite(L) && L > 0, "rc: span must be positive");
   require(n_per_half >= 2, "rc: need at least 2 intervals per half span");
-  int n = n_per_half + (n_per_half % 2);  // Simpson needs an even interval count
+  int n = n_per_half + (n_per_half % 2);
   auto integrand = [&](double x) {
-    double mx = (x <= L / 2) ? x / 2.0 : (L - x) / 2.0;  // unit midspan load
+    double mx = (x <= L / 2) ? x / 2.0 : (L - x) / 2.0;
     return rc_curvature(s, m, N, M_of_x(x), phi, beta).kappa * mx;
   };
   auto simpson = [&](double x0, double x1) {
@@ -325,8 +299,6 @@ double rc_shrinkage_curvature(const RcSection& s, const RcMaterials& m, double e
     if (s.As2 > 0) S -= s.As2 * (st.x - s.d2);
     return -eps_cs * ae * S / st.I;
   }
-  // pure state II: neutral axis and inertia of the cracked section (they do
-  // not depend on M for N = 0)
   const RcStateII st = rc_cracked(s, m, 0.0, 1.0, phi);
   double S = s.As * (s.d - st.x);
   if (s.As2 > 0) S -= s.As2 * (st.x - s.d2);
@@ -349,7 +321,6 @@ double rc_deflection_ss_cs(const RcSection& s, const RcMaterials& m, double L,
     const double kII = rc_cracked(s, m, 0.0, M, phi).kappa + kII_cs;
     return (zeta * kII + (1 - zeta) * kI) * mx;
   };
-  // cuts: mid-span (kink of m) and the cracking points
   std::vector<double> cuts = {0.0, L / 2, L};
   const int ns = 256;
   auto g = [&](double x) { return std::fabs(M_of_x(x)) - Mcr; };
@@ -383,8 +354,6 @@ double rc_deflection_ss_cs(const RcSection& s, const RcMaterials& m, double L,
   return total;
 }
 
-// ---------------- ULS bending ----------------
-
 RcUls rc_mrd(const RcSection& s, const RcMaterials& m, double N) {
   s.validate();
   require(finite(N), "rc: non-finite axial force");
@@ -396,7 +365,6 @@ RcUls rc_mrd(const RcSection& s, const RcMaterials& m, double N) {
   r.eps_cu3 = ec2_eps_cu3(m.c.fck);
   require(r.fcd > 0 && r.fyd > 0, "rc: non-positive design strengths");
 
-  // Forces, tension positive, as functions of the neutral axis depth x.
   auto sig_steel = [&](double eps) { return std::clamp(m.s.Es * eps, -r.fyd, r.fyd); };
   auto forces = [&](double x, double& Fc, double& Fs, double& Fs2, double& zc, double& eps_s,
                     double& ss, double& ss2) {
@@ -417,7 +385,6 @@ RcUls rc_mrd(const RcSection& s, const RcMaterials& m, double N) {
     return Fc + Fs + Fs2 - N;
   };
 
-  // resid decreases with x (more concrete in compression): bracket and bisect.
   double lo = 1e-6 * s.h, hi = 4.0 * s.h;
   require(resid(lo) >= 0 && resid(hi) <= 0,
           "rc: the section cannot equilibrate this axial force");
@@ -435,10 +402,9 @@ RcUls rc_mrd(const RcSection& s, const RcMaterials& m, double N) {
   r.sigma_s = ss;
   r.sigma_s2 = ss2;
   r.steel_yields = std::fabs(ss) >= r.fyd * (1.0 - 1e-9);
-  // M about the gross concrete centroid: M = SUM F_i z_i - N z_g
   double zg = s.centroid();
   r.M_Rd = Fc * zc + Fs * s.d + Fs2 * s.d2 - N * zg;
   return r;
 }
 
-}  // namespace keta
+}

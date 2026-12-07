@@ -1,4 +1,3 @@
-// Non-linear temperature profile decomposition — see thermal_profile.h.
 #include "keta/thermal_profile.h"
 
 #include <algorithm>
@@ -25,7 +24,6 @@ EquivalentTemperature equivalent_temperature(const std::vector<ThermalStrip>& st
     require(profile[i].z > profile[i - 1].z, "thermal profile: depths must increase");
   static const double gx[3] = {-0.7745966692414834, 0.0, 0.7745966692414834};
   static const double gw[3] = {5.0 / 9.0, 8.0 / 9.0, 5.0 / 9.0};
-  // integrate f(z) E b(z) over every strip, cut at the profile points
   auto integrate = [&](auto&& f) {
     double s = 0;
     for (const ThermalStrip& st : strips) {
@@ -65,4 +63,4 @@ double thermal_eigenstress(const EquivalentTemperature& eq, const std::vector<Te
   return -E * alpha_t * (profile_temperature(profile, z) - eq.dT_eq - eq.dTz_eq * (z - eq.zbar) / eq.h);
 }
 
-}  // namespace keta
+}

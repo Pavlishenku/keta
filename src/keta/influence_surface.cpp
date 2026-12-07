@@ -59,10 +59,6 @@ NodeGrid build_node_grid(const Model& model, const std::vector<Id>& nodes, int n
   return g;
 }
 
-// ---------------------------------------------------------------------------
-// The sweep
-// ---------------------------------------------------------------------------
-
 InfluenceSurface influence_surface(const Model& model, const NodeGrid& grid, const Vec3& dir,
                                    const ResponseKind& response) {
   FactorCache fac;
@@ -85,10 +81,6 @@ InfluenceSurface influence_surface(const Model& model, const NodeGrid& grid, con
   return s;
 }
 
-// ---------------------------------------------------------------------------
-// Interpolation and integrals
-// ---------------------------------------------------------------------------
-
 double InfluenceSurface::node_eta(int i, int j) const {
   require(i >= 0 && i < nx && j >= 0 && j < ny, "influence surface: index out of range");
   return eta[static_cast<std::size_t>(j) * static_cast<std::size_t>(nx) +
@@ -96,8 +88,6 @@ double InfluenceSurface::node_eta(int i, int j) const {
 }
 
 namespace {
-// Index of the cell holding `v` in a strictly increasing gridline vector,
-// clamped to the last cell (so the upper edge belongs to it).
 int cell_of(const std::vector<double>& g, double v) {
   std::size_t lo = 0, hi = g.size() - 1;
   while (hi - lo > 1) {
@@ -109,7 +99,7 @@ int cell_of(const std::vector<double>& g, double v) {
   }
   return static_cast<int>(lo);
 }
-}  // namespace
+}
 
 double InfluenceSurface::at(double px, double py) const {
   if (nx < 2 || ny < 2) return 0.0;
@@ -131,15 +121,11 @@ double InfluenceSurface::integral_box(double x0, double x1, double y0, double y1
   y1 = std::min(y1, y.back());
   if (x1 <= x0 || y1 <= y0) return 0.0;
   double sum = 0;
-  // Exact separable integration of the bilinear interpolant: on a cell the
-  // field is N_a(x) N_b(y) e_ab, so the integral over any sub-rectangle is
-  // (int N_a dx)(int N_b dy) e_ab.
   for (int j = 0; j + 1 < ny; ++j) {
     double ya = y[static_cast<std::size_t>(j)], yb = y[static_cast<std::size_t>(j) + 1];
     double c0 = std::max(y0, ya), c1 = std::min(y1, yb);
     if (c1 <= c0) continue;
     double hy = yb - ya;
-    // int (yb - t)/hy dt and int (t - ya)/hy dt over [c0, c1]
     double Iy1 = ((c1 - ya) * (c1 - ya) - (c0 - ya) * (c0 - ya)) / (2 * hy);
     double Iy0 = (c1 - c0) - Iy1;
     for (int i = 0; i + 1 < nx; ++i) {
@@ -163,15 +149,10 @@ double InfluenceSurface::integral() const {
 
 namespace {
 
-struct PV {  // a polygon corner carrying the interpolated field value
+struct PV {
   double px = 0, py = 0, v = 0;
 };
 
-// Integral of the POSITIVE (or negative) part of the linear function defined by
-// three corner values over the triangle. Exact: the zero set of a linear
-// function is a straight line, so a Sutherland-Hodgman clip against v >= 0
-// followed by a fan integration (int over a triangle = A * mean of corners) is
-// closed form.
 double tri_signed_part(const PV& a, const PV& b, const PV& c, bool positive) {
   PV in[3] = {a, b, c};
   std::vector<PV> poly(in, in + 3);
@@ -184,7 +165,7 @@ double tri_signed_part(const PV& a, const PV& b, const PV& c, bool positive) {
     bool kp = keep(p), kq = keep(q);
     if (kp) clipped.push_back(p);
     if (kp != kq) {
-      double t = p.v / (p.v - q.v);  // exact zero crossing of the linear field
+      double t = p.v / (p.v - q.v);
       clipped.push_back({p.px + t * (q.px - p.px), p.py + t * (q.py - p.py), 0.0});
     }
   }
@@ -201,7 +182,7 @@ double tri_signed_part(const PV& a, const PV& b, const PV& c, bool positive) {
   return sum;
 }
 
-}  // namespace
+}
 
 namespace {
 double signed_surface_integral(const InfluenceSurface& s, bool positive) {
@@ -215,8 +196,6 @@ double signed_surface_integral(const InfluenceSurface& s, bool positive) {
       PV p10{xb, ya, s.node_eta(i + 1, j)};
       PV p01{xa, yb, s.node_eta(i, j + 1)};
       PV p11{xb, yb, s.node_eta(i + 1, j + 1)};
-      // Both diagonals, averaged: exact on a sign-uniform cell (it then equals
-      // the bilinear cell integral), O(h^2) on a cell the zero contour crosses.
       double dA = tri_signed_part(p00, p10, p11, positive) +
                   tri_signed_part(p00, p11, p01, positive);
       double dB = tri_signed_part(p00, p10, p01, positive) +
@@ -225,7 +204,7 @@ double signed_surface_integral(const InfluenceSurface& s, bool positive) {
     }
   return sum;
 }
-}  // namespace
+}
 
 double InfluenceSurface::integral_pos() const { return signed_surface_integral(*this, true); }
 double InfluenceSurface::integral_neg() const { return signed_surface_integral(*this, false); }
@@ -238,10 +217,6 @@ std::pair<double, double> InfluenceSurface::point_extreme() const {
   }
   return {mx, mn};
 }
-
-// ---------------------------------------------------------------------------
-// Surface algebra
-// ---------------------------------------------------------------------------
 
 namespace {
 void record(SurfaceExtremes& ex, bool& first, double E, double rx, double ry) {
@@ -257,7 +232,7 @@ void record(SurfaceExtremes& ex, bool& first, double E, double rx, double ry) {
   }
   first = false;
 }
-}  // namespace
+}
 
 SurfaceExtremes patch_extreme(const InfluenceSurface& s, double a, double b, double p,
                               int steps_x, int steps_y) {
@@ -315,7 +290,6 @@ SurfaceExtremes wheel_set_extreme(const InfluenceSurface& s, const WheelSet& ws,
     dy_min = std::min(dy_min, wl[1]);
     dy_max = std::max(dy_max, wl[1]);
   }
-  // Reference range so that every wheel can reach every point of the grid.
   double x0 = s.x.front() - dx_max, x1 = s.x.back() - dx_min;
   double y0 = s.y.front() - dy_max, y1 = s.y.back() - dy_min;
   SurfaceExtremes ex;
@@ -330,4 +304,4 @@ SurfaceExtremes wheel_set_extreme(const InfluenceSurface& s, const WheelSet& ws,
   return ex;
 }
 
-}  // namespace keta
+}

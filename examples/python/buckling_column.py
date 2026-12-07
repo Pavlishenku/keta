@@ -6,53 +6,46 @@ buckling loads, so here λ₁ is the Euler critical force itself and must match
 the closed form π²·E·I_min / L² (buckling about the weak principal axis).
 
 Run after building the extension:
-    cmake --build build --target _keta   (then PYTHONPATH=build/python)
+    cmake --build build --target keta_python   (then PYTHONPATH=build/python)
     python examples/python/buckling_column.py
 """
 
+from __future__ import annotations
+
 import math
 
-import keta as k
+import keta
+from keta.kinds import CaseKind, Node
+from keta.units import GPa, N
 
-L = 4.0            # column length (m)
-N_ELEMS = 10       # mesh density (buckling needs a few elements to converge)
-B, H = 0.06, 0.12  # rectangular section: b along local y, h along local z (m)
-P_REF = 1.0        # unit reference compression (N) → λ₁ is P_cr in newtons
+L = 4.0
+N_ELEMS = 10
+B, H = 0.06, 0.12
+P_REF = 1.0 * N
 
-m = k.Model()
-steel = m.steel()
-rect = m.add_section_rect(B, H)
+m = keta.Model()
+steel = m.materials.steel()
+rect = m.sections.rect(B, H)
 
-# The column runs along +X, meshed into N_ELEMS beam elements.
-nodes = [m.add_node(L * i / N_ELEMS, 0.0, 0.0) for i in range(N_ELEMS + 1)]
-for a, b in zip(nodes[:-1], nodes[1:]):
-    m.add_beam(a, b, section=rect, material=steel)
+column = m.bars.line((0.0, 0.0, 0.0), (L, 0.0, 0.0), n=N_ELEMS, section=rect, material=steel)
+base: Node = column.nodes[0]
+top: Node = column.nodes[-1]
 
-# Pinned-pinned end conditions: the base is a full pin (all translations held)
-# and also holds twist about the axis (rx) — otherwise the column, free to
-# rotate about its own axis at every node, has a rigid-body torsional mode. The
-# top is a lateral pin that still slides axially so the reference load actually
-# compresses the member. Bending rotations (ry, rz) stay free at both ends, so
-# the flexural mode is a clean half sine.
-m.add_support(nodes[0], dx=True, dy=True, dz=True, rx=True)
-m.add_support(nodes[-1], dy=True, dz=True)
+m.supports.add(base, block="dx dy dz rx")
+m.supports.add(top, block="dy dz")
 
-# Unit axial compression at the top, directed toward the base.
-m.add_point_load(nodes[-1], fx=-P_REF, case=1)
+compression = m.cases.add("unit compression", kind=CaseKind.VARIABLE)
+compression.point(top, fx=-P_REF)
 
 problems = m.validate()
 assert not problems, problems
 
-# Linear buckling on load case 1 (the reference compression).
-buck = m.buckling(case=1, n_modes=4)
+buck = m.stability.buckling(compression, n_modes=4)
 print(buck)
 
-lam1 = buck.factors[0]
+lam1 = float(buck.factors[0])
 
-# Euler closed form: a pinned-pinned column buckles about the weak (smaller-I)
-# principal axis. For the rectangle, I about local y is B·H³/12 and about
-# local z is H·B³/12; the smaller governs.
-E = 210e9
+E = 210 * GPa
 i_min = min(B * H**3 / 12.0, H * B**3 / 12.0)
 euler = math.pi**2 * E * i_min / L**2
 
@@ -62,12 +55,10 @@ print(f"Euler pi^2EI/L^2 : {euler:12.1f} N")
 print(f"relative error   : {rel_err * 100:9.4f} %")
 assert rel_err < 0.01, f"buckling factor off by {rel_err * 100:.3f}%"
 
-# First mode's midspan crest — the unit-crest half sine peaks at the middle
-# node, deflecting in the weak-axis (global Y) direction.
-mid = nodes[N_ELEMS // 2]
-dx, dy, dz, rx, ry, rz = buck.mode_displacement(0, mid)
+mid = column.nodes.at(x=L / 2)
+crest = buck.mode(1).displacement(mid)
 print("\nmode 1 midspan displacement (unit-crest):")
-print(f"  dy = {dy:+.4f}   dz = {dz:+.4f}")
+print(f"  dy = {crest.uy:+.4f}   dz = {crest.uz:+.4f}")
 
 print("\nall critical load factors:")
 for i, lam in enumerate(buck.factors, start=1):

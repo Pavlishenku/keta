@@ -1,20 +1,3 @@
-// Tendon, Phase and Phased Analysis components over keta's prestress and
-// phasing engines (prestress.h, phasing.h).
-//
-// Tendon geometry. Profiles are authored over NORMALIZED stations in [0, 1]
-// along the chain and scaled to the absolute abscissa s in [0, S], S = the sum
-// of the chain line lengths, then stored as keta PolySegments (piecewise cubic
-// in s). The eccentricity lives in each bar's own section frame; Assemble
-// resolves the chain and flags the bars it runs backwards (Tendon::flips).
-//
-// Conventions (documented, tested):
-//   * profiles are piecewise CUBIC: a Polynomial profile of degree above 3 is
-//     a typed reject;
-//   * the passage stations must start at 0 and end at 1;
-//   * Phased Analysis: a re-jack tensions by the difference with the APPLIED
-//     fraction, not with the current effective force; a target below the
-//     applied fraction DETENSIONS; a deactivated bar may be re-activated; a
-//     K = 1 loss scales a non-constant force profile proportionally.
 #include <unordered_map>
 #include <algorithm>
 #include <cmath>
@@ -27,8 +10,8 @@ namespace keta::param {
 
 namespace {
 
-constexpr double kSmallSlope = 0.4;  // |e'| limit of the small-slope equivalent loads (~23 deg)
-constexpr int kSlopeSamples = 32;    // samples per segment (plus the ends)
+constexpr double kSmallSlope = 0.4;
+constexpr int kSlopeSamples = 32;
 
 const Tree& in_at(const std::vector<Tree>& in, std::size_t i) { return input_or_empty(in, i); }
 
@@ -56,7 +39,6 @@ std::optional<std::int64_t> int_of(const Branch<Value>* b) {
   return std::nullopt;
 }
 
-// The first number of a branch as a finite, strictly positive quantity.
 std::optional<double> positive_of(const Branch<Value>* b, const char* what) {
   if (b)
     for (const auto& o : *b)
@@ -84,7 +66,6 @@ std::string fmt4(double x) {
   return buf;
 }
 
-// Finite coefficients and |e'| <= 0.4, sampled 32 times per segment.
 std::vector<PolySegment> validated(std::vector<PolySegment> segs) {
   auto d1 = [](const std::array<double, 4>& c, double x) { return c[1] + x * (2 * c[2] + x * 3 * c[3]); };
   for (const PolySegment& g : segs) {
@@ -103,7 +84,6 @@ std::vector<PolySegment> validated(std::vector<PolySegment> segs) {
   return segs;
 }
 
-// (s, e_y, e_z) vertices: strictly increasing, finite, spanning [0, S].
 void check_vertices(const std::vector<std::array<double, 3>>& pts, double S) {
   for (const auto& p : pts)
     if (!std::isfinite(p[0]) || !std::isfinite(p[1]) || !std::isfinite(p[2]))
@@ -132,7 +112,6 @@ std::vector<PolySegment> polyline(const std::vector<std::array<double, 3>>& pts,
   return validated(std::move(segs));
 }
 
-// Natural cubic spline second derivatives (Thomas algorithm).
 std::vector<double> spline_moments(const std::vector<double>& s, const std::vector<double>& v) {
   const std::size_t n = s.size();
   std::vector<double> m(n, 0.0);
@@ -187,7 +166,6 @@ std::vector<PolySegment> spline(const std::vector<std::array<double, 3>>& pts, d
   return validated(std::move(segs));
 }
 
-// e(s) = e0 + lin (s/S) + quad (s/S)^2 through s = 0, S/2, S.
 std::vector<PolySegment> parabola(const std::vector<Vec3>& p, double S) {
   for (const Vec3& q : p)
     if (!std::isfinite(q.y()) || !std::isfinite(q.z())) profile_error("tendon profile received a non-finite value");
@@ -203,7 +181,6 @@ std::vector<PolySegment> parabola(const std::vector<Vec3>& p, double S) {
   return validated({g});
 }
 
-// Free polynomial in xi = s / S, ascending powers, converted to the s basis.
 std::vector<PolySegment> polynomial(const std::vector<double>& cy, const std::vector<double>& cz, double S) {
   const std::size_t degree = std::max(cy.size(), cz.size()) - (std::max(cy.size(), cz.size()) > 0 ? 1 : 0);
   if (degree > 8) profile_error("tendon polynomial degree " + std::to_string(degree) + " exceeds the maximum 8");
@@ -220,7 +197,6 @@ std::vector<PolySegment> polynomial(const std::vector<double>& cy, const std::ve
   return validated({g});
 }
 
-// Absolute (s, P) breakpoints from the force values and normalized stations.
 std::vector<std::pair<double, double>> force_profile(const std::vector<double>& f, const std::vector<double>& st,
                                                      double S) {
   if (f.empty()) throw ComponentError("tendon: no force values (wire F)");
@@ -248,7 +224,6 @@ std::vector<std::pair<double, double>> force_profile(const std::vector<double>& 
   return pts;
 }
 
-// Chain mean of a piecewise-linear profile over [0, S], ends held constant.
 double mean_over(const std::vector<std::pair<double, double>>& pts, double S) {
   ForceProfile fp;
   for (const auto& [s, p] : pts) {
@@ -293,7 +268,7 @@ std::vector<Line> lines_of(const Tree& t) {
   return out;
 }
 
-}  // namespace
+}
 
 Tendon tendon_record(const TendonSpec& spec) {
   Tendon t;
@@ -302,18 +277,16 @@ Tendon tendon_record(const TendonSpec& spec) {
   t.force_profile = spec.force;
   double S = spec.profile.empty() ? 0.0 : spec.profile.back().s1;
   t.jack_force = mean_over(spec.force, S);
-  t.losses.mu = t.losses.k = t.losses.slip = 0;  // all inside the authored force
+  t.losses.mu = t.losses.k = t.losses.slip = 0;
   if (spec.ep && spec.ap) {
     t.losses.Ep = *spec.ep;
     t.losses.Ap = *spec.ap;
   } else {
-    t.losses.Ap = 0;  // lossless: the losses need both E_p and A_p
+    t.losses.Ap = 0;
   }
   t.case_id = spec.case_id;
   return t;
 }
-
-// ============================ Tendon ============================
 
 ComponentInfo TendonNode::info() const {
   return {"keta.tendon", "Tendon", "Model", "Prestressing tendon: bar chain + eccentricity + force profile"};
@@ -405,14 +378,11 @@ json::Value TendonNode::params() const {
   return p;
 }
 void TendonNode::set_params(const json::Value& p) {
-  // Normalized to the canonical spelling; an unknown mode is ignored.
   if (const auto* x = p.get("mode"); x && x->is_string())
     if (auto c = canonical_mode(x->as_string()); !c.empty()) mode = c;
   if (const auto* x = p.get("kind"); x && x->is_string()) kind = is_pre(x->as_string()) ? "Pre" : "Post";
   if (const auto* x = p.get("name"); x && x->is_string()) name = x->as_string();
 }
-
-// ============================ Phase ============================
 
 ComponentInfo PhaseNode::info() const {
   return {"keta.phase", "Phase", "Model", "One construction stage: activate/remove bars & supports, apply cases, jack tendons"};
@@ -461,8 +431,6 @@ Outputs<Value> PhaseNode::solve(const SolveCtx&, const std::vector<Tree>& in) co
   return {single(Value::of(std::move(ph)))};
 }
 
-// ============================ Phased Analysis ============================
-
 namespace {
 
 std::string at_point(const Vec3& p) {
@@ -472,8 +440,6 @@ std::string at_point(const Vec3& p) {
 }
 std::string tol_str(double tol) { return Value::number(tol).describe(); }
 
-// The nearest node within tol carrying a model support with the same blocked
-// pattern (a typed reject when none matches).
 Id support_node(const Model& m, const SupportSpec& s, double tol, std::size_t phase_no) {
   const keta::Node* best = nullptr;
   const keta::Node* nearest = nullptr;
@@ -493,7 +459,6 @@ Id support_node(const Model& m, const SupportSpec& s, double tol, std::size_t ph
                        std::to_string(nearest->id) + " but no model support there has the same blocked pattern");
 }
 
-// Structural tendon match: the record Assemble built from an equal spec.
 bool tendon_matches(const Tendon& t, const Tendon& want) {
   if (t.name != want.name || t.case_id != want.case_id || t.force_profile != want.force_profile ||
       t.losses.Ep != want.losses.Ep || t.losses.Ap != want.losses.Ap || t.profile.size() != want.profile.size())
@@ -510,7 +475,7 @@ bool tendon_matches(const Tendon& t, const Tendon& want) {
   return true;
 }
 
-}  // namespace
+}
 
 ComponentInfo PhasedAnalyzeNode::info() const {
   return {"keta.phased", "Phased Analysis", "Analyze", "Staged construction-phasing analysis (incremental superposition)"};
@@ -537,7 +502,6 @@ Outputs<Value> PhasedAnalyzeNode::solve(const SolveCtx& ctx, const std::vector<T
   if (specs.empty()) throw ComponentError::missing("P");
   const double tol = tolerance;
 
-  // ---- resolution: geometry / specs -> ids (typed rejects) ----
   std::set<Id> consumed;
   std::vector<std::pair<const TendonSpec*, Id>> assigned;
   PhasePlan plan;
@@ -569,7 +533,6 @@ Outputs<Value> PhasedAnalyzeNode::solve(const SolveCtx& ctx, const std::vector<T
     for (const SupportSpec& s : ps.remove_supports) ph.remove_support_nodes.push_back(support_node(*model, s, tol, no));
     ph.cases = ps.cases;
     for (const auto& [spec, frac] : ps.tension) {
-      // Re-jack: the identical spec (same wire) targets the same record.
       std::optional<Id> id;
       for (auto it = assigned.rbegin(); it != assigned.rend(); ++it)
         if (*it->first == spec) {
@@ -594,20 +557,17 @@ Outputs<Value> PhasedAnalyzeNode::solve(const SolveCtx& ctx, const std::vector<T
     plan.phases.push_back(std::move(ph));
   }
 
-  // Supports named in an activation list are inactive until then: the working
-  // model starts without them and each phase adds back the node's supports.
   Model work = *model;
   work.supports.clear();
   for (const Support& s : model->supports)
     if (!activated_support_nodes.count(s.node)) work.supports.push_back(s);
-  std::unordered_map<Id, std::vector<const Support*>> supports_of;  // per node, in order
+  std::unordered_map<Id, std::vector<const Support*>> supports_of;
   for (const Support& s : model->supports) supports_of[s.node].push_back(&s);
   for (std::size_t pi = 0; pi < specs.size(); ++pi)
     for (Id n : add_nodes[pi])
       for (const Support* s : supports_of[n]) plan.phases[pi].add_supports.push_back(*s);
   work.invalidate_index();
 
-  // ---- plan validation (every defect at once) ----
   {
     std::vector<std::string> errs;
     std::set<Id> ever, active_bars, active_sup;
@@ -691,7 +651,6 @@ Outputs<Value> PhasedAnalyzeNode::solve(const SolveCtx& ctx, const std::vector<T
   } catch (const std::exception& e) {
     throw ComponentError(std::string("phased analysis failed: ") + e.what());
   }
-  // The two views: cases = phases (id = 1-based index, name = phase name).
   auto view = [&](bool cumulated) {
     auto a = std::make_shared<AnalyzedModel>();
     a->model = model;
@@ -702,8 +661,6 @@ Outputs<Value> PhasedAnalyzeNode::solve(const SolveCtx& ctx, const std::vector<T
       c.name = pr.name;
       a->results.cases.push_back(std::move(c));
     }
-    // Section-point stresses of the phase view, on demand (one shared
-    // section cache: the second view re-solves nothing).
     a->stress_source = std::make_shared<const LazySectionStress>(stress_cache);
     return ResultsRef(std::move(a));
   };
@@ -726,4 +683,4 @@ void PhasedAnalyzeNode::set_params(const json::Value& p) {
   if (const auto* t = p.get("tolerance"); t && t->is_number()) tolerance = t->as_number();
 }
 
-}  // namespace keta::param
+}

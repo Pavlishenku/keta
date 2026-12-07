@@ -11,7 +11,7 @@ namespace keta::param::expr {
 const char* guard_sqrt(double x) { return x < 0.0 ? "square root of a negative number" : nullptr; }
 const char* guard_pow(double a, double b) {
   if (a == 0.0 && b < 0.0) return "zero raised to a negative power";
-  if (std::isinf(b)) return nullptr;  // IEEE pow defines it; overflow is caught after
+  if (std::isinf(b)) return nullptr;
   if (a < 0.0 && std::trunc(b) != b) return "invalid power (non-integer exponent of a negative base)";
   return nullptr;
 }
@@ -32,7 +32,7 @@ void check(const char* why) {
 
 enum class Op { Add, Sub, Mul, Div, Mod, Pow, Lt, Gt, Le, Ge, Eq, Ne };
 
-}  // namespace
+}
 
 struct Node {
   enum class Kind { Num, Var, Neg, Bin, Fn1, Fn2 } kind = Kind::Num;
@@ -171,8 +171,6 @@ std::vector<Tok> tokenize(const std::string& s) {
       double v = 0;
       auto [p, ec] = std::from_chars(text.data(), text.data() + text.size(), v);
       if (ec != std::errc() || p != text.data() + text.size()) {
-        // from_chars reports out_of_range for huge literals; read them as +inf
-        // so the finiteness check names them ("1e400" -> overflow).
         if (ec == std::errc::result_out_of_range && p == text.data() + text.size())
           v = std::strtod(text.c_str(), nullptr);
         else
@@ -199,7 +197,7 @@ std::optional<std::pair<int, int>> infix_bp(T t) {
     case T::EqEq: case T::Ne: case T::Lt: case T::Gt: case T::Le: case T::Ge: return std::pair{1, 2};
     case T::Plus: case T::Minus: return std::pair{3, 4};
     case T::Star: case T::Slash: case T::Percent: return std::pair{5, 6};
-    case T::Caret: return std::pair{8, 7};  // right-associative
+    case T::Caret: return std::pair{8, 7};
     default: return std::nullopt;
   }
 }
@@ -228,7 +226,7 @@ NodeP leaf(double v) {
   return n;
 }
 
-double c_round(double x) { return std::round(x); }  // half away from zero
+double c_round(double x) { return std::round(x); }
 
 struct Parser {
   std::vector<Tok> toks;
@@ -356,7 +354,7 @@ struct Parser {
   }
 };
 
-}  // namespace
+}
 
 Expr Expr::parse(const std::string& source) {
   Parser p{tokenize(source), 0, source.size()};
@@ -369,4 +367,4 @@ Expr Expr::parse(const std::string& source) {
 
 double Expr::eval(const double vars[6]) const { return root_->eval(vars); }
 
-}  // namespace keta::param::expr
+}

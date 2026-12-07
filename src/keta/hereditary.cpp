@@ -7,16 +7,13 @@ namespace keta {
 
 namespace {
 
-// (1 - e^-y)/y with the cancellation-free small-y branch.
 double lambda_of(double y) {
   if (y < 1e-6) return 1.0 - y / 2.0 + y * y / 6.0;
   return -std::expm1(-y) / y;
 }
 double one_minus_exp(double y) { return -std::expm1(-y); }
 
-}  // namespace
-
-// ---------------- compliance functions ----------------
+}
 
 ComplianceFn ec2_compliance(const ConcreteTime& c, double E) {
   require(finite(E) && E > 0, "hereditary: ec2_compliance needs a finite positive E");
@@ -37,8 +34,6 @@ ComplianceFn matlaw_compliance(const MatLaw& law) {
     return 1.0 / e0 + m.phi(t, t0) / m.E_ref(t0);
   };
 }
-
-// ---------------- NNLS (Lawson & Hanson 1974, algorithm 23.10) ----------------
 
 VecX nnls(const MatX& A, const VecX& b, int max_iter) {
   const int n = static_cast<int>(A.cols());
@@ -101,8 +96,6 @@ VecX nnls(const MatX& A, const VecX& b, int max_iter) {
   return x;
 }
 
-// ---------------- Kelvin chain ----------------
-
 double KelvinChain::J_delayed(double dt) const {
   require(dt >= 0, "KelvinChain: negative elapsed time");
   double s = 0;
@@ -135,7 +128,6 @@ KelvinChain fit_kelvin_chain(const ComplianceFn& J, double t0, const KelvinFitOp
     dt[static_cast<std::size_t>(i)] = d;
     double jt = J(t0 + d, t0);
     require(finite(jt) && jt > 0, "fit_kelvin_chain: non-finite compliance sample");
-    // relative weighting: divide the row by J so the residual is |Jfit/J - 1|
     double w = 1.0 / jt;
     b(i) = (jt - c.a0) * w;
     for (int m = 0; m < o.n_units; ++m)
@@ -155,8 +147,6 @@ KelvinChain fit_kelvin_chain(const ComplianceFn& J, double t0, const KelvinFitOp
   return c;
 }
 
-// ---------------- exponential algorithm ----------------
-
 KelvinState kelvin_state(const KelvinChain& c, double t_start) {
   KelvinState s;
   s.gamma.assign(c.tau.size(), 0.0);
@@ -175,8 +165,8 @@ KelvinStep kelvin_step(KelvinState& st, const KelvinChain& c, double t_end, doub
   double flex_delayed = 0;
   for (std::size_t m = 0; m < c.tau.size(); ++m) {
     double y = dt / c.tau[m];
-    double e1 = one_minus_exp(y);      // 1 - e^-y
-    double lam = lambda_of(y);         // (1 - e^-y)/y
+    double e1 = one_minus_exp(y);
+    double lam = lambda_of(y);
     double dg_hist = e1 * (st.sigma * c.a[m] - st.gamma[m]);
     double dg_lin = dsig * c.a[m] * (1.0 - lam);
     st.gamma[m] += dg_hist + dg_lin;
@@ -195,8 +185,6 @@ double kelvin_creep(KelvinState& st, const KelvinChain& c, double t_end) {
   return kelvin_step(st, c, t_end, st.sigma).d_eps_delayed;
 }
 
-// ---------------- Volterra reference ----------------
-
 std::vector<double> log_time_grid(double t0, double dt_min, double dt_max, int n) {
   require(t0 > 0 && dt_min > 0 && dt_max > dt_min && n >= 2, "log_time_grid: bad input");
   std::vector<double> t;
@@ -208,8 +196,6 @@ std::vector<double> log_time_grid(double t0, double dt_min, double dt_max, int n
 }
 
 namespace {
-// Trapezoidal kernel: the average compliance seen by the stress increment
-// applied over the step (t_{j-1}, t_j], observed at t_i.
 double jbar(const ComplianceFn& J, double ti, double tjm1, double tj) {
   return 0.5 * (J(ti, tjm1) + J(ti, tj));
 }
@@ -218,7 +204,7 @@ void check_grid(const std::vector<double>& t) {
   for (std::size_t i = 1; i < t.size(); ++i)
     require(t[i] > t[i - 1], "volterra: grid must be strictly increasing");
 }
-}  // namespace
+}
 
 std::vector<double> volterra_strain(const ComplianceFn& J, const std::vector<double>& t,
                                     const std::vector<double>& sigma) {
@@ -261,4 +247,4 @@ std::vector<double> relaxation_function(const ComplianceFn& J, double t0,
   return volterra_stress(J, t, unit);
 }
 
-}  // namespace keta
+}

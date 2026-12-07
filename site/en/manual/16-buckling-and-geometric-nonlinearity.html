@@ -1,36 +1,44 @@
-<!doctype html><html lang="en"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width, initial-scale=1"/><title>Buckling and geometric nonlinearity — Python API User Manual — keta</title><meta name="description" content="The reference case is computed linearly; its axial forces define the geometric stiffness matrix K g , and the multipliers λ are sought such that (K + λ K g ) …"/><link rel="canonical" href="https://pavlishenku.github.io/keta/en/manual/16-buckling-and-geometric-nonlinearity.html"/><link rel="alternate" hreflang="en" href="https://pavlishenku.github.io/keta/en/manual/16-buckling-and-geometric-nonlinearity.html"/><link rel="alternate" hreflang="fr" href="https://pavlishenku.github.io/keta/fr/manuel/16-flambement-et-non-linearite-geometrique.html"/><link rel="stylesheet" href="../../assets/fonts.css"/><link rel="stylesheet" href="../../assets/katex/katex.min.css"/><link rel="stylesheet" href="../../assets/site.css"/></head><body><header class="bandeau"><div class="bandeau-int"><a class="nom" href="../../en/index.html">keta</a><nav><a href="../../en/index.html">Home</a><a href="../../en/manual/index.html" class="actif">User manual</a><a href="../../en/principles/index.html">Calculation principles</a><a href="../../en/manual/commands.html">Command summary</a></nav><span class="langue"><b>EN</b> · <a href="../../fr/manuel/16-flambement-et-non-linearite-geometrique.html" hreflang="fr">Français</a></span></div></header><div class="cadre"><nav class="table-nav"><div class="doc"><a href="../../en/manual/index.html">Python API User Manual</a></div><div class="partie">Overview and installation</div><ol><li><a href="../../en/manual/01-overview-of-keta.html"><span class="n">1</span>Overview of keta</a></li><li><a href="../../en/manual/02-installation.html"><span class="n">2</span>Installation</a></li><li><a href="../../en/manual/03-units-axes-and-sign-conventions.html"><span class="n">3</span>Units, axes and sign conventions</a></li><li><a href="../../en/manual/04-organisation-of-an-analysis.html"><span class="n">4</span>Organisation of an analysis</a></li></ol><div class="partie">Description of the commands</div><ol><li><a href="../../en/manual/05-general-commands.html"><span class="n">5</span>General commands</a></li><li><a href="../../en/manual/06-description-of-the-geometry.html"><span class="n">6</span>Description of the geometry</a></li><li><a href="../../en/manual/07-materials.html"><span class="n">7</span>Materials</a></li><li><a href="../../en/manual/08-prestressing.html"><span class="n">8</span>Prestressing</a></li><li><a href="../../en/manual/09-selective-activation.html"><span class="n">9</span>Selective activation</a></li><li><a href="../../en/manual/10-output-domain.html"><span class="n">10</span>Output domain</a></li><li><a href="../../en/manual/11-fixed-loads.html"><span class="n">11</span>Fixed loads</a></li><li><a href="../../en/manual/12-live-loads.html"><span class="n">12</span>Live loads</a></li><li><a href="../../en/manual/13-staged-construction.html"><span class="n">13</span>Staged construction</a></li><li><a href="../../en/manual/14-dynamics.html"><span class="n">14</span>Dynamics</a></li><li><a href="../../en/manual/15-wind.html"><span class="n">15</span>Wind</a></li><li class="courant"><a href="../../en/manual/16-buckling-and-geometric-nonlinearity.html"><span class="n">16</span>Buckling and geometric nonlinearity</a><ol class="sections"><li><a href="#s16.1"><span class="n">16.1</span>Linear elastic buckling</a></li><li><a href="#s16.2"><span class="n">16.2</span>Geometric imperfections</a></li><li><a href="#s16.3"><span class="n">16.3</span>Second order</a></li><li><a href="#s16.4"><span class="n">16.4</span>Large displacements</a></li><li><a href="#s16.5"><span class="n">16.5</span>Arc length and collapse load</a></li><li><a href="#s16.6"><span class="n">16.6</span>Buckling on a fixed state</a></li><li><a href="#s16.7"><span class="n">16.7</span>Saved tangent states</a></li><li><a href="#s16.8"><span class="n">16.8</span>Non-uniform torsion and lateral-torsional buckling</a></li></ol></li><li><a href="../../en/manual/17-nonlinear-links-soils-and-nonlinear-materials.html"><span class="n">17</span>Nonlinear links, soils and nonlinear materials</a></li><li><a href="../../en/manual/18-fire-analysis.html"><span class="n">18</span>Fire analysis</a></li><li><a href="../../en/manual/19-envelopes-and-combinations.html"><span class="n">19</span>Envelopes and combinations</a></li><li><a href="../../en/manual/20-data-listing-and-results-output.html"><span class="n">20</span>Data listing and results output</a></li><li><a href="../../en/manual/21-programming-the-data.html"><span class="n">21</span>Programming the data</a></li><li><a href="../../en/manual/22-section-checking-tools.html"><span class="n">22</span>Section checking tools</a></li></ol><div class="partie">Complete annotated examples</div><ol><li><a href="../../en/manual/23-closed-frame-on-elastic-soil.html"><span class="n">23</span>Closed frame on elastic soil</a></li><li><a href="../../en/manual/24-cable-stayed-bridge.html"><span class="n">24</span>Cable-stayed bridge</a></li></ol><div class="partie">Application examples</div><ol><li><a href="../../en/manual/25-timoshenko-cantilever.html"><span class="n">25</span>Timoshenko cantilever</a></li><li><a href="../../en/manual/26-fixed-beam-on-an-intermediate-support.html"><span class="n">26</span>Fixed beam on an intermediate support</a></li><li><a href="../../en/manual/27-portal-frame-statically-indeterminate-to-the-second-degree.html"><span class="n">27</span>Portal frame statically indeterminate to the second degree</a></li><li><a href="../../en/manual/28-l-shaped-frame-under-a-thermal-gradient.html"><span class="n">28</span>L-shaped frame under a thermal gradient</a></li><li><a href="../../en/manual/29-plane-pin-jointed-truss.html"><span class="n">29</span>Plane pin-jointed truss</a></li><li><a href="../../en/manual/30-suspended-wires-under-a-thermal-action.html"><span class="n">30</span>Suspended wires under a thermal action</a></li><li><a href="../../en/manual/31-ground-beam-on-elastic-soil-loaded-at-its-end.html"><span class="n">31</span>Ground beam on elastic soil loaded at its end</a></li><li><a href="../../en/manual/32-buckling-of-a-telescopic-column.html"><span class="n">32</span>Buckling of a telescopic column</a></li><li><a href="../../en/manual/33-elastica-of-a-compressed-mast.html"><span class="n">33</span>Elastica of a compressed mast</a></li><li><a href="../../en/manual/34-natural-frequencies-of-a-beam-carrying-an-attachment.html"><span class="n">34</span>Natural frequencies of a beam carrying an attachment</a></li><li><a href="../../en/manual/35-sierpinski-truss.html"><span class="n">35</span>Sierpinski truss</a></li></ol><div class="partie">Appendices</div><ol><li><a href="../../en/manual/a-calculation-principles.html"><span class="n">A</span>Calculation principles</a></li><li><a href="../../en/manual/b-formats-of-the-results.html"><span class="n">B</span>Formats of the results</a></li><li><a href="../../en/manual/c-features-awaiting-a-python-interface.html"><span class="n">C</span>Features awaiting a Python interface</a></li></ol></nav><main><h1 class="chapitre" id="c16"><span class="chap-label">Chapter 16 </span><span class="chap-titre">Buckling and geometric nonlinearity</span></h1>
+<!doctype html><html lang="en"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width, initial-scale=1"/><title>Buckling and geometric nonlinearity — Python API User Manual — keta</title><meta name="description" content="The analyses of this chapter belong to the m.stability family of the model. Each one bears on a state : a load case or a combination ( Case or Combination …"/><link rel="canonical" href="https://pavlishenku.github.io/keta/en/manual/16-buckling-and-geometric-nonlinearity.html"/><link rel="alternate" hreflang="en" href="https://pavlishenku.github.io/keta/en/manual/16-buckling-and-geometric-nonlinearity.html"/><link rel="alternate" hreflang="fr" href="https://pavlishenku.github.io/keta/fr/manuel/16-flambement-et-non-linearite-geometrique.html"/><link rel="stylesheet" href="../../assets/fonts.css"/><link rel="stylesheet" href="../../assets/katex/katex.min.css"/><link rel="stylesheet" href="../../assets/site.css"/></head><body><header class="bandeau"><div class="bandeau-int"><a class="nom" href="../../en/index.html">keta</a><nav><a href="../../en/index.html">Home</a><a href="../../en/manual/index.html" class="actif">User manual</a><a href="../../en/principles/index.html">Calculation principles</a><a href="../../en/manual/commands.html">Command summary</a></nav><span class="langue"><b>EN</b> · <a href="../../fr/manuel/16-flambement-et-non-linearite-geometrique.html" hreflang="fr">Français</a></span></div></header><div class="cadre"><nav class="table-nav"><div class="doc"><a href="../../en/manual/index.html">Python API User Manual</a></div><div class="partie">Overview and installation</div><ol><li><a href="../../en/manual/01-overview-of-keta.html"><span class="n">1</span>Overview of keta</a></li><li><a href="../../en/manual/02-installation.html"><span class="n">2</span>Installation</a></li><li><a href="../../en/manual/03-units-axes-and-sign-conventions.html"><span class="n">3</span>Units, axes and sign conventions</a></li><li><a href="../../en/manual/04-organisation-of-an-analysis.html"><span class="n">4</span>Organisation of an analysis</a></li></ol><div class="partie">Description of the commands</div><ol><li><a href="../../en/manual/05-general-commands.html"><span class="n">5</span>General commands</a></li><li><a href="../../en/manual/06-description-of-the-geometry.html"><span class="n">6</span>Description of the geometry</a></li><li><a href="../../en/manual/07-materials.html"><span class="n">7</span>Materials</a></li><li><a href="../../en/manual/08-prestressing.html"><span class="n">8</span>Prestressing</a></li><li><a href="../../en/manual/09-selective-activation.html"><span class="n">9</span>Selective activation</a></li><li><a href="../../en/manual/10-output-domain.html"><span class="n">10</span>Output domain</a></li><li><a href="../../en/manual/11-fixed-loads.html"><span class="n">11</span>Fixed loads</a></li><li><a href="../../en/manual/12-live-loads.html"><span class="n">12</span>Live loads</a></li><li><a href="../../en/manual/13-staged-construction.html"><span class="n">13</span>Staged construction</a></li><li><a href="../../en/manual/14-dynamics.html"><span class="n">14</span>Dynamics</a></li><li><a href="../../en/manual/15-wind.html"><span class="n">15</span>Wind</a></li><li class="courant"><a href="../../en/manual/16-buckling-and-geometric-nonlinearity.html"><span class="n">16</span>Buckling and geometric nonlinearity</a><ol class="sections"><li><a href="#s16.1"><span class="n">16.1</span>Linear elastic buckling</a></li><li><a href="#s16.2"><span class="n">16.2</span>Geometric imperfections</a></li><li><a href="#s16.3"><span class="n">16.3</span>Second order</a></li><li><a href="#s16.4"><span class="n">16.4</span>Large displacements</a></li><li><a href="#s16.5"><span class="n">16.5</span>Arc length and collapse load</a></li><li><a href="#s16.6"><span class="n">16.6</span>Buckling on a fixed state</a></li><li><a href="#s16.7"><span class="n">16.7</span>Saved tangent states</a></li><li><a href="#s16.8"><span class="n">16.8</span>Non-uniform torsion and lateral-torsional buckling</a></li></ol></li><li><a href="../../en/manual/17-nonlinear-links-soils-and-nonlinear-materials.html"><span class="n">17</span>Nonlinear links, soils and nonlinear materials</a></li><li><a href="../../en/manual/18-fire-analysis.html"><span class="n">18</span>Fire analysis</a></li><li><a href="../../en/manual/19-envelopes-and-combinations.html"><span class="n">19</span>Envelopes and combinations</a></li><li><a href="../../en/manual/20-data-listing-and-results-output.html"><span class="n">20</span>Data listing and results output</a></li><li><a href="../../en/manual/21-programming-the-data.html"><span class="n">21</span>Programming the data</a></li><li><a href="../../en/manual/22-section-checking-tools.html"><span class="n">22</span>Section checking tools</a></li></ol><div class="partie">Complete annotated examples</div><ol><li><a href="../../en/manual/23-closed-frame-on-elastic-soil.html"><span class="n">23</span>Closed frame on elastic soil</a></li><li><a href="../../en/manual/24-cable-stayed-bridge.html"><span class="n">24</span>Cable-stayed bridge</a></li></ol><div class="partie">Application examples</div><ol><li><a href="../../en/manual/25-timoshenko-cantilever.html"><span class="n">25</span>Timoshenko cantilever</a></li><li><a href="../../en/manual/26-fixed-beam-on-an-intermediate-support.html"><span class="n">26</span>Fixed beam on an intermediate support</a></li><li><a href="../../en/manual/27-portal-frame-statically-indeterminate-to-the-second-degree.html"><span class="n">27</span>Portal frame statically indeterminate to the second degree</a></li><li><a href="../../en/manual/28-l-shaped-frame-under-a-thermal-gradient.html"><span class="n">28</span>L-shaped frame under a thermal gradient</a></li><li><a href="../../en/manual/29-plane-pin-jointed-truss.html"><span class="n">29</span>Plane pin-jointed truss</a></li><li><a href="../../en/manual/30-suspended-wires-under-a-thermal-action.html"><span class="n">30</span>Suspended wires under a thermal action</a></li><li><a href="../../en/manual/31-ground-beam-on-elastic-soil-loaded-at-its-end.html"><span class="n">31</span>Ground beam on elastic soil loaded at its end</a></li><li><a href="../../en/manual/32-buckling-of-a-telescopic-column.html"><span class="n">32</span>Buckling of a telescopic column</a></li><li><a href="../../en/manual/33-elastica-of-a-compressed-mast.html"><span class="n">33</span>Elastica of a compressed mast</a></li><li><a href="../../en/manual/34-natural-frequencies-of-a-beam-carrying-an-attachment.html"><span class="n">34</span>Natural frequencies of a beam carrying an attachment</a></li><li><a href="../../en/manual/35-sierpinski-truss.html"><span class="n">35</span>Sierpinski truss</a></li></ol><div class="partie">Appendices</div><ol><li><a href="../../en/manual/a-calculation-principles.html"><span class="n">A</span>Calculation principles</a></li><li><a href="../../en/manual/b-formats-of-the-results.html"><span class="n">B</span>Formats of the results</a></li><li><a href="../../en/manual/c-features-awaiting-a-python-interface.html"><span class="n">C</span>Features awaiting a Python interface</a></li><li><a href="../../en/manual/d-moving-from-1-0-to-2-0.html"><span class="n">D</span>Moving from 1.0 to 2.0</a></li></ol></nav><main><h1 class="chapitre" id="c16"><span class="chap-label">Chapter 16 </span><span class="chap-titre">Buckling and geometric nonlinearity</span></h1>
+
+<p>The analyses of this chapter belong to the <code>m.stability</code> family of the model. Each one
+bears on a <b>state</b>: a load case or a combination (<code>Case</code> or <code>Combination</code>
+entity), given as first argument; a combination is analysed as the case carrying its factored loads,
+computed on a copy of the model. Modes and the points of a path are numbered from 1.</p>
 
 <h2 id="s16.1"><span class="num">16.1</span> Linear elastic buckling<a class="ancre" href="#s16.1" aria-hidden="true">#</a></h2>
-<div class="cmd" id="k102"><div class="cmd-tag">Syntax</div><pre>m.<b>buckling</b>(case=None, n_modes=6)  →  Buckling</pre></div>
-<div class="tableau"><table class='params'><thead><tr><th>Parameter</th><th>Unit</th><th>Default</th><th>Meaning</th></tr></thead><tbody><tr><td class='pn'><code>case</code></td><td class='pu'>—</td><td class='pd'>first case</td><td>reference load case</td></tr><tr><td class='pn'><code>n_modes</code></td><td class='pu'>—</td><td class='pd'>6</td><td>number of buckling modes computed</td></tr></tbody></table></div>
-<p>The reference case is computed linearly; its axial forces define the geometric
+<div class="cmd" id="k107"><div class="cmd-tag">Syntax</div><pre>m.stability.<b>buckling</b>(state, *, n_modes=6)  →  Buckling</pre></div>
+<div class="tableau"><table class='params'><thead><tr><th>Parameter</th><th>Unit</th><th>Default</th><th>Meaning</th></tr></thead><tbody><tr><td class='pn'><code>state</code></td><td class='pu'>—</td><td class='pd'>—</td><td>reference load case or combination</td></tr><tr><td class='pn'><code>n_modes</code></td><td class='pu'>—</td><td class='pd'>6</td><td>number of buckling modes computed</td></tr></tbody></table></div>
+<p>The reference state is computed linearly; its axial forces define the geometric
 stiffness matrix K<sub>g</sub>, and the multipliers λ are sought such that
-(K + λ K<sub>g</sub>) φ = 0. The critical loads are λ times the loads of the case. The
+(K + λ K<sub>g</sub>) φ = 0. The critical loads are λ times the loads of the state. The
 <code>Buckling</code> object provides:</p>
 <div class="tableau"><table class="simple"><thead><tr><th>Item</th><th>Result</th></tr></thead><tbody>
-<tr><td><code>factors</code></td><td>positive critical multipliers, increasing</td></tr>
-<tr><td><code>n_modes</code>, <code>node_ids</code></td><td>number of modes, node identifiers</td></tr>
-<tr><td><code>mode(k)</code></td><td>shape of mode k, [(node, (6 components)), …], unit maximum amplitude</td></tr>
-<tr><td><code>mode_displacement(k, node)</code></td><td>components of mode k at a node</td></tr>
+<tr><td><code>factors</code></td><td>positive critical multipliers, increasing (numpy array)</td></tr>
+<tr><td><code>n_modes</code>, <code>nodes</code></td><td>number of modes, nodes of the mode shapes</td></tr>
+<tr><td><code>mode(k)</code></td><td>mode k (1 for the first): <code>Mode(number, value, shape)</code>, <code>value</code> being the multiplier and <code>shape</code> the dictionary {node: <code>Displacement</code>}, unit maximum amplitude</td></tr>
+<tr><td><code>mode(k).displacement(node)</code></td><td>components of mode k at a node</td></tr>
 </tbody></table></div>
 <div class="rem"><span class="rem-tag">Note</span><p>The geometric stiffness of a bar is that of the cubic interpolation: a compressed bar
 must be divided into several elements (4 to 8 per buckling half-wave) to obtain
 the critical load accurately.</p></div>
 
 <h2 id="s16.2"><span class="num">16.2</span> Geometric imperfections<a class="ancre" href="#s16.2" aria-hidden="true">#</a></h2>
-<div class="cmd" id="k103"><div class="cmd-tag">Syntax</div><pre>m.<b>apply_imperfection</b>(buckling, mode=0, scale=1.0)  →  Model
-m.apply_imperfection_shape(shape, node_ids, scale=1.0)  →  Model</pre></div>
-<div class="tableau"><table class='params'><thead><tr><th>Parameter</th><th>Unit</th><th>Default</th><th>Meaning</th></tr></thead><tbody><tr><td class='pn'><code>buckling</code></td><td class='pu'>—</td><td class='pd'>—</td><td>buckling result of the same model</td></tr><tr><td class='pn'><code>mode</code></td><td class='pu'>—</td><td class='pd'>0</td><td>index of the mode used as imperfection shape</td></tr><tr><td class='pn'><code>scale</code></td><td class='pu'>m</td><td class='pd'>1</td><td>maximum amplitude of the imperfection (the mode being normalised to unity)</td></tr><tr><td class='pn'><code>shape</code></td><td class='pu'>m</td><td class='pd'>—</td><td>arbitrary shape: list of (dx, dy, dz, rx, ry, rz) per node</td></tr><tr><td class='pn'><code>node_ids</code></td><td class='pu'>—</td><td class='pd'>—</td><td>nodes corresponding to the rows of <code>shape</code></td></tr></tbody></table></div>
-<p>These methods return a <b>new</b> model whose nodes are moved by the imperfection;
-the original model is not modified. The new model is then computed to second order or with
-large displacements.</p>
+<div class="cmd" id="k108"><div class="cmd-tag">Syntax</div><pre>m.stability.<b>imperfect</b>(*, buckling=None, mode=1, shape=None, scale=1.0)  →  Model</pre></div>
+<div class="tableau"><table class='params'><thead><tr><th>Parameter</th><th>Unit</th><th>Default</th><th>Meaning</th></tr></thead><tbody><tr><td class='pn'><code>buckling</code></td><td class='pu'>—</td><td class='pd'>None</td><td>buckling result of the same model</td></tr><tr><td class='pn'><code>mode</code></td><td class='pu'>—</td><td class='pd'>1</td><td>number of the mode used as imperfection shape</td></tr><tr><td class='pn'><code>shape</code></td><td class='pu'>m</td><td class='pd'>None</td><td>arbitrary shape, instead of a mode: {node: (dx, dy, dz, rx, ry, rz)}</td></tr><tr><td class='pn'><code>scale</code></td><td class='pu'>m</td><td class='pd'>1</td><td>maximum amplitude of the imperfection (the mode being normalised to unity)</td></tr></tbody></table></div>
+<p>Either a buckling result and its mode, or a shape, is given, one of them. The method returns a
+<b>new</b> model whose nodes are moved by the imperfection; the original model is not modified. This
+derived model belongs to the same lineage: the entities of the original model (nodes, bars, cases)
+remain valid in it and designate the same objects. It is then computed to second order or with large
+displacements (<code>mi.stability.second_order(C)</code>, C being a case of the original model).</p>
 <div class="imp"><span class="rem-tag">Important</span><p>An imperfection slightly tilts vertical bars: their local axes change rule
 (Section 3.3). For a column whose studied bending takes place along Y, orient the section by
-<code>beta</code> so that buckling occurs along X, as in the example below.</p></div>
+<code>roll</code> (<code>m.bars.add(..., roll=math.pi / 2)</code>) so that buckling occurs along X, as
+in the example below.</p></div>
 
 <h2 id="s16.3"><span class="num">16.3</span> Second order<a class="ancre" href="#s16.3" aria-hidden="true">#</a></h2>
-<div class="cmd" id="k104"><div class="cmd-tag">Syntax</div><pre>m.<b>second_order</b>(case=None, stations=11, max_iterations=30, exact_stability=False)  →  SecondOrder</pre></div>
-<div class="tableau"><table class='params'><thead><tr><th>Parameter</th><th>Unit</th><th>Default</th><th>Meaning</th></tr></thead><tbody><tr><td class='pn'><code>case</code></td><td class='pu'>—</td><td class='pd'>first case</td><td>load case</td></tr><tr><td class='pn'><code>stations</code></td><td class='pu'>—</td><td class='pd'>11</td><td>output stations per bar</td></tr><tr><td class='pn'><code>max_iterations</code></td><td class='pu'>—</td><td class='pd'>30</td><td>maximum number of iterations</td></tr><tr><td class='pn'><code>exact_stability</code></td><td class='pu'>—</td><td class='pd'>False</td><td>stiffness of each bar given by the stability functions (exact solution of the beam-column): a single bar per member suffices; False: consistent geometric stiffness, which requires the bars to be subdivided</td></tr></tbody></table></div>
+<div class="cmd" id="k109"><div class="cmd-tag">Syntax</div><pre>m.stability.<b>second_order</b>(state, *, stations=11, max_iterations=30, exact_stability=False,
+                          threads=None)  →  SecondOrder</pre></div>
+<div class="tableau"><table class='params'><thead><tr><th>Parameter</th><th>Unit</th><th>Default</th><th>Meaning</th></tr></thead><tbody><tr><td class='pn'><code>state</code></td><td class='pu'>—</td><td class='pd'>—</td><td>load case or combination</td></tr><tr><td class='pn'><code>stations</code></td><td class='pu'>—</td><td class='pd'>11</td><td>output stations per bar</td></tr><tr><td class='pn'><code>max_iterations</code></td><td class='pu'>—</td><td class='pd'>30</td><td>maximum number of iterations</td></tr><tr><td class='pn'><code>exact_stability</code></td><td class='pu'>—</td><td class='pd'>False</td><td>stiffness of each bar given by the stability functions (exact solution of the beam-column): a single bar per member suffices; False: consistent geometric stiffness, which requires the bars to be subdivided</td></tr></tbody></table></div>
 <div class="principe"><span class="rem-tag">Principle</span><p>For a bar compressed by <span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord mathnormal" style="margin-right:0.13889em;">P</span></span></span></span>, bending obeys <span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.9713em;vertical-align:-0.0833em;"></span><span class="mord mathnormal" style="margin-right:0.05764em;">E</span><span class="mord mathnormal" style="margin-right:0.07847em;">I</span><span class="mspace" style="margin-right:0.1667em;"></span><span class="mord"><span class="mord mathnormal" style="margin-right:0.02691em;">w</span><span class="msupsub"><span class="vlist-t"><span class="vlist-r"><span class="vlist" style="height:0.888em;"><span style="top:-3.063em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight"><span class="mopen mtight">(</span><span class="mord mtight">4</span><span class="mclose mtight">)</span></span></span></span></span></span></span></span></span><span class="mspace" style="margin-right:0.2222em;"></span><span class="mbin">+</span><span class="mspace" style="margin-right:0.2222em;"></span></span><span class="base"><span class="strut" style="height:0.7519em;"></span><span class="mord mathnormal" style="margin-right:0.13889em;">P</span><span class="mspace" style="margin-right:0.1667em;"></span><span class="mord"><span class="mord mathnormal" style="margin-right:0.02691em;">w</span><span class="msupsub"><span class="vlist-t"><span class="vlist-r"><span class="vlist" style="height:0.7519em;"><span style="top:-3.063em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight"><span class="mord mtight">′′</span></span></span></span></span></span></span></span></span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">=</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:0.625em;vertical-align:-0.1944em;"></span><span class="mord mathnormal" style="margin-right:0.03588em;">q</span></span></span></span>.
 With <span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6944em;"></span><span class="mord mathnormal" style="margin-right:0.03148em;">k</span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">=</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:1.24em;vertical-align:-0.305em;"></span><span class="mord sqrt"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.935em;"><span class="svg-align" style="top:-3.2em;"><span class="pstrut" style="height:3.2em;"></span><span class="mord" style="padding-left:1em;"><span class="mord mathnormal" style="margin-right:0.13889em;">P</span><span class="mord">/</span><span class="mord mathnormal" style="margin-right:0.05764em;">E</span><span class="mord mathnormal" style="margin-right:0.07847em;">I</span></span></span><span style="top:-2.895em;"><span class="pstrut" style="height:3.2em;"></span><span class="hide-tail" style="min-width:1.02em;height:1.28em;"><svg xmlns="http://www.w3.org/2000/svg" width="400em" height="1.28em" viewBox="0 0 400000 1296" preserveAspectRatio="xMinYMin slice"><path d="M263,681c0.7,0,18,39.7,52,119
 c34,79.3,68.167,158.7,102.5,238c34.3,79.3,51.8,119.3,52.5,120
@@ -52,46 +60,46 @@ bar is subdivided.</p></div>
 <figcaption><b>Figure 16.1</b> — Compressed cantilever and second-order amplification</figcaption></figure>
 <p>Second-order computation (P-Δ effect): equilibrium is written on the deformed configuration by
 means of the geometric stiffness of the axial forces, iterated until convergence. The result
-is read by the methods of a static case (<code>displacement</code>, <code>reactions</code>,
-<code>bar_forces</code>, <code>bar_end_forces(bar)</code>, …) and gives the number of iterations
-<code>iterations</code>.</p>
+is read by the accessors of a static state (<code>displacement(node)</code>, <code>reactions</code>,
+<code>forces(bar)</code>, <code>end_forces(bar)</code>, …, Chapter 10) and gives the number of
+iterations <code>iterations</code>.</p>
 <div class="exemple"><div class="ex-tete"><span>Example</span><code>examples/manual/ex_flambement.py</code></div><pre class="code"><span class="co"># Buckling and second order: pinned-pinned column of 6 m (HEB 200), buckling about the weak axis.</span>
-<span class="co"># beta = pi/2 orients the weak axis so that buckling occurs along X (see the note</span>
+<span class="co"># roll = pi/2 orients the weak axis so that buckling occurs along X (see the note</span>
 <span class="co"># on the local axes of nearly vertical bars).</span>
 <span class="kw">import</span> math
 <span class="kw">import</span> keta
+<span class="kw">from</span> keta.units <span class="kw">import</span> GPa, kN, kNm, mm
 
-L, n, P = <span class="nu">6.0</span>, <span class="nu">12</span>, <span class="nu">100e3</span>
-<span class="kw">def</span> column():
-    m = keta.<span class="fn">Model</span>()
-    nd = [m.<span class="fn">add_node</span>(<span class="nu">0</span>, <span class="nu">0</span>, L * i / n) <span class="kw">for</span> i <span class="kw">in</span> <span class="bi">range</span>(n + <span class="nu">1</span>)]
-    sec, steel = m.<span class="fn">add_section</span>(<span class="st">&quot;HEB200&quot;</span>), m.<span class="fn">steel</span>()
-    b = [m.<span class="fn">add_beam</span>(nd[i], nd[i + <span class="nu">1</span>], sec, steel, beta=math.pi / <span class="nu">2</span>) <span class="kw">for</span> i <span class="kw">in</span> <span class="bi">range</span>(n)]
-    m.<span class="fn">add_support</span>(nd[<span class="nu">0</span>], dx=<span class="kw">True</span>, dy=<span class="kw">True</span>, dz=<span class="kw">True</span>, rz=<span class="kw">True</span>)
-    m.<span class="fn">add_support</span>(nd[-<span class="nu">1</span>], dx=<span class="kw">True</span>, dy=<span class="kw">True</span>)
-    m.<span class="fn">add_point_load</span>(nd[-<span class="nu">1</span>], fz=-P, case=<span class="nu">1</span>)
-    <span class="kw">return</span> m, nd, b
+L, n, P = <span class="nu">6.0</span>, <span class="nu">12</span>, <span class="nu">100</span> * kN
+m = keta.<span class="fn">Model</span>()
+sec, steel = m.sections.<span class="fn">catalog</span>(<span class="st">&quot;HEB200&quot;</span>), m.materials.<span class="fn">steel</span>(<span class="st">&quot;S355&quot;</span>)
+nd = [m.nodes.<span class="fn">add</span>(<span class="nu">0</span>, <span class="nu">0</span>, L * i / n) <span class="kw">for</span> i <span class="kw">in</span> <span class="bi">range</span>(n + <span class="nu">1</span>)]
+b = [m.bars.<span class="fn">add</span>(nd[i], nd[i + <span class="nu">1</span>], section=sec, material=steel, roll=math.pi / <span class="nu">2</span>) <span class="kw">for</span> i <span class="kw">in</span> <span class="bi">range</span>(n)]
+m.supports.<span class="fn">add</span>(nd[<span class="nu">0</span>], block=<span class="st">&quot;dx dy dz rz&quot;</span>)
+m.supports.<span class="fn">add</span>(nd[-<span class="nu">1</span>], block=<span class="st">&quot;dx dy&quot;</span>)
+C = m.cases.<span class="fn">add</span>(<span class="st">&quot;P&quot;</span>)
+C.<span class="fn">point</span>(nd[-<span class="nu">1</span>], fz=-P)
 
-m, nd, b = column()
-bk = m.<span class="fn">buckling</span>(case=<span class="nu">1</span>, n_modes=<span class="nu">3</span>)
+bk = m.stability.<span class="fn">buckling</span>(C, n_modes=<span class="nu">3</span>)
 <span class="bi">print</span>(bk)
-Iz = keta.<span class="fn">section_props</span>(<span class="st">&quot;HEB200&quot;</span>)[<span class="st">&quot;Iz&quot;</span>]
-Pcr = math.pi**<span class="nu">2</span> * <span class="nu">210e9</span> * Iz / L**<span class="nu">2</span>
-<span class="bi">print</span>(<span class="st">f&quot;</span><span class="st">critical factors: </span>{[<span class="bi">round</span>(x, <span class="nu">4</span>) <span class="kw">for</span> x <span class="kw">in</span> bk.factors]}<span class="st">&quot;</span>)
+Iz = keta.sections.<span class="fn">catalog</span>(<span class="st">&quot;HEB200&quot;</span>).Iz
+Pcr = math.pi**<span class="nu">2</span> * <span class="nu">210</span> * GPa * Iz / L**<span class="nu">2</span>
+<span class="bi">print</span>(<span class="st">f&quot;</span><span class="st">critical factors: </span>{bk.factors.<span class="fn">round</span>(<span class="nu">4</span>).<span class="fn">tolist</span>()}<span class="st">&quot;</span>)
 <span class="bi">print</span>(<span class="st">f&quot;</span><span class="st">Euler (weak axis): Pcr / P = </span>{Pcr / P:<span class="st">.4f</span>}<span class="st">&quot;</span>)
-<span class="bi">print</span>(<span class="st">f&quot;</span><span class="st">mode 1: components of the mid-height node = </span>{[<span class="bi">round</span>(v, <span class="nu">4</span>) + <span class="nu">0.0</span> <span class="kw">for</span> v <span class="kw">in</span> bk.<span class="fn">mode_displacement</span>(<span class="nu">0</span>, nd[n // <span class="nu">2</span>])]}<span class="st">&quot;</span>)
+<span class="bi">print</span>(<span class="st">f&quot;</span><span class="st">mode 1: components of the mid-height node = </span><span class="st">&quot;</span>
+      <span class="st">f&quot;</span>{[<span class="bi">round</span>(v, <span class="nu">4</span>) + <span class="nu">0.0</span> <span class="kw">for</span> v <span class="kw">in</span> bk.<span class="fn">mode</span>(<span class="nu">1</span>).<span class="fn">displacement</span>(nd[n // <span class="nu">2</span>])]}<span class="st">&quot;</span>)
 
 <span class="co"># Initial imperfection in the shape of mode 1, amplitude L/300, then second-order analysis</span>
-imperfect = m.<span class="fn">apply_imperfection</span>(bk, mode=<span class="nu">0</span>, scale=L / <span class="nu">300</span>)
-so = imperfect.<span class="fn">second_order</span>(case=<span class="nu">1</span>, max_iterations=<span class="nu">50</span>)
-u = <span class="bi">max</span>(<span class="bi">abs</span>(so.<span class="fn">displacement</span>(x)[<span class="nu">0</span>]) <span class="kw">for</span> x <span class="kw">in</span> nd)
-<span class="bi">print</span>(<span class="st">f&quot;</span><span class="st">second order: </span>{so.iterations}<span class="st"> iterations, max additional displacement </span>{u * <span class="nu">1e3</span>:<span class="st">.3f</span>}<span class="st"> mm</span><span class="st">&quot;</span>)
+mi = m.stability.<span class="fn">imperfect</span>(buckling=bk, mode=<span class="nu">1</span>, scale=L / <span class="nu">300</span>)   <span class="co"># derived model: C denotes the same case there</span>
+so = mi.stability.<span class="fn">second_order</span>(C, max_iterations=<span class="nu">50</span>)
+u = <span class="bi">max</span>(<span class="bi">abs</span>(so.<span class="fn">displacement</span>(x).ux) <span class="kw">for</span> x <span class="kw">in</span> nd)
+<span class="bi">print</span>(<span class="st">f&quot;</span><span class="st">second order: </span>{so.iterations}<span class="st"> iterations, max additional displacement </span>{u / mm:<span class="st">.3f</span>}<span class="st"> mm</span><span class="st">&quot;</span>)
 amp = <span class="nu">1</span> / (<span class="nu">1</span> - P / Pcr)
-<span class="bi">print</span>(<span class="st">f&quot;</span><span class="st">theoretical amplification e0 / (Pcr/P - 1) = </span>{L / <span class="nu">300</span> / (Pcr / P - <span class="nu">1</span>) * <span class="nu">1e3</span>:<span class="st">.3f</span>}<span class="st"> mm </span><span class="st">&quot;</span>
+<span class="bi">print</span>(<span class="st">f&quot;</span><span class="st">theoretical amplification e0 / (Pcr/P - 1) = </span>{L / <span class="nu">300</span> / (Pcr / P - <span class="nu">1</span>) / mm:<span class="st">.3f</span>}<span class="st"> mm </span><span class="st">&quot;</span>
       <span class="st">f&quot;</span><span class="st">(factor 1 / (1 - P/Pcr) = </span>{amp:<span class="st">.4f</span>}<span class="st">)</span><span class="st">&quot;</span>)
-Mz = <span class="bi">max</span>(<span class="bi">abs</span>(s[<span class="nu">6</span>]) <span class="kw">for</span> bi <span class="kw">in</span> b <span class="kw">for</span> s <span class="kw">in</span> so.<span class="fn">bar_forces</span>(bi))
-<span class="bi">print</span>(<span class="st">f&quot;</span><span class="st">maximum second-order moment: </span>{Mz / <span class="nu">1e3</span>:<span class="st">.3f</span>}<span class="st"> kN.m (P e0 amp = </span>{P * L / <span class="nu">300</span> * amp / <span class="nu">1e3</span>:<span class="st">.3f</span>}<span class="st"> kN.m)</span><span class="st">&quot;</span>)
-</pre><div class="ex-sortie-tete">Output</div><pre class="sortie">&lt;keta.Buckling: lambda_1 = 11.503589, 3 mode(s)&gt;
+Mz = <span class="bi">max</span>(<span class="bi">abs</span>(so.<span class="fn">forces</span>(bi).Mz).<span class="fn">max</span>() <span class="kw">for</span> bi <span class="kw">in</span> b)
+<span class="bi">print</span>(<span class="st">f&quot;</span><span class="st">maximum second-order moment: </span>{Mz / kNm:<span class="st">.3f</span>}<span class="st"> kN.m (P e0 amp = </span>{P * L / <span class="nu">300</span> * amp / kNm:<span class="st">.3f</span>}<span class="st"> kN.m)</span><span class="st">&quot;</span>)
+</pre><div class="ex-sortie-tete">Output</div><pre class="sortie">&lt;keta.results.Buckling: 3 mode(s), first factor 11.5036&gt;
 critical factors: [11.5036, 32.0456, 45.6615]
 Euler (weak axis): Pcr / P = 11.5339
 mode 1: components of the mid-height node = [1.0, 0.0, 0.0, 0.0, 0.0, 0.0]
@@ -104,96 +112,102 @@ from the shear deformation. On the imperfect column, the additional displacement
 against 1.899 mm) and the maximum moment (2.190 kN·m) follow the amplification 1/(1 − P/P<sub>cr</sub>).</p>
 
 <h2 id="s16.4"><span class="num">16.4</span> Large displacements<a class="ancre" href="#s16.4" aria-hidden="true">#</a></h2>
-<div class="cmd" id="k105"><div class="cmd-tag">Syntax</div><pre>m.<b>nonlinear</b>(case=None, substeps=1, max_iterations=30)  →  Nonlinear</pre></div>
-<div class="tableau"><table class='params'><thead><tr><th>Parameter</th><th>Unit</th><th>Default</th><th>Meaning</th></tr></thead><tbody><tr><td class='pn'><code>case</code></td><td class='pu'>—</td><td class='pd'>first case</td><td>load case</td></tr><tr><td class='pn'><code>substeps</code></td><td class='pu'>—</td><td class='pd'>1</td><td>number of load increments</td></tr><tr><td class='pn'><code>max_iterations</code></td><td class='pu'>—</td><td class='pd'>30</td><td>Newton iterations per increment</td></tr></tbody></table></div>
+<div class="cmd" id="k110"><div class="cmd-tag">Syntax</div><pre>m.stability.<b>nonlinear</b>(state, *, substeps=1, max_iterations=30, threads=None)  →  Nonlinear</pre></div>
+<div class="tableau"><table class='params'><thead><tr><th>Parameter</th><th>Unit</th><th>Default</th><th>Meaning</th></tr></thead><tbody><tr><td class='pn'><code>state</code></td><td class='pu'>—</td><td class='pd'>—</td><td>load case or combination</td></tr><tr><td class='pn'><code>substeps</code></td><td class='pu'>—</td><td class='pd'>1</td><td>number of load increments</td></tr><tr><td class='pn'><code>max_iterations</code></td><td class='pu'>—</td><td class='pd'>30</td><td>Newton iterations per increment</td></tr></tbody></table></div>
 <p>Geometrically nonlinear computation by the corotational formulation: large rotations and
 large displacements, small strains. Shells and catenary cables take part in it. The
-result gives <code>displacement(node)</code>, <code>reactions()</code>, <code>max_displacement()</code>,
-<code>cable_tension(cable)</code> (tensions at the two anchorages), <code>iterations</code>,
-<code>substeps</code> and <code>end_forces(bar)</code> (end forces, bar identifier
-as everywhere else; <code>bar_end_forces(index)</code> reads the same forces by the index of the
-bar in the order of creation).</p>
+result gives <code>displacement(node)</code>, <code>reactions</code>, <code>max_displacement()</code>,
+<code>cable_tension(cable)</code> (tensions <code>t1</code> and <code>t2</code> at the two anchorages),
+<code>iterations</code>, <code>substeps</code>, <code>end_forces(bar)</code> (end forces in the deformed
+configuration; the forces at the output stations are not kept) and <code>tangent()</code>
+(Section 16.7).</p>
 
 <h2 id="s16.5"><span class="num">16.5</span> Arc length and collapse load<a class="ancre" href="#s16.5" aria-hidden="true">#</a></h2>
-<div class="cmd" id="k106"><div class="cmd-tag">Syntax</div><pre>m.<b>arc_length</b>(case=None, arc_length=1.0, max_steps=100, desired_iterations=0, stop_lambda=None,
-             stop_disp=None)  →  ArcTrace
-m.ruin(case=None)  →  (lambda_inf, lambda_sup, diagnostic)</pre></div>
-<div class="tableau"><table class='params'><thead><tr><th>Parameter</th><th>Unit</th><th>Default</th><th>Meaning</th></tr></thead><tbody><tr><td class='pn'><code>arc_length</code></td><td class='pu'>m</td><td class='pd'>1</td><td>arc length: norm of the displacement increment per step</td></tr><tr><td class='pn'><code>max_steps</code></td><td class='pu'>—</td><td class='pd'>100</td><td>maximum number of steps</td></tr><tr><td class='pn'><code>desired_iterations</code></td><td class='pu'>—</td><td class='pd'>0</td><td>target number of iterations for the adaptation of the arc length (0: constant length)</td></tr><tr><td class='pn'><code>stop_lambda</code></td><td class='pu'>—</td><td class='pd'>None</td><td>stop when the multiplier reaches this value</td></tr><tr><td class='pn'><code>stop_disp</code></td><td class='pu'>m</td><td class='pd'>None</td><td>stop when the largest component of the displacement vector (translations and rotations alike) reaches this value</td></tr></tbody></table></div>
+<div class="cmd" id="k111"><div class="cmd-tag">Syntax</div><pre>m.stability.<b>arc_length</b>(state, *, arc_length=1.0, max_steps=100, desired_iterations=0,
+                        stop_load_factor=None, stop_displacement=None)  →  ArcTrace
+m.stability.ruin(state)  →  Ruin(lower, upper, oracle)</pre></div>
+<div class="tableau"><table class='params'><thead><tr><th>Parameter</th><th>Unit</th><th>Default</th><th>Meaning</th></tr></thead><tbody><tr><td class='pn'><code>arc_length</code></td><td class='pu'>m</td><td class='pd'>1</td><td>arc length: norm of the displacement increment per step</td></tr><tr><td class='pn'><code>max_steps</code></td><td class='pu'>—</td><td class='pd'>100</td><td>maximum number of steps</td></tr><tr><td class='pn'><code>desired_iterations</code></td><td class='pu'>—</td><td class='pd'>0</td><td>target number of iterations for the adaptation of the arc length (0: constant length)</td></tr><tr><td class='pn'><code>stop_load_factor</code></td><td class='pu'>—</td><td class='pd'>None</td><td>stop when the multiplier reaches this value</td></tr><tr><td class='pn'><code>stop_displacement</code></td><td class='pu'>m</td><td class='pd'>None</td><td>stop when the largest component of the displacement vector (translations and rotations alike) reaches this value</td></tr></tbody></table></div>
 <p>The arc-length method follows the equilibrium path beyond the limit points (snap-through,
-nonlinear buckling). The <code>ArcTrace</code> object provides <code>n_points</code>,
-<code>lambdas()</code> (multipliers of the case), <code>node_disp(k, node)</code> and
-<code>max_disp(k)</code> at point k, <code>n_neg(k)</code> (number of negative pivots of the tangent
-stiffness) and <code>crossings()</code> (points where this number changes: limit points and bifurcations).
-<code>ruin</code> brackets the multiplier of first failure and indicates its nature (singular or
-non-positive-definite tangent stiffness, Newton divergence).</p>
+nonlinear buckling). The <code>ArcTrace</code> object numbers its points from 1; <code>len(arc)</code>
+gives their number, <code>load_factors</code> the multipliers of the state (numpy array,
+<code>load_factors[k - 1]</code> for point k), <code>displacement(k, node)</code> and
+<code>max_displacement(k)</code> the displacements at point k, <code>negative_pivots(k)</code> the
+number of negative pivots of the tangent stiffness and <code>crossings</code> the points where this
+number changes (limit points and bifurcations: the first point carrying the new number).
+<code>ruin</code> brackets the multiplier of first failure, <code>lower</code> ≤ λ ≤
+<code>upper</code>, and indicates its nature in <code>oracle</code> (singular or non-positive-definite
+tangent stiffness, Newton divergence).</p>
 <div class="exemple"><div class="ex-tete"><span>Example</span><code>examples/manual/ex_non_lineaire.py</code></div><pre class="code"><span class="co"># Large displacements: elastic cantilever (elastica) then von Mises truss in</span>
 <span class="co"># snap-through, traced by arc length, and bracketing of the collapse load.</span>
 <span class="kw">import</span> math
 <span class="kw">import</span> keta
+<span class="kw">from</span> keta.kinds <span class="kw">import</span> BarKind
+<span class="kw">from</span> keta.units <span class="kw">import</span> kN, mm
 
 <span class="co"># 1) Cantilever of 2 m, tip load such that P L² / (E I) = 1</span>
 L, EI = <span class="nu">2.0</span>, <span class="nu">210e9</span> * <span class="nu">0.05</span>**<span class="nu">4</span> / <span class="nu">12</span>
 m = keta.<span class="fn">Model</span>()
-nd = [m.<span class="fn">add_node</span>(L * i / <span class="nu">16</span>, <span class="nu">0</span>, <span class="nu">0</span>) <span class="kw">for</span> i <span class="kw">in</span> <span class="bi">range</span>(<span class="nu">17</span>)]
-sec = m.<span class="fn">add_section_props</span>(sx=<span class="nu">0.05</span>**<span class="nu">2</span>, iy=<span class="nu">0.05</span>**<span class="nu">4</span> / <span class="nu">12</span>, iz=<span class="nu">0.05</span>**<span class="nu">4</span> / <span class="nu">12</span>, ix=<span class="nu">1e-6</span>)
-<span class="kw">for</span> i <span class="kw">in</span> <span class="bi">range</span>(<span class="nu">16</span>):
-    m.<span class="fn">add_beam</span>(nd[i], nd[i + <span class="nu">1</span>], sec, m.<span class="fn">steel</span>() <span class="kw">if</span> i == <span class="nu">0</span> <span class="kw">else</span> <span class="nu">1</span>)
-m.<span class="fn">fix</span>(nd[<span class="nu">0</span>])
-m.<span class="fn">add_point_load</span>(nd[-<span class="nu">1</span>], fz=-EI / L**<span class="nu">2</span>)
-nl = m.<span class="fn">nonlinear</span>(case=<span class="nu">1</span>, substeps=<span class="nu">4</span>)
-ux, _, uz, *_ = nl.<span class="fn">displacement</span>(nd[-<span class="nu">1</span>])
-<span class="bi">print</span>(<span class="st">f&quot;</span><span class="st">elastica: uz/L = </span>{uz / L:<span class="st">.5f</span>}<span class="st">, ux/L = </span>{ux / L:<span class="st">.5f</span>}<span class="st"> (</span>{nl.iterations}<span class="st"> iterations)</span><span class="st">&quot;</span>)
+sec = m.sections.<span class="fn">props</span>(A=<span class="nu">0.05</span>**<span class="nu">2</span>, Iy=<span class="nu">0.05</span>**<span class="nu">4</span> / <span class="nu">12</span>, Iz=<span class="nu">0.05</span>**<span class="nu">4</span> / <span class="nu">12</span>, J=<span class="nu">1e-6</span>)
+nd = m.bars.<span class="fn">line</span>((<span class="nu">0</span>, <span class="nu">0</span>, <span class="nu">0</span>), (L, <span class="nu">0</span>, <span class="nu">0</span>), n=<span class="nu">16</span>, section=sec, material=m.materials.<span class="fn">steel</span>()).nodes
+m.supports.<span class="fn">fix</span>(nd[<span class="nu">0</span>])
+P = m.cases.<span class="fn">add</span>(<span class="st">&quot;P&quot;</span>, kind=<span class="st">&quot;variable&quot;</span>)
+P.<span class="fn">point</span>(nd[-<span class="nu">1</span>], fz=-EI / L**<span class="nu">2</span>)
+nl = m.stability.<span class="fn">nonlinear</span>(P, substeps=<span class="nu">4</span>)
+u = nl.<span class="fn">displacement</span>(nd[-<span class="nu">1</span>])
+<span class="bi">print</span>(<span class="st">f&quot;</span><span class="st">elastica: uz/L = </span>{u.uz / L:<span class="st">.5f</span>}<span class="st">, ux/L = </span>{u.ux / L:<span class="st">.5f</span>}<span class="st"> (</span>{nl.iterations}<span class="st"> iterations)</span><span class="st">&quot;</span>)
 <span class="bi">print</span>(<span class="st">&quot;reference (Bisshopp and Drucker, PL²/EI = 1): uz/L = -0.30172, ux/L = -0.05643&quot;</span>)
-lin = m.<span class="fn">analyze</span>().<span class="fn">case</span>(<span class="nu">1</span>).<span class="fn">displacement</span>(nd[-<span class="nu">1</span>])[<span class="nu">2</span>]
+lin = m.<span class="fn">analyze</span>()[P].<span class="fn">displacement</span>(nd[-<span class="nu">1</span>]).uz
 <span class="bi">print</span>(<span class="st">f&quot;</span><span class="st">linear analysis: uz/L = </span>{lin / L:<span class="st">.5f</span>}<span class="st">&quot;</span>)
 
 <span class="co"># 2) von Mises truss: half-span a = 2 m, height h = 0.2 m, EA = 1e8 N</span>
 a, h, EA = <span class="nu">2.0</span>, <span class="nu">0.2</span>, <span class="nu">1e8</span>
 m = keta.<span class="fn">Model</span>()
-g, s, d = m.<span class="fn">add_node</span>(-a, <span class="nu">0</span>, <span class="nu">0</span>), m.<span class="fn">add_node</span>(<span class="nu">0</span>, <span class="nu">0</span>, h), m.<span class="fn">add_node</span>(a, <span class="nu">0</span>, <span class="nu">0</span>)
-sec = m.<span class="fn">add_section_props</span>(sx=<span class="nu">1e-3</span>, iy=<span class="nu">1e-8</span>, iz=<span class="nu">1e-8</span>, ix=<span class="nu">1e-8</span>)
-mat = m.<span class="fn">add_material</span>(e=EA / <span class="nu">1e-3</span>, nu=<span class="nu">0.3</span>)
-m.<span class="fn">add_truss</span>(g, s, sec, mat)
-m.<span class="fn">add_truss</span>(s, d, sec, mat)
-m.<span class="fn">pin</span>(g)
-m.<span class="fn">pin</span>(d)
-m.<span class="fn">add_support</span>(s, dy=<span class="kw">True</span>)
-m.<span class="fn">add_point_load</span>(s, fz=-<span class="nu">1000.0</span>)                     <span class="co"># reference load of 1 kN</span>
-arc = m.<span class="fn">arc_length</span>(case=<span class="nu">1</span>, arc_length=<span class="nu">0.002</span>, max_steps=<span class="nu">400</span>, stop_disp=<span class="nu">0.45</span>)
-lam = arc.<span class="fn">lambdas</span>()
-k = <span class="bi">next</span>(i <span class="kw">for</span> i <span class="kw">in</span> <span class="bi">range</span>(<span class="nu">1</span>, arc.n_points - <span class="nu">1</span>) <span class="kw">if</span> lam[i + <span class="nu">1</span>] &lt; lam[i])   <span class="co"># first maximum</span>
+g, s, d = m.nodes.<span class="fn">add</span>(-a, <span class="nu">0</span>, <span class="nu">0</span>), m.nodes.<span class="fn">add</span>(<span class="nu">0</span>, <span class="nu">0</span>, h), m.nodes.<span class="fn">add</span>(a, <span class="nu">0</span>, <span class="nu">0</span>)
+sec = m.sections.<span class="fn">props</span>(A=<span class="nu">1e-3</span>, Iy=<span class="nu">1e-8</span>, Iz=<span class="nu">1e-8</span>, J=<span class="nu">1e-8</span>)
+mat = m.materials.<span class="fn">add</span>(E=EA / <span class="nu">1e-3</span>, nu=<span class="nu">0.3</span>)
+m.bars.<span class="fn">chain</span>([g, s, d], section=sec, material=mat, kind=BarKind.TRUSS)
+m.supports.<span class="fn">pin</span>(g)
+m.supports.<span class="fn">pin</span>(d)
+m.supports.<span class="fn">add</span>(s, block=<span class="st">&quot;dy&quot;</span>)
+Q = m.cases.<span class="fn">add</span>(<span class="st">&quot;Q&quot;</span>, kind=<span class="st">&quot;variable&quot;</span>)
+Q.<span class="fn">point</span>(s, fz=-<span class="nu">1</span> * kN)                                <span class="co"># reference load of 1 kN</span>
+arc = m.stability.<span class="fn">arc_length</span>(Q, arc_length=<span class="nu">0.002</span>, max_steps=<span class="nu">400</span>, stop_displacement=<span class="nu">0.45</span>)
+lam = arc.load_factors                                <span class="co"># lam[k - 1]: multiplier of point k</span>
+k = <span class="bi">next</span>(k <span class="kw">for</span> k <span class="kw">in</span> <span class="bi">range</span>(<span class="nu">2</span>, <span class="bi">len</span>(arc)) <span class="kw">if</span> lam[k] &lt; lam[k - <span class="nu">1</span>])   <span class="co"># first maximum</span>
 <span class="bi">print</span>(arc)
-<span class="bi">print</span>(<span class="st">f&quot;</span><span class="st">limit point: lambda = </span>{lam[k]:<span class="st">.3f</span>}<span class="st"> (point </span>{k}<span class="st">), deflection </span>{arc.<span class="fn">node_disp</span>(k, s)[<span class="nu">2</span>] * <span class="nu">1e3</span>:<span class="st">.2f</span>}<span class="st"> mm</span><span class="st">&quot;</span>)
+<span class="bi">print</span>(<span class="st">f&quot;</span><span class="st">limit point: lambda = </span>{lam[k - <span class="nu">1</span>]:<span class="st">.3f</span>}<span class="st"> (point </span>{k}<span class="st">), deflection </span>{arc.<span class="fn">displacement</span>(k, s).uz / mm:<span class="st">.2f</span>}<span class="st"> mm</span><span class="st">&quot;</span>)
 L0 = math.<span class="fn">hypot</span>(a, h)
-P = <span class="kw">lambda</span> w: -<span class="nu">2</span> * EA * (math.<span class="fn">hypot</span>(a, h - w) - L0) / L0 * (h - w) / math.<span class="fn">hypot</span>(a, h - w)
-Pmax = <span class="bi">max</span>(P(h * i / <span class="nu">20000</span>) <span class="kw">for</span> i <span class="kw">in</span> <span class="bi">range</span>(<span class="nu">20001</span>))
-<span class="bi">print</span>(<span class="st">f&quot;</span><span class="st">exact equilibrium of the pinned-pinned bar: P max = </span>{Pmax / <span class="nu">1000</span>:<span class="st">.3f</span>}<span class="st"> kN</span><span class="st">&quot;</span>)
-<span class="bi">print</span>(<span class="st">f&quot;</span><span class="st">points where the number of negative pivots changes: </span>{arc.<span class="fn">crossings</span>()}<span class="st">; minimum of lambda: </span>{<span class="bi">round</span>(<span class="bi">min</span>(lam), <span class="nu">3</span>)}<span class="st">&quot;</span>)
-lo, hi, oracle = m.<span class="fn">ruin</span>(case=<span class="nu">1</span>)
-<span class="bi">print</span>(<span class="st">f&quot;</span><span class="st">collapse load bracketed: </span>{lo:<span class="st">.3f</span>}<span class="st"> &lt;= lambda &lt;= </span>{hi:<span class="st">.3f</span>}<span class="st"> (</span>{oracle}<span class="st">)</span><span class="st">&quot;</span>)
+<span class="kw">def</span> F(w: <span class="bi">float</span>) -&gt; <span class="bi">float</span>:
+    <span class="kw">return</span> -<span class="nu">2</span> * EA * (math.<span class="fn">hypot</span>(a, h - w) - L0) / L0 * (h - w) / math.<span class="fn">hypot</span>(a, h - w)
+Pmax = <span class="bi">max</span>(F(h * i / <span class="nu">20000</span>) <span class="kw">for</span> i <span class="kw">in</span> <span class="bi">range</span>(<span class="nu">20001</span>))
+<span class="bi">print</span>(<span class="st">f&quot;</span><span class="st">exact equilibrium of the pinned-pinned bar: P max = </span>{Pmax / kN:<span class="st">.3f</span>}<span class="st"> kN</span><span class="st">&quot;</span>)
+<span class="bi">print</span>(<span class="st">f&quot;</span><span class="st">points where the number of negative pivots changes: </span>{arc.crossings}<span class="st">; </span><span class="st">&quot;</span>
+      <span class="st">f&quot;</span><span class="st">minimum of lambda: </span>{<span class="bi">round</span>(<span class="bi">float</span>(lam.<span class="fn">min</span>()), <span class="nu">3</span>)}<span class="st">&quot;</span>)
+ruin = m.stability.<span class="fn">ruin</span>(Q)
+<span class="bi">print</span>(<span class="st">f&quot;</span><span class="st">collapse load bracketed: </span>{ruin.lower:<span class="st">.3f</span>}<span class="st"> &lt;= lambda &lt;= </span>{ruin.upper:<span class="st">.3f</span>}<span class="st"> (</span>{ruin.oracle}<span class="st">)</span><span class="st">&quot;</span>)
 </pre><div class="ex-sortie-tete">Output</div><pre class="sortie">elastica: uz/L = -0.30185, ux/L = -0.05642 (24 iterations)
 reference (Bisshopp and Drucker, PL²/EI = 1): uz/L = -0.30172, ux/L = -0.05643
 linear analysis: uz/L = -0.33333
-&lt;keta.ArcTrace: 226 points, lambda in [-38.1065, 68.9828], 2 crossing(s)&gt;
-limit point: lambda = 38.106 (point 42), deflection -84.00 mm
+&lt;keta.results.ArcTrace: 226 points, load factor up to 68.9828, crossings at [44, 159]&gt;
+limit point: lambda = 38.106 (point 43), deflection -84.00 mm
 exact equilibrium of the pinned-pinned bar: P max = 38.109 kN
-points where the number of negative pivots changes: [43, 158]; minimum of lambda: -38.106
+points where the number of negative pivots changes: [44, 159]; minimum of lambda: -38.106
 collapse load bracketed: 38.109 &lt;= lambda &lt;= 38.109 (Newton diverged at lambda = 38.108734)
 </pre></div>
 <p>The cantilever recovers the elastica solution to within 0.04 %. For the von Mises
 truss, the limit point followed by arc length (38.106) and the bracketing of the collapse load
 (38.109) agree with the value derived from the equilibrium of the pin-ended bars.</p>
 <h2 id="s16.6"><span class="num">16.6</span> Buckling on a fixed state<a class="ancre" href="#s16.6" aria-hidden="true">#</a></h2>
-<div class="cmd" id="k107"><div class="cmd-tag">Syntax</div><pre>m.<b>buckling_cte_var</b>(cte, var, n_modes=2, tension_stiffening=False, bisection=False,
-                   exact_stability=True)  →  dict</pre></div>
-<div class="tableau"><table class='params'><thead><tr><th>Parameter</th><th>Unit</th><th>Default</th><th>Meaning</th></tr></thead><tbody><tr><td class='pn'><code>cte</code></td><td class='pu'>—</td><td class='pd'>—</td><td>fixed load case (not amplified); 0: none</td></tr><tr><td class='pn'><code>var</code></td><td class='pu'>—</td><td class='pd'>—</td><td>variable load case, amplified by the multiplier sought</td></tr><tr><td class='pn'><code>n_modes</code></td><td class='pu'>—</td><td class='pd'>2</td><td>number of modes (no effect with <code>bisection=True</code>)</td></tr><tr><td class='pn'><code>tension_stiffening</code></td><td class='pu'>—</td><td class='pd'>False</td><td>stiffening of the bars in tension taken into account</td></tr><tr><td class='pn'><code>bisection</code></td><td class='pu'>—</td><td class='pd'>False</td><td>True: first critical multiplier alone, by bisection on the number of negative pivots of the stiffness; False: multipliers and modes by solving the eigenvalue problem, with the consistent geometric stiffness (bars to be subdivided)</td></tr><tr><td class='pn'><code>exact_stability</code></td><td class='pu'>—</td><td class='pd'>True</td><td>with <code>bisection=True</code>: stiffness of the bars given by the stability functions, a single element per bar suffices; no effect otherwise</td></tr></tbody></table></div>
+<div class="cmd" id="k112"><div class="cmd-tag">Syntax</div><pre>m.stability.<b>buckling_on_state</b>(variable, *, constant=None, n_modes=2, tension_stiffening=False,
+                               bisection=False, exact_stability=True)  →  StateBuckling</pre></div>
+<div class="tableau"><table class='params'><thead><tr><th>Parameter</th><th>Unit</th><th>Default</th><th>Meaning</th></tr></thead><tbody><tr><td class='pn'><code>variable</code></td><td class='pu'>—</td><td class='pd'>—</td><td>variable load case, amplified by the multiplier sought (or a combination, without a fixed state)</td></tr><tr><td class='pn'><code>constant</code></td><td class='pu'>—</td><td class='pd'>None</td><td>fixed load case (not amplified); None: none</td></tr><tr><td class='pn'><code>n_modes</code></td><td class='pu'>—</td><td class='pd'>2</td><td>number of modes (no effect with <code>bisection=True</code>)</td></tr><tr><td class='pn'><code>tension_stiffening</code></td><td class='pu'>—</td><td class='pd'>False</td><td>stiffening of the bars in tension taken into account</td></tr><tr><td class='pn'><code>bisection</code></td><td class='pu'>—</td><td class='pd'>False</td><td>True: first critical multiplier alone, by bisection on the number of negative pivots of the stiffness; False: multipliers and modes by solving the eigenvalue problem, with the consistent geometric stiffness (bars to be subdivided)</td></tr><tr><td class='pn'><code>exact_stability</code></td><td class='pu'>—</td><td class='pd'>True</td><td>with <code>bisection=True</code>: stiffness of the bars given by the stability functions, a single element per bar suffices; no effect otherwise</td></tr></tbody></table></div>
 <p>Searches for the multiplier λ of the variable case such that the structure subjected to the fixed case and to λ times
 the variable case becomes unstable: K + K<sub>g</sub>(N<sub>cte</sub>) + λ K<sub>g</sub>(N<sub>var</sub>)
-singular, the axial forces being those of the linear analysis of the two cases. Returns a dictionary whose
-key <code>factors</code> gives the multipliers; without bisection, it also contains
-<code>residuals</code>, <code>nodes</code>, <code>modes</code> (unit maximum amplitude),
-<code>N_cte</code>, <code>N_var</code>, <code>gen_stiffness</code>, <code>participation</code> and
-<code>total_kg</code>.</p>
+singular, the axial forces being those of the linear analysis of the two cases. The returned
+<code>StateBuckling</code> object has the fields <code>factors</code> (the multipliers) and, without
+bisection, <code>residuals</code>, <code>modes</code> (a list of dictionaries {node:
+<code>Displacement</code>}, unit maximum amplitude), <code>N_constant</code> and
+<code>N_variable</code> (frozen axial forces of the two states, bar by bar).</p>
 
 <h2 id="s16.7"><span class="num">16.7</span> Saved tangent states<a class="ancre" href="#s16.7" aria-hidden="true">#</a></h2>
 <p>A tangent state is the structure linearised about an equilibrium state: its tangent stiffness
@@ -201,53 +215,58 @@ K<sub>T</sub>, the displacements and the axial forces of the state, and the stru
 or the active substructure of a construction stage). The mode shapes computed on this state are
 those of the loaded structure: tension stiffens, compression softens, and the first frequency
 tends to zero as the critical load of the state is approached.</p>
-<div class="cmd" id="k108"><div class="cmd-tag">Syntax</div><pre>m.<b>tangent</b>(case=None)  →  Tangent
-m.nonlinear(case).tangent()  →  Tangent
-m.cable_static(case).tangent()  →  Tangent
-m.phased(phases, ..., keep_structures=True).phase(i).tangent()  →  Tangent</pre></div>
-<p>The tangent of a linear static case is K + K<sub>g</sub>(N) (bars and membrane forces of the
+<div class="cmd" id="k113"><div class="cmd-tag">Syntax</div><pre>m.stability.<b>tangent</b>(state)  →  Tangent
+m.stability.nonlinear(state).tangent()  →  Tangent
+m.cables.static(state).tangent()  →  Tangent
+m.construction.phased(phases, ..., keep_structures=True)[k].tangent()  →  Tangent</pre></div>
+<p>The tangent of a linear static state is K + K<sub>g</sub>(N) (bars and membrane forces of the
 shells); that of a large-displacement state is the consistent tangent of the corotational computation
 (catenary cables included); that of a cable state adds to the K + K<sub>g</sub>(N) of the frame
-the tangent stiffnesses of the catenaries at their deformed position; that of a stage is the active
-substructure at the end of the stage, with the moduli at its date, under the cumulated axial force (staged construction must be
-run with <code>keep_structures=True</code>; a stage in which a catenary cable is active is rejected).</p>
-<div class="cmd" id="k109"><div class="cmd-tag">Syntax</div><pre>t.<b>modal</b>(n_modes=6, lumped=False)  →  Modal
-t.buckling(model, case, n_modes=3)  →  Buckling</pre></div>
+the tangent stiffnesses of the catenaries at their deformed position; that of a stage (numbered from 1,
+or designated by its name) is the active substructure at the end of the stage, with the moduli at its
+date, under the cumulated axial force (staged construction must be run with
+<code>keep_structures=True</code>; a stage in which a catenary cable is active is rejected).</p>
+<div class="cmd" id="k114"><div class="cmd-tag">Syntax</div><pre>t.<b>modal</b>(n_modes=6, *, lumped=False)  →  Modal
+t.buckling(case, *, n_modes=3)  →  Buckling</pre></div>
 <p><code>t.modal</code> solves (K<sub>T</sub>, M); the mass is that of the reference geometry.
 <code>t.buckling</code> searches for the multiplier λ of an <b>additional</b> load (the case
-<code>case</code> of <code>model</code>, the model from which the state comes) such that
-K<sub>T</sub> + λ K<sub>g</sub>(N<sub>case</sub>) is singular: the state remains as it is, only the
-additional load is amplified. A state that is already unstable, an additional load without axial force,
-a model of another structure (different fingerprint), a non-converged state or a non-symmetric
-tangent (follower loads) are rejected. The <code>Tangent</code> object also provides
-<code>source</code>, <code>label</code>, <code>case_id</code>, <code>converged</code>,
-<code>asymmetry</code>, <code>bar_ids</code>, <code>axial(bar)</code> and <code>displacement(node)</code>.</p>
+<code>case</code> of the model from which the state comes, which may be created after the state was
+saved) such that K<sub>T</sub> + λ K<sub>g</sub>(N<sub>case</sub>) is singular: the state remains as it
+is, only the additional load is amplified. A state that is already unstable, an additional load
+without axial force, a model whose structure has changed since the state (different fingerprint), a
+non-converged state or a non-symmetric tangent (follower loads) are rejected. The
+<code>Tangent</code> object also provides <code>source</code> (the analysis of origin),
+<code>name</code>, <code>case</code> (the case of the state, None for a stage), <code>converged</code>,
+<code>asymmetry</code>, <code>bars</code>, <code>axial(bar)</code> (axial force, tension positive) and
+<code>displacement(node)</code>.</p>
 <div class="exemple"><div class="ex-tete"><span>Example</span><code>examples/manual/ex_etat_tangent.py</code></div><pre class="code"><span class="co"># Saved tangent state: pinned-pinned column of 10 m (EI = 210e9 x 8e-6) compressed to 30 % of the</span>
 <span class="co"># Euler load. Modes about the loaded state, then buckling of an additional load.</span>
 <span class="kw">import</span> math
 <span class="kw">import</span> keta
+<span class="kw">from</span> keta.units <span class="kw">import</span> GPa, kN, kg_m3
 
-L, E, I, A, RHO = <span class="nu">10.0</span>, <span class="nu">210e9</span>, <span class="nu">8e-6</span>, <span class="nu">4e-3</span>, <span class="nu">7850.0</span>
+L, E, I, A, RHO = <span class="nu">10.0</span>, <span class="nu">210</span> * GPa, <span class="nu">8e-6</span>, <span class="nu">4e-3</span>, <span class="nu">7850</span> * kg_m3
 PE = math.pi ** <span class="nu">2</span> * E * I / L ** <span class="nu">2</span>                      <span class="co"># Euler load</span>
 m = keta.<span class="fn">Model</span>()
-mat = m.<span class="fn">add_material</span>(e=E, nu=<span class="nu">0.3</span>, rho=RHO)
-sec = m.<span class="fn">add_section_props</span>(sx=A, iy=I, iz=<span class="nu">50</span> * I, ix=<span class="nu">1e-5</span>)
-nd = [m.<span class="fn">add_node</span>(L * i / <span class="nu">20</span>, <span class="nu">0</span>, <span class="nu">0</span>) <span class="kw">for</span> i <span class="kw">in</span> <span class="bi">range</span>(<span class="nu">21</span>)]
-<span class="kw">for</span> i <span class="kw">in</span> <span class="bi">range</span>(<span class="nu">20</span>):
-    m.<span class="fn">add_beam</span>(nd[i], nd[i + <span class="nu">1</span>], sec, mat)
-m.<span class="fn">add_support</span>(nd[<span class="nu">0</span>], dx=<span class="kw">True</span>, dy=<span class="kw">True</span>, dz=<span class="kw">True</span>, rx=<span class="kw">True</span>)
-m.<span class="fn">add_support</span>(nd[<span class="nu">20</span>], dy=<span class="kw">True</span>, dz=<span class="kw">True</span>)
-m.<span class="fn">add_point_load</span>(nd[<span class="nu">20</span>], fx=-<span class="nu">0.3</span> * PE, case=<span class="nu">1</span>)          <span class="co"># state: compression 0.3 PE</span>
+mat = m.materials.<span class="fn">add</span>(E=E, nu=<span class="nu">0.3</span>, rho=RHO)
+sec = m.sections.<span class="fn">props</span>(A=A, Iy=I, Iz=<span class="nu">50</span> * I, J=<span class="nu">1e-5</span>)
+column = m.bars.<span class="fn">line</span>((<span class="nu">0</span>, <span class="nu">0</span>, <span class="nu">0</span>), (L, <span class="nu">0</span>, <span class="nu">0</span>), n=<span class="nu">20</span>, section=sec, material=mat)
+nd = column.nodes
+m.supports.<span class="fn">add</span>(nd[<span class="nu">0</span>], block=<span class="st">&quot;dx dy dz rx&quot;</span>)
+m.supports.<span class="fn">add</span>(nd[<span class="nu">20</span>], block=<span class="st">&quot;dy dz&quot;</span>)
+P0 = m.cases.<span class="fn">add</span>(<span class="st">&quot;P0&quot;</span>)
+P0.<span class="fn">point</span>(nd[<span class="nu">20</span>], fx=-<span class="nu">0.3</span> * PE)                          <span class="co"># state: compression 0.3 PE</span>
 
-t = m.<span class="fn">tangent</span>(case=<span class="nu">1</span>)                                     <span class="co"># tangent K + Kg(N) of the state</span>
-<span class="bi">print</span>(<span class="st">f&quot;</span><span class="st">N in bar 1: </span>{t.<span class="fn">axial</span>(<span class="nu">1</span>) / <span class="nu">1e3</span>:<span class="st">.2f</span>}<span class="st"> kN (PE = </span>{PE / <span class="nu">1e3</span>:<span class="st">.2f</span>}<span class="st"> kN)</span><span class="st">&quot;</span>)
-w0 = m.<span class="fn">modal</span>(n_modes=<span class="nu">1</span>).omegas[<span class="nu">0</span>]
+t = m.stability.<span class="fn">tangent</span>(P0)                             <span class="co"># tangent K + Kg(N) of the state</span>
+<span class="bi">print</span>(<span class="st">f&quot;</span><span class="st">N in bar 1: </span>{t.<span class="fn">axial</span>(column.bars[<span class="nu">0</span>]) / kN:<span class="st">.2f</span>}<span class="st"> kN (PE = </span>{PE / kN:<span class="st">.2f</span>}<span class="st"> kN)</span><span class="st">&quot;</span>)
+w0 = m.dynamics.<span class="fn">modal</span>(n_modes=<span class="nu">1</span>).omegas[<span class="nu">0</span>]
 w = t.<span class="fn">modal</span>(n_modes=<span class="nu">1</span>).omegas[<span class="nu">0</span>]
 <span class="bi">print</span>(<span class="st">f&quot;</span><span class="st">omega1 unloaded </span>{w0:<span class="st">.4f</span>}<span class="st"> rad/s, under the state </span>{w:<span class="st">.4f</span>}<span class="st"> rad/s, ratio of the squares </span>{w * w / w0 ** <span class="nu">2</span>:<span class="st">.4f</span>}<span class="st"> </span><span class="st">&quot;</span>
       <span class="st">f&quot;</span><span class="st">(1 - P/PE = 0.7000)</span><span class="st">&quot;</span>)
-m.<span class="fn">add_point_load</span>(nd[<span class="nu">20</span>], fx=-<span class="nu">1e3</span>, case=<span class="nu">2</span>)               <span class="co"># additional load of 1 kN</span>
-b = t.<span class="fn">buckling</span>(m, case=<span class="nu">2</span>)
-<span class="bi">print</span>(<span class="st">f&quot;</span><span class="st">multiplier of the additional load: </span>{b.factors[<span class="nu">0</span>]:<span class="st">.2f</span>}<span class="st"> ((PE - P0)/P1 = </span>{<span class="nu">0.7</span> * PE / <span class="nu">1e3</span>:<span class="st">.2f</span>}<span class="st">)</span><span class="st">&quot;</span>)
+P1 = m.cases.<span class="fn">add</span>(<span class="st">&quot;P1&quot;</span>, kind=<span class="st">&quot;variable&quot;</span>)
+P1.<span class="fn">point</span>(nd[<span class="nu">20</span>], fx=-<span class="nu">1</span> * kN)                            <span class="co"># additional load of 1 kN</span>
+b = t.<span class="fn">buckling</span>(P1)
+<span class="bi">print</span>(<span class="st">f&quot;</span><span class="st">multiplier of the additional load: </span>{b.factors[<span class="nu">0</span>]:<span class="st">.2f</span>}<span class="st"> ((PE - P0)/P1 = </span>{<span class="nu">0.7</span> * PE / kN:<span class="st">.2f</span>}<span class="st">)</span><span class="st">&quot;</span>)
 </pre><div class="ex-sortie-tete">Output</div><pre class="sortie">N in bar 1: -49.74 kN (PE = 165.81 kN)
 omega1 unloaded 22.8269 rad/s, under the state 19.0984 rad/s, ratio of the squares 0.7000 (1 - P/PE = 0.7000)
 multiplier of the additional load: 116.07 ((PE - P0)/P1 = 116.07)
@@ -256,17 +275,22 @@ multiplier of the additional load: 116.07 ((PE - P0)/P1 = 116.07)
 ω² = ω₀²(1 − P/P<sub>E</sub>) and λ = (P<sub>E</sub> − P₀)/P₁, which the computation recovers.</p>
 
 <h2 id="s16.8"><span class="num">16.8</span> Non-uniform torsion and lateral-torsional buckling<a class="ancre" href="#s16.8" aria-hidden="true">#</a></h2>
-<div class="cmd" id="k110"><div class="cmd-tag">Syntax</div><pre>m.<b>warping</b>(case=None, Iw={}, warping_fixed=[], load_offset={}, theory=&#x27;first&#x27;, max_iter=50,
-          tol=1e-10)  →  WarpingResult
-m.lateral_buckling(case=None, Iw={}, warping_fixed=[], load_offset={}, n_modes=3)  →  WarpingBuckling</pre></div>
-<div class="tableau"><table class='params'><thead><tr><th>Parameter</th><th>Unit</th><th>Default</th><th>Meaning</th></tr></thead><tbody><tr><td class='pn'><code>case</code></td><td class='pu'>—</td><td class='pd'>first case</td><td>load case</td></tr><tr><td class='pn'><code>Iw</code></td><td class='pu'>m⁶</td><td class='pd'>{}</td><td>warping constants {section: Iw}; they replace those of the sections (<code>add_section_props(iw=…)</code>, computed value of the I sections), which apply otherwise</td></tr><tr><td class='pn'><code>warping_fixed</code></td><td class='pu'>—</td><td class='pd'>[]</td><td>nodes where warping is restrained</td></tr><tr><td class='pn'><code>load_offset</code></td><td class='pu'>m</td><td class='pd'>{}</td><td>offsets (ey, ez) of the point of application of the distributed loads of a bar from the shear centre, local axes {bar: (ey, ez)} (load applied on the top flange, for example)</td></tr><tr><td class='pn'><code>theory</code></td><td class='pu'>—</td><td class='pd'>'first'</td><td>'first' (first order) or 'second' (second order)</td></tr><tr><td class='pn'><code>max_iter, tol</code></td><td class='pu'>—</td><td class='pd'>50; 1e-10</td><td>iterations and relative tolerance of the second order</td></tr><tr><td class='pn'><code>n_modes</code></td><td class='pu'>—</td><td class='pd'>3</td><td>number of lateral-torsional buckling modes</td></tr></tbody></table></div>
+<div class="cmd" id="k115"><div class="cmd-tag">Syntax</div><pre>m.stability.<b>warping</b>(state, *, Iw=None, warping_fixed=(), load_offset=None, theory=Theory.FIRST,
+                     max_iterations=50, tol=1e-10)  →  Warping
+m.stability.lateral_buckling(state, *, Iw=None, warping_fixed=(), load_offset=None,
+                             n_modes=3)  →  WarpingBuckling</pre></div>
+<div class="tableau"><table class='params'><thead><tr><th>Parameter</th><th>Unit</th><th>Default</th><th>Meaning</th></tr></thead><tbody><tr><td class='pn'><code>state</code></td><td class='pu'>—</td><td class='pd'>—</td><td>load case or combination</td></tr><tr><td class='pn'><code>Iw</code></td><td class='pu'>m⁶</td><td class='pd'>None</td><td>warping constants {section: Iw}; they replace those of the sections (<code>m.sections.props(Iw=…)</code>, computed value of the I sections), which apply otherwise</td></tr><tr><td class='pn'><code>warping_fixed</code></td><td class='pu'>—</td><td class='pd'>()</td><td>nodes where warping is restrained</td></tr><tr><td class='pn'><code>load_offset</code></td><td class='pu'>m</td><td class='pd'>None</td><td>offsets (ey, ez) of the point of application of the distributed loads of a bar from the shear centre, local axes {bar: (ey, ez)} (load applied on the top flange, for example)</td></tr><tr><td class='pn'><code>theory</code></td><td class='pu'>—</td><td class='pd'>FIRST</td><td>member of <code>keta.kinds.Theory</code>: <code>FIRST</code> (first order) or <code>SECOND</code> (second order)</td></tr><tr><td class='pn'><code>max_iterations, tol</code></td><td class='pu'>—</td><td class='pd'>50; 1e-10</td><td>iterations and relative tolerance of the second order</td></tr><tr><td class='pn'><code>n_modes</code></td><td class='pu'>—</td><td class='pd'>3</td><td>number of lateral-torsional buckling modes</td></tr></tbody></table></div>
 <p>These analyses add to each node a seventh degree of freedom, the warping ψ = θ′, and
-treat non-uniform torsion according to Vlasov theory. <code>warping</code> returns a result whose
-<code>displacement(node)</code> gives seven components (the usual six and ψ),
-<code>bar(bar)</code> a dict(N, MT, MT1, MT2, MT3, Mw, end_forces) (total torsional moment,
-Saint-Venant moment, warping moment, Wagner moment in second order, bimoment, at both ends), as well as <code>reactions()</code> and
+treat non-uniform torsion according to Vlasov theory. <code>warping</code> returns a
+<code>Warping</code> object whose <code>displacement(node)</code> gives seven components
+(<code>WarpingDisplacement(ux, uy, uz, rx, ry, rz, psi)</code>), <code>forces(bar)</code> a
+<code>WarpingForces</code> object with the fields <code>N</code>, <code>MT</code>, <code>MT1</code>,
+<code>MT2</code>, <code>MT3</code>, <code>Mw</code> and <code>end_forces</code> (total torsional moment,
+Saint-Venant moment, warping moment, Wagner moment in second order, bimoment, each at both ends), as
+well as <code>reactions</code> ({node: seven components, the last being the bimoment}) and
 <code>iterations</code>. <code>lateral_buckling</code> returns the critical lateral-torsional buckling
-multipliers (<code>factors</code>) and the modes (<code>mode(i, node)</code>, seven components).</p>
+multipliers (<code>factors</code>) and the modes (<code>mode(k, node)</code>, k from 1, seven
+components).</p>
 <div class="imp"><span class="rem-tag">Important</span><p>These analyses are limited to doubly symmetric sections and straight bars, without
 hinges or offsets. For lateral-torsional buckling, subdivide the bars: the error decreases as
 h² to h⁴ depending on the case (under uniform moment, 32 elements give the critical moment of an IPE 300
@@ -275,54 +299,59 @@ to within 2·10⁻⁸).</p></div>
 <span class="co"># buckling on a fixed compression state.</span>
 <span class="kw">import</span> math
 <span class="kw">import</span> keta
+<span class="kw">from</span> keta.kinds <span class="kw">import</span> BarChain, NodeChain, Section
+<span class="kw">from</span> keta.units <span class="kw">import</span> GPa, kN, kNm
 
-E, NU = <span class="nu">210e9</span>, <span class="nu">0.3</span>
+E, NU = <span class="nu">210</span> * GPa, <span class="nu">0.3</span>
 G = E / (<span class="nu">2</span> * (<span class="nu">1</span> + NU))
 A, IY, IZ, J, IW = <span class="nu">53.8e-4</span>, <span class="nu">8356e-8</span>, <span class="nu">604e-8</span>, <span class="nu">20.1e-8</span>, <span class="nu">126e-9</span>
 
-<span class="kw">def</span> make_bar(L, n):
+<span class="kw">def</span> member(L: <span class="bi">float</span>, n: <span class="bi">int</span>) -&gt; <span class="bi">tuple</span>[keta.Model, Section, NodeChain, BarChain]:
     m = keta.<span class="fn">Model</span>()
-    st = m.<span class="fn">add_material</span>(e=E, nu=NU, rho=<span class="nu">0.0</span>)
-    s = m.<span class="fn">add_section_props</span>(sx=A, iy=IY, iz=IZ, ix=J)
-    nd = [m.<span class="fn">add_node</span>(L * i / n, <span class="nu">0</span>, <span class="nu">0</span>) <span class="kw">for</span> i <span class="kw">in</span> <span class="bi">range</span>(n + <span class="nu">1</span>)]
-    b = [m.<span class="fn">add_beam</span>(nd[i], nd[i + <span class="nu">1</span>], s, st) <span class="kw">for</span> i <span class="kw">in</span> <span class="bi">range</span>(n)]
-    <span class="kw">return</span> m, s, nd, b
+    st = m.materials.<span class="fn">add</span>(E=E, nu=NU)
+    s = m.sections.<span class="fn">props</span>(A=A, Iy=IY, Iz=IZ, J=J)
+    line = m.bars.<span class="fn">line</span>((<span class="nu">0</span>, <span class="nu">0</span>, <span class="nu">0</span>), (L, <span class="nu">0</span>, <span class="nu">0</span>), n=n, section=s, material=st)
+    <span class="kw">return</span> m, s, line.nodes, line.bars
 
 <span class="co"># 1) Cantilever of 4 m, warping restrained at the clamp, torsional moment of 1 kN.m at the tip</span>
-L, T = <span class="nu">4.0</span>, <span class="nu">1e3</span>
-m, s, nd, b = make_bar(L, <span class="nu">1</span>)
-m.<span class="fn">fix</span>(nd[<span class="nu">0</span>])
-m.<span class="fn">add_point_load</span>(nd[-<span class="nu">1</span>], mx=T)
-r = m.<span class="fn">warping</span>(case=<span class="nu">1</span>, Iw={s: IW}, warping_fixed=[nd[<span class="nu">0</span>]])
+L, T = <span class="nu">4.0</span>, <span class="nu">1</span> * kNm
+m, s, nd, b = member(L, <span class="nu">1</span>)
+m.supports.<span class="fn">fix</span>(nd[<span class="nu">0</span>])
+C = m.cases.<span class="fn">add</span>(<span class="st">&quot;T&quot;</span>, kind=<span class="st">&quot;variable&quot;</span>)
+C.<span class="fn">point</span>(nd[-<span class="nu">1</span>], mx=T)
+r = m.stability.<span class="fn">warping</span>(C, Iw={s: IW}, warping_fixed=[nd[<span class="nu">0</span>]])
 k = math.<span class="fn">sqrt</span>(G * J / (E * IW))
-<span class="bi">print</span>(<span class="st">f&quot;</span><span class="st">torsional rotation at the tip: </span>{r.<span class="fn">displacement</span>(nd[-<span class="nu">1</span>])[<span class="nu">3</span>]:<span class="st">.6f</span>}<span class="st"> rad </span><span class="st">&quot;</span>
+<span class="bi">print</span>(<span class="st">f&quot;</span><span class="st">torsional rotation at the tip: </span>{r.<span class="fn">displacement</span>(nd[-<span class="nu">1</span>]).rx:<span class="st">.6f</span>}<span class="st"> rad </span><span class="st">&quot;</span>
       <span class="st">f&quot;</span><span class="st">(Vlasov: </span>{T / (G * J) * (L - math.<span class="fn">tanh</span>(k * L) / k):<span class="st">.6f</span>}<span class="st"> rad; Saint-Venant only: </span>{T * L / (G * J):<span class="st">.6f</span>}<span class="st">)</span><span class="st">&quot;</span>)
-forces = r.<span class="fn">bar</span>(b[<span class="nu">0</span>])
-<span class="bi">print</span>(<span class="st">f&quot;</span><span class="st">bimoment at the clamp: </span>{<span class="bi">abs</span>(forces[<span class="st">&#x27;Mw&#x27;</span>][<span class="nu">0</span>]) / <span class="nu">1e3</span>:<span class="st">.4f</span>}<span class="st"> kN.m2 </span><span class="st">&quot;</span>
+forces = r.<span class="fn">forces</span>(b[<span class="nu">0</span>])
+<span class="bi">print</span>(<span class="st">f&quot;</span><span class="st">bimoment at the clamp: </span>{<span class="bi">abs</span>(forces.Mw[<span class="nu">0</span>]) / <span class="nu">1e3</span>:<span class="st">.4f</span>}<span class="st"> kN.m2 </span><span class="st">&quot;</span>
       <span class="st">f&quot;</span><span class="st">(T tanh(kL) / k = </span>{T * math.<span class="fn">tanh</span>(k * L) / k / <span class="nu">1e3</span>:<span class="st">.4f</span>}<span class="st"> kN.m2)</span><span class="st">&quot;</span>)
 
 <span class="co"># 2) Lateral-torsional buckling under uniform moment, fork supports, L = 6 m</span>
-L, M0 = <span class="nu">6.0</span>, <span class="nu">1e3</span>
+L, M0 = <span class="nu">6.0</span>, <span class="nu">1</span> * kNm
 mcr = math.pi / L * math.<span class="fn">sqrt</span>(E * IZ * G * J * (<span class="nu">1</span> + math.pi**<span class="nu">2</span> * E * IW / (G * J * L * L)))
 <span class="kw">for</span> n <span class="kw">in</span> (<span class="nu">8</span>, <span class="nu">16</span>, <span class="nu">32</span>):
-    m, s, nd, b = make_bar(L, n)
-    m.<span class="fn">add_support</span>(nd[<span class="nu">0</span>], dx=<span class="kw">True</span>, dy=<span class="kw">True</span>, dz=<span class="kw">True</span>, rx=<span class="kw">True</span>)
-    m.<span class="fn">add_support</span>(nd[-<span class="nu">1</span>], dy=<span class="kw">True</span>, dz=<span class="kw">True</span>, rx=<span class="kw">True</span>)
-    m.<span class="fn">add_point_load</span>(nd[<span class="nu">0</span>], my=M0)
-    m.<span class="fn">add_point_load</span>(nd[-<span class="nu">1</span>], my=-M0)
-    lam = m.<span class="fn">lateral_buckling</span>(case=<span class="nu">1</span>, Iw={s: IW}, n_modes=<span class="nu">1</span>).factors[<span class="nu">0</span>]
-    <span class="bi">print</span>(<span class="st">f&quot;</span>{n:<span class="st">3d</span>}<span class="st"> elements: Mcr = </span>{lam * M0 / <span class="nu">1e3</span>:<span class="st">.4f</span>}<span class="st"> kN.m (closed form </span>{mcr / <span class="nu">1e3</span>:<span class="st">.4f</span>}<span class="st"> kN.m)</span><span class="st">&quot;</span>)
+    m, s, nd, b = member(L, n)
+    m.supports.<span class="fn">add</span>(nd[<span class="nu">0</span>], block=<span class="st">&quot;dx dy dz rx&quot;</span>)
+    m.supports.<span class="fn">add</span>(nd[-<span class="nu">1</span>], block=<span class="st">&quot;dy dz rx&quot;</span>)
+    M = m.cases.<span class="fn">add</span>(<span class="st">&quot;M&quot;</span>, kind=<span class="st">&quot;variable&quot;</span>)
+    M.<span class="fn">point</span>(nd[<span class="nu">0</span>], my=M0)
+    M.<span class="fn">point</span>(nd[-<span class="nu">1</span>], my=-M0)
+    lam = m.stability.<span class="fn">lateral_buckling</span>(M, Iw={s: IW}, n_modes=<span class="nu">1</span>).factors[<span class="nu">0</span>]
+    <span class="bi">print</span>(<span class="st">f&quot;</span>{n:<span class="st">3d</span>}<span class="st"> elements: Mcr = </span>{lam * M0 / kNm:<span class="st">.4f</span>}<span class="st"> kN.m (closed form </span>{mcr / kNm:<span class="st">.4f</span>}<span class="st"> kN.m)</span><span class="st">&quot;</span>)
 
-<span class="co"># 3) Pinned column of 5 m already compressed to 0.4 Pcr (case 1): multiplier of the variable case (case 2)</span>
+<span class="co"># 3) Pinned column of 5 m already compressed to 0.4 Pcr (fixed case): multiplier of the variable case</span>
 L = <span class="nu">5.0</span>
 pcr = math.pi**<span class="nu">2</span> * E * IZ / L**<span class="nu">2</span>
-m, s, nd, b = make_bar(L, <span class="nu">1</span>)
-m.<span class="fn">add_support</span>(nd[<span class="nu">0</span>], dx=<span class="kw">True</span>, dy=<span class="kw">True</span>, dz=<span class="kw">True</span>, rx=<span class="kw">True</span>)
-m.<span class="fn">add_support</span>(nd[-<span class="nu">1</span>], dy=<span class="kw">True</span>, dz=<span class="kw">True</span>)
-m.<span class="fn">add_point_load</span>(nd[-<span class="nu">1</span>], fx=-<span class="nu">0.4</span> * pcr, case=<span class="nu">1</span>)
-m.<span class="fn">add_point_load</span>(nd[-<span class="nu">1</span>], fx=-<span class="nu">1.0</span>, case=<span class="nu">2</span>)
-res = m.<span class="fn">buckling_cte_var</span>(<span class="nu">1</span>, <span class="nu">2</span>, n_modes=<span class="nu">1</span>, bisection=<span class="kw">True</span>)
-<span class="bi">print</span>(<span class="st">f&quot;</span><span class="st">critical variable load: </span>{res[<span class="st">&#x27;factors&#x27;</span>][<span class="nu">0</span>] / <span class="nu">1e3</span>:<span class="st">.3f</span>}<span class="st"> kN (0.6 Pcr = </span>{<span class="nu">0.6</span> * pcr / <span class="nu">1e3</span>:<span class="st">.3f</span>}<span class="st"> kN)</span><span class="st">&quot;</span>)
+m, s, nd, b = member(L, <span class="nu">1</span>)
+m.supports.<span class="fn">add</span>(nd[<span class="nu">0</span>], block=<span class="st">&quot;dx dy dz rx&quot;</span>)
+m.supports.<span class="fn">add</span>(nd[-<span class="nu">1</span>], block=<span class="st">&quot;dy dz&quot;</span>)
+fixed = m.cases.<span class="fn">add</span>(<span class="st">&quot;fixed&quot;</span>)
+variable = m.cases.<span class="fn">add</span>(<span class="st">&quot;variable&quot;</span>, kind=<span class="st">&quot;variable&quot;</span>)
+fixed.<span class="fn">point</span>(nd[-<span class="nu">1</span>], fx=-<span class="nu">0.4</span> * pcr)
+variable.<span class="fn">point</span>(nd[-<span class="nu">1</span>], fx=-<span class="nu">1.0</span>)
+res = m.stability.<span class="fn">buckling_on_state</span>(variable, constant=fixed, n_modes=<span class="nu">1</span>, bisection=<span class="kw">True</span>)
+<span class="bi">print</span>(<span class="st">f&quot;</span><span class="st">critical variable load: </span>{res.factors[<span class="nu">0</span>] / kN:<span class="st">.3f</span>}<span class="st"> kN (0.6 Pcr = </span>{<span class="nu">0.6</span> * pcr / kN:<span class="st">.3f</span>}<span class="st"> kN)</span><span class="st">&quot;</span>)
 </pre><div class="ex-sortie-tete">Output</div><pre class="sortie">torsional rotation at the tip: 0.168047 rad (Vlasov: 0.168047 rad; Saint-Venant only: 0.246387)
 bimoment at the clamp: 1.2718 kN.m2 (T tanh(kL) / k = 1.2718 kN.m2)
   8 elements: Mcr = 90.3765 kN.m (closed form 90.3768 kN.m)

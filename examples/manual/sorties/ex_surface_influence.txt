@@ -8,5 +8,5 @@ LM1: extreme deflection -15.367 mm; lanes:
    lane 3: edge y = 0.00 m, tandem at x = 12.00 m
 group gr1a: -15.367 mm; group gr4 (crowd): -5.531 mm
 special vehicle 1800/200 (18 wheels): -13.775 mm at x = 6.00, y = 5.00
-LM2 ([[0.0, -1.0, 200000.0], [0.0, 1.0, 200000.0]]): -3.599 mm
+LM2 ([(0.0, -1.0, 200000.0), (0.0, 1.0, 200000.0)]): -3.599 mm
 surface on a cloud: corner reaction for 100 kN at (2, 1) m = 55.181 kN

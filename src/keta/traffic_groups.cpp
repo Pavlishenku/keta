@@ -16,7 +16,7 @@ std::vector<double> uniq(std::vector<double> v) {
   v.erase(std::unique(v.begin(), v.end(), [](double a, double b) { return std::fabs(a - b) < 1e-9; }), v.end());
   return v;
 }
-}  // namespace
+}
 
 std::vector<VehiclePlacement> vehicle_surface_placements(const InfluenceSurface& s, const Wheels& w, const VehicleBand& b) {
   require(s.nx >= 2 && s.ny >= 2, "vehicle: an empty surface");
@@ -62,8 +62,6 @@ Wheels lm2_wheels(double beta_q) {
 }
 
 std::vector<std::pair<double, double>> annex_a_axle_lines(const std::string& name) {
-  // EN 1991-2:2003 Annex A, tables A.1 / A.2 (e = 1.50 m within a group,
-  // 12 m between the two bogies of the double vehicles)
   auto train = [](std::vector<double> loads) {
     std::vector<std::pair<double, double>> l;
     for (std::size_t i = 0; i < loads.size(); ++i) l.emplace_back(1.5 * static_cast<double>(i), loads[i] * 1e3);
@@ -140,7 +138,7 @@ GroupResult group_4(const InfluenceSurface& s, double y0, double y1, double q, b
 GroupResult group_5(const InfluenceSurface& s, const Wheels& vehicle, const VehicleBand& band, const Lm1SurfaceOptions& lm1,
                     double clear) {
   require(clear >= 0, "group 5: the clearance must be >= 0");
-  Lm1SurfaceOptions f = lm1;  // frequent values (EN 1990 A2, psi1)
+  Lm1SurfaceOptions f = lm1;
   for (double& a : f.factors.aQ) a *= 0.75;
   f.factors.aq1 *= 0.40;
   f.factors.aq_other *= 0.40;
@@ -148,7 +146,7 @@ GroupResult group_5(const InfluenceSurface& s, const Wheels& vehicle, const Vehi
   VehicleBand vb = band;
   const std::vector<VehiclePlacement> P = vehicle_surface_placements(s, vehicle, vb);
   const double sg = band.minimise ? -1.0 : 1.0;
-  const Lm1SurfaceResult free_lm1 = lm1_surface_extreme(s, f);  // an upper bound of every restricted LM1
+  const Lm1SurfaceResult free_lm1 = lm1_surface_extreme(s, f);
   double dxmin = 1e300, dxmax = -1e300, dymin = 1e300, dymax = -1e300;
   for (const auto& q : vehicle) {
     dxmin = std::min(dxmin, q[0]);
@@ -160,7 +158,7 @@ GroupResult group_5(const InfluenceSurface& s, const Wheels& vehicle, const Vehi
   best.value = -1e300;
   bool found = false;
   for (const VehiclePlacement& p : P) {
-    if (found && sg * (p.value + free_lm1.value) <= sg * best.value) break;  // nothing better below
+    if (found && sg * (p.value + free_lm1.value) <= sg * best.value) break;
     const double sx = p.reversed ? -1.0 : 1.0;
     const double xf = p.x + std::min(sx * dxmin, sx * dxmax), xr = p.x + std::max(sx * dxmin, sx * dxmax);
     Lm1SurfaceOptions o = f;
@@ -204,7 +202,7 @@ std::array<double, 4> vehicle_box(const Wheels& w, const VehiclePlacement& p, do
   const double xf = p.x + std::min(sx * dxmin, sx * dxmax), xr = p.x + std::max(sx * dxmin, sx * dxmax);
   return {xf - clear, xr + clear, p.y + dymin, p.y + dymax};
 }
-}  // namespace
+}
 
 GroupResult group_extreme(const InfluenceSurface& driver, const GroupSpec& g) {
   switch (g.group) {
@@ -236,4 +234,4 @@ double group_concomitant(const InfluenceSurface& target, const InfluenceSurface&
   return 0;
 }
 
-}  // namespace keta
+}

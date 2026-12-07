@@ -1,4 +1,3 @@
-// Lists and Trees component families.
 #include <algorithm>
 #include <cmath>
 #include <map>
@@ -25,9 +24,7 @@ std::size_t opt_usize(const Tree& t, std::int64_t dflt) {
 
 const Tree& in_at(const std::vector<Tree>& in, std::size_t i) { return input_or_empty(in, i); }
 
-}  // namespace
-
-// ============================ Lists ============================
+}
 
 ComponentInfo ListItemNode::info() const {
   return {"keta.list_item", "List Item", kLists, "The item at index i of each branch (out-of-range -> null)"};
@@ -102,14 +99,13 @@ Outputs<Value> ShiftListNode::solve(const SolveCtx&, const std::vector<Tree>& in
     if (wrap) {
       const auto n = static_cast<std::int64_t>(len);
       for (std::size_t i = 0; i < len; ++i) {
-        std::int64_t src = (static_cast<std::int64_t>(i) + shift % n + n) % n;  // rem_euclid
+        std::int64_t src = (static_cast<std::int64_t>(i) + shift % n + n) % n;
         dst.push_back(branch[static_cast<std::size_t>(src)]);
       }
     } else if (shift >= 0) {
       for (std::size_t i = std::min<std::size_t>(static_cast<std::size_t>(shift), len); i < len; ++i)
         dst.push_back(branch[i]);
     } else {
-      // Negating INT64_MIN would overflow: anything that large drops everything.
       std::size_t k = shift < -static_cast<std::int64_t>(len) ? len : static_cast<std::size_t>(-shift);
       for (std::size_t i = 0; i < len - k; ++i) dst.push_back(branch[i]);
     }
@@ -151,7 +147,7 @@ Outputs<Value> ListInsertNode::solve(const SolveCtx&, const std::vector<Tree>& i
     }
     const std::size_t n = std::max(items->size(), idxs->size());
     const auto len = static_cast<std::int64_t>(branch.size());
-    std::vector<Branch<Value>> buckets(branch.size() + 1);  // items inserted BEFORE each position
+    std::vector<Branch<Value>> buckets(branch.size() + 1);
     for (std::size_t k = 0; k < n; ++k) {
       const auto& item = (*items)[std::min(k, items->size() - 1)];
       const auto& ix = (*idxs)[std::min(k, idxs->size() - 1)];
@@ -194,11 +190,10 @@ Outputs<Value> SortListNode::solve(const SolveCtx&, const std::vector<Tree>& in)
     e.reserve(branch.size());
     for (std::size_t j = 0; j < branch.size(); ++j) {
       const std::optional<Value>& slot = keys && !keys->empty() ? (*keys)[std::min(j, keys->size() - 1)] : branch[j];
-      double k = slot ? num(*slot) : HUGE_VAL;  // nulls sort last
-      if (std::isnan(k)) k = HUGE_VAL;           // keeps a strict weak order
+      double k = slot ? num(*slot) : HUGE_VAL;
+      if (std::isnan(k)) k = HUGE_VAL;
       e.push_back({k, j});
     }
-    // Stable: equal keys keep their source order (the I map stays deterministic).
     std::stable_sort(e.begin(), e.end(), [](const Entry& a, const Entry& b) { return a.key < b.key; });
     auto& dst = out.ensure_path(path);
     auto& idst = idx_out.ensure_path(path);
@@ -251,8 +246,6 @@ Outputs<Value> DispatchNode::solve(const SolveCtx&, const std::vector<Tree>& in)
   }
   return {a, b};
 }
-
-// ============================ Trees ============================
 
 std::string tree_synopsis(const Tree& t) {
   const std::size_t branches = t.path_count();
@@ -392,7 +385,7 @@ std::vector<PinSpec> EntwineNode::inputs() const {
 }
 std::vector<PinSpec> EntwineNode::outputs() const { return {PinSpec::tree("T", "any", "Entwined tree")}; }
 Outputs<Value> EntwineNode::solve(const SolveCtx&, const std::vector<Tree>& in) const {
-  std::vector<Tree> wired;  // unwired (empty) inputs are skipped so the stamps pack
+  std::vector<Tree> wired;
   for (const Tree& t : in)
     if (!t.empty()) wired.push_back(t);
   return {Tree::entwine(wired)};
@@ -422,4 +415,4 @@ Outputs<Value> ParamViewerNode::solve(const SolveCtx&, const std::vector<Tree>& 
   return {single(Value::text(tree_synopsis(in_at(in, 0))))};
 }
 
-}  // namespace keta::param
+}

@@ -1,11 +1,3 @@
-// Second Order, Buckling, Modal, Imperfection, Nonlinear, Arc Length, Cable
-// Static, Harmonic, PSD and Spectrum components.
-//
-// Each node drives one keta engine solve (nonlinear.h, eigsolve.h, cable.h,
-// dynamics.h) on the model
-// wired into M. keta's drivers have no cooperative-cancel hooks yet, so a
-// cancel is honoured before the solve starts (never mid-solve) and progress is
-// reported once, on completion.
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -29,13 +21,11 @@ ModelRef model_input(const Tree& t) {
   throw ComponentError::missing("M");
 }
 
-// N pin override, clamped to [0, 100000].
 int modes_input(const Tree& t, int dflt) {
   if (auto n = first_int(t)) return static_cast<int>(std::clamp<std::int64_t>(*n, 0, 100'000));
   return dflt;
 }
 
-// Reference case: the C pin when wired, else the model's first case.
 Id case_input(const Tree& t, const Model& m, const char* what) {
   if (auto c = first_int(t)) return static_cast<Id>(*c);
   if (m.cases.empty()) throw ComponentError(std::string(what) + ": the model has no load cases");
@@ -57,7 +47,6 @@ auto run_solver(const SolveCtx& ctx, const char* context, F&& f) -> decltype(f()
 }
 
 int int_param(const json::Value& p, const char* key, int cur, int min) {
-  // Non-negative integers only: anything else keeps the current value.
   if (const auto* v = p.get(key); v && v->is_number()) {
     const double x = v->as_number();
     if (x == std::trunc(x) && x >= min && x <= 1e9) return static_cast<int>(x);
@@ -65,9 +54,7 @@ int int_param(const json::Value& p, const char* key, int cur, int min) {
   return cur;
 }
 
-}  // namespace
-
-// ============================ Second Order ============================
+}
 
 ComponentInfo SecondOrderNode::info() const {
   return {"keta.second_order", "Second Order", "Analyze", "Second-order elastic (P-Delta) static analysis"};
@@ -88,9 +75,6 @@ Outputs<Value> SecondOrderNode::solve(const SolveCtx& ctx, const std::vector<Tre
   opt.max_iterations = max_iterations;
   SecondOrderResults r =
       run_solver(ctx, "second-order analysis failed", [&] { return solve_second_order(*model, case_id, opt); });
-  // The engine counts loop passes; I reports tangent factorizations. They
-  // differ only on a zero axial state, where the engine stops after one pass
-  // without factorizing: that is the linear solution, reported as I = 0.
   bool zero_state = true;
   for (double n : axial_field(r.result)) zero_state &= (n == 0.0);
   for (const Vec3& s : shell_membrane_field(r.result)) zero_state &= (s.squaredNorm() == 0.0);
@@ -108,8 +92,6 @@ json::Value SecondOrderNode::params() const {
   return p;
 }
 void SecondOrderNode::set_params(const json::Value& p) { max_iterations = int_param(p, "max_iterations", max_iterations, 0); }
-
-// ============================ Buckling ============================
 
 ComponentInfo BucklingNode::info() const {
   return {"keta.buckling", "Buckling", "Analyze", "Linear buckling: λ·(reference case) critical loads"};
@@ -148,8 +130,6 @@ json::Value BucklingNode::params() const {
   return p;
 }
 void BucklingNode::set_params(const json::Value& p) { n_modes = int_param(p, "n_modes", n_modes, 0); }
-
-// ============================ Modal ============================
 
 ComponentInfo ModalNode::info() const {
   return {"keta.modal", "Modal", "Analyze", "Modal analysis: natural frequencies & mode shapes"};
@@ -198,8 +178,6 @@ json::Value ModalNode::params() const {
 }
 void ModalNode::set_params(const json::Value& p) { n_modes = int_param(p, "n_modes", n_modes, 0); }
 
-// ============================ Arc Length ============================
-
 ComponentInfo ArcLengthNode::info() const {
   return {"keta.arc_length", "Arc Length", "Analyze", "Arc-length continuation: the equilibrium path through limit points"};
 }
@@ -219,10 +197,9 @@ Outputs<Value> ArcLengthNode::solve(const SolveCtx& ctx, const std::vector<Tree>
   ArcLengthOptions opt;
   const SolveHooks hooks = ctx_hooks(ctx, info().name);
   opt.hooks = &hooks;
-  opt.measure = CorotRotationMeasure::Sin;  // sine-form EICR rotations
+  opt.measure = CorotRotationMeasure::Sin;
   opt.dl0 = first_number(input_or_empty(in, 2)).value_or(0.02);
   opt.max_steps = static_cast<int>(std::clamp<std::int64_t>(first_int(input_or_empty(in, 3)).value_or(400), 1, 1'000'000));
-  // The node's settings (the engine's own defaults are looser).
   opt.max_iterations = 20;
   opt.max_cuts = 8;
   opt.tol_rel = 1e-10;
@@ -252,8 +229,6 @@ void ArcLengthNode::set_params(const json::Value& p) {
   if (const auto* v = p.get("stop_lambda"); v && v->is_number()) stop_lambda = v->as_number();
 }
 
-// ============================ Cable Static ============================
-
 ComponentInfo CableStaticNode::info() const {
   return {"keta.cable_static", "Cable Static", "Analyze", "Elastic-catenary cable + linear-frame static analysis"};
 }
@@ -277,8 +252,6 @@ Outputs<Value> CableStaticNode::solve(const SolveCtx& ctx, const std::vector<Tre
   opt.substeps = static_cast<int>(std::clamp<std::int64_t>(first_int(input_or_empty(in, 2)).value_or(1), 1, 100'000));
   CableStaticResults r =
       run_solver(ctx, "cable-static analysis failed", [&] { return solve_cable_static(*model, case_id, opt); });
-  // The converged frame case repackaged as ordinary results (one case), so
-  // every downstream results consumer reads it unchanged.
   auto frame = std::make_shared<AnalyzedModel>();
   frame->model = model;
   frame->results.cases.push_back(r.result);
@@ -296,8 +269,6 @@ json::Value CableStaticNode::params() const {
   return p;
 }
 void CableStaticNode::set_params(const json::Value& p) { stations = int_param(p, "stations", stations, 0); }
-
-// ============================ Harmonic ============================
 
 ComponentInfo HarmonicNode::info() const {
   return {"keta.harmonic", "Harmonic", "Analyze", "Harmonic forced-vibration (frequency response) by modal superposition"};
@@ -336,7 +307,6 @@ Outputs<Value> HarmonicNode::solve(const SolveCtx& ctx, const std::vector<Tree>&
   HarmonicResults r = run_solver(ctx, "harmonic analysis failed", [&] {
     return solve_harmonic(*model, lc.id, freqs, damping, n_modes, stations, &hooks);
   });
-  // Peak translational amplitude over the whole sweep (first maximum wins).
   double peak_amp = 0;
   std::size_t peak_fi = 0;
   for (std::size_t fi = 0; fi < r.freqs_hz.size(); ++fi)
@@ -347,7 +317,6 @@ Outputs<Value> HarmonicNode::solve(const SolveCtx& ctx, const std::vector<Tree>&
           peak_fi = fi;
         }
   const double peak_freq = r.freqs_hz.empty() ? 0.0 : r.freqs_hz[peak_fi];
-  // Deformed-envelope snapshot: |u| signed by the real part, per component.
   CaseResult snap;
   snap.id = lc.id;
   snap.name = lc.name;
@@ -376,8 +345,6 @@ json::Value HarmonicNode::params() const {
   return p;
 }
 void HarmonicNode::set_params(const json::Value& p) { stations = int_param(p, "stations", stations, 0); }
-
-// ============================ Imperfection ============================
 
 ComponentInfo ImperfectionNode::info() const {
   return {"keta.imperfection", "Imperfection", "Analyze", "Seed a buckling mode as an initial geometric imperfection"};
@@ -414,8 +381,6 @@ void ImperfectionNode::set_params(const json::Value& p) {
   if (const auto* v = p.get("scale"); v && v->is_number()) scale = v->as_number();
 }
 
-// ============================ Nonlinear ============================
-
 ComponentInfo NonlinearNode::info() const {
   return {"keta.nonlinear", "Nonlinear", "Analyze", "Geometrically-nonlinear (co-rotational) large-displacement analysis"};
 }
@@ -434,7 +399,7 @@ Outputs<Value> NonlinearNode::solve(const SolveCtx& ctx, const std::vector<Tree>
   CorotOptions opt;
   const SolveHooks hooks = ctx_hooks(ctx, info().name);
   opt.hooks = &hooks;
-  opt.measure = CorotRotationMeasure::Sin;  // sine-form EICR rotations
+  opt.measure = CorotRotationMeasure::Sin;
   opt.tol_rel = 1e-10;
   opt.max_iterations = max_iterations;
   opt.substeps = static_cast<int>(std::clamp<std::int64_t>(first_int(input_or_empty(in, 2)).value_or(1), 1, 100'000));
@@ -452,8 +417,6 @@ json::Value NonlinearNode::params() const {
   return p;
 }
 void NonlinearNode::set_params(const json::Value& p) { max_iterations = int_param(p, "max_iterations", max_iterations, 0); }
-
-// ============================ PSD ============================
 
 ComponentInfo PsdNode::info() const {
   return {"keta.psd", "PSD", "Analyze", "Random (PSD) response to a white-noise-scaled load pattern"};
@@ -514,8 +477,6 @@ json::Value PsdNode::params() const {
 }
 void PsdNode::set_params(const json::Value& p) { stations = int_param(p, "stations", stations, 0); }
 
-// ============================ Spectrum ============================
-
 ComponentInfo SpectrumNode::info() const {
   return {"keta.spectrum", "Spectrum", "Analyze", "Response-spectrum (spectral) seismic analysis by modal superposition"};
 }
@@ -565,7 +526,6 @@ Outputs<Value> SpectrumNode::solve(const SolveCtx& ctx, const std::vector<Tree>&
     opt.rule = ComboRule::Cqc;
   else
     throw ComponentError("spectrum: rule must be \"srss\" or \"cqc\", got \"" + rule + "\"");
-  // Table validation.
   const std::string bad = "spectrum table invalid: bad analysis options: response spectrum: ";
   for (std::size_t i = 0; i < periods.size(); ++i) {
     if (!std::isfinite(periods[i]) || periods[i] < 0)
@@ -582,7 +542,7 @@ Outputs<Value> SpectrumNode::solve(const SolveCtx& ctx, const std::vector<Tree>&
   for (std::size_t i = 0; i < periods.size(); ++i) spectrum.table.emplace_back(periods[i], sas[i]);
   opt.dir = dir;
   SpectrumResults r = run_solver(ctx, "response-spectrum analysis failed", [&] {
-    opt.n_modes = assemble_elements(*model).dofs.n_free;  // all modes
+    opt.n_modes = assemble_elements(*model).dofs.n_free;
     return solve_spectrum(*model, spectrum, damping, opt);
   });
   const double base_shear = r.base_shear;
@@ -601,4 +561,4 @@ Outputs<Value> SpectrumNode::solve(const SolveCtx& ctx, const std::vector<Tree>&
           single(Value::of(ResultsRef(std::move(env))))};
 }
 
-}  // namespace keta::param
+}

@@ -91,8 +91,6 @@ double IntensityLaw::at(double L) const {
 std::vector<LoadedZone> sign_zones(const InfluenceLine& il, int sign) {
   require(sign == 1 || sign == -1, "sign zones: sign +1 or -1");
   const IlSignPrefix sp(il);
-  // the samples with the zero crossings inserted (as IlSignPrefix finds
-  // them); a zone is a maximal run of pieces of the sign
   std::vector<LoadedZone> out;
   const std::size_t n = il.s.size();
   auto val = [&](double x) { return il.at(x); };
@@ -145,8 +143,6 @@ IntensityExtreme intensity_udl_extreme(const InfluenceLine& il, const IntensityL
   const int n = static_cast<int>(zs.size());
   require(n <= 24, "intensity extreme: more than 24 zones of one sign (2^n subsets)");
   IntensityExtreme best;
-  // Gray code: subset g(k) = k ^ (k >> 1); step k flips the zone of the
-  // lowest set bit of k
   double L = 0, A = 0;
   std::uint32_t mask = 0, best_mask = 0;
   const std::uint32_t N = std::uint32_t(1) << n;
@@ -164,7 +160,6 @@ IntensityExtreme intensity_udl_extreme(const InfluenceLine& il, const IntensityL
       best_mask = mask;
     }
   }
-  // the winner re-summed from its zones (no Gray-walk round-off)
   if (best_mask) {
     double Lb = 0, Ab = 0;
     for (int z = 0; z < n; ++z)
@@ -179,4 +174,4 @@ IntensityExtreme intensity_udl_extreme(const InfluenceLine& il, const IntensityL
   return best;
 }
 
-}  // namespace keta
+}

@@ -4,8 +4,6 @@
 
 namespace keta {
 
-// ---------------- profile ----------------
-
 double WindProfile::vm(double z) const {
   double ze = std::max(z, zmin);
   return kr() * std::log(ze / z0) * co * vb;
@@ -32,7 +30,6 @@ LoadCase mean_wind_case(const Model& model, const WindProfile& wind, const AeroS
   for (const Bar& b : model.bars) {
     if (b.kind == BarKind::Cable) continue;
     Vec3 x1 = model.node(b.ni).x, x2 = model.node(b.nj).x;
-    // yaw factor: only the component of the flow perpendicular to the bar loads it
     Vec3 ex = (x2 - x1).normalized();
     double sin2 = 1.0 - std::pow(ex.dot(d), 2);
     auto q_at = [&](double z) { return wind.qp(z) * sin2; };
@@ -41,8 +38,6 @@ LoadCase mean_wind_case(const Model& model, const WindProfile& wind, const AeroS
     Vec3 w2 = q2 * aero.B * (aero.cd * d + aero.cl * lift);
     lc.loads.push_back(Load::linear(b.id, w1, w2, LoadFrame::Global));
     if (aero.cm != 0) {
-      // distributed pitching moment lumped consistently at the ends, about
-      // lift x drag = z x d: positive nose-up (the upwind edge rises)
       double L = (x2 - x1).norm();
       Vec3 m_axis = lift.cross(d);
       double m1 = q1 * aero.cm * aero.B * aero.B, m2 = q2 * aero.cm * aero.B * aero.B;
@@ -54,8 +49,6 @@ LoadCase mean_wind_case(const Model& model, const WindProfile& wind, const AeroS
   }
   return lc;
 }
-
-// ---------------- vortex ----------------
 
 double vortex_critical_speed(double n1, double bwidth, double st) {
   require(n1 > 0 && bwidth > 0 && st > 0, "vortex: bad input");
@@ -69,18 +62,12 @@ double vortex_amplitude_ratio(double st, double sc, double K, double Kw, double 
   return K * Kw * clat / (st * st * sc);
 }
 
-// ---------------- buffeting ----------------
-
 double u_spectrum(double n, const BuffetingOptions& o) {
   require(n > 0, "spectrum: n must be positive");
   double su = o.Iu * o.U;
   double fl = n * o.Lu / o.U;
   if (o.von_karman)
     return su * su / n * 4.0 * fl / std::pow(1.0 + 70.8 * fl * fl, 5.0 / 6.0);
-  // EN 1991-1-4 Annex B (B.2), the Kaimal-type form on the integral length
-  // scale: n S / sigma^2 = 6.8 f_L / (1 + 10.2 f_L)^(5/3), whose integral over
-  // dn is sigma^2 exactly (6.8 / 10.2 x 3/2 = 1). The former 200 f / (1 +
-  // 50 f / 3)^(5/3) was Kaimal's u*-normalised shape and integrated to 18 sigma^2.
   return su * su / n * 6.8 * fl / std::pow(1.0 + 10.2 * fl, 5.0 / 3.0);
 }
 
@@ -94,11 +81,10 @@ BuffetingResults spectral_buffeting(const Model& model, const ModalResults& moda
   model.validate();
   Assembled asm_ = assemble_elements(model);
 
-  // Strip data per bar: midpoint, length, per-mode modal ordinate (drag dir).
   struct Strip {
     Vec3 mid;
     double L;
-    std::vector<double> phi;  // per mode
+    std::vector<double> phi;
   };
   std::vector<Strip> strips;
   for (const Bar& b : model.bars) {
@@ -123,13 +109,14 @@ BuffetingResults spectral_buffeting(const Model& model, const ModalResults& moda
   }
   require(!strips.empty(), "buffeting: no bars");
 
-  // Quasi-steady drag admittance: dF = rho U C_D B u(t) per unit length.
   double c_force = opt.rho * opt.U * aero.cd * aero.B;
 
-  // Log frequency grid around the modal band.
   double f_lo = modal.frequencies_hz.front() * 0.05;
   double f_hi = modal.frequencies_hz.back() * 5.0;
   std::vector<double> grid;
+  const double f_wind = 1e-4 * opt.U / opt.Lu;
+  if (f_wind < f_lo)
+    for (int i = 0; i < 100; ++i) grid.push_back(f_wind * std::pow(f_lo / f_wind, static_cast<double>(i) / 100));
   for (int i = 0; i <= opt.n_freq; ++i)
     grid.push_back(f_lo * std::pow(f_hi / f_lo, static_cast<double>(i) / opt.n_freq));
 
@@ -139,12 +126,10 @@ BuffetingResults spectral_buffeting(const Model& model, const ModalResults& moda
     double om_i = modal.omegas[i];
     double z = damping.zeta_for(om_i, i);
     require(z > 0, "buffeting: every mode needs positive damping");
-    // integrate response PSD
     double var = 0, var_n2 = 0, prev_n = grid[0], prev_s = 0, prev_sn2 = 0;
     for (std::size_t g = 0; g < grid.size(); ++g) {
       double n = grid[g];
       double su = u_spectrum(n, opt);
-      // joint acceptance with Davenport coherence
       double J = 0;
       for (const Strip& sa : strips)
         for (const Strip& sb : strips) {
@@ -152,7 +137,7 @@ BuffetingResults spectral_buffeting(const Model& model, const ModalResults& moda
           double coh = std::exp(-opt.coherence_c * n * dist / opt.U);
           J += sa.phi[i] * sb.phi[i] * sa.L * sb.L * coh;
         }
-      double SQ = c_force * c_force * su * J;  // modal force PSD
+      double SQ = c_force * c_force * su * J;
       double om = 2 * kPi * n;
       std::complex<double> H(om_i * om_i - om * om, 2 * z * om_i * om);
       double H2 = 1.0 / std::norm(H);
@@ -173,7 +158,6 @@ BuffetingResults spectral_buffeting(const Model& model, const ModalResults& moda
     out.modes.push_back(mr);
   }
 
-  // Nodal RMS field: SRSS over modes (well-separated assumption documented).
   std::size_t nn = modal.modes.front().size();
   out.rms_disp.assign(nn, Vec6::Zero());
   out.peak_disp.assign(nn, Vec6::Zero());
@@ -195,8 +179,6 @@ BuffetingResults spectral_buffeting(const Model& model, const ModalResults& moda
   return out;
 }
 
-// ---------------- flutter ----------------
-
 std::complex<double> theodorsen_c(double k) {
   require(k > 0, "theodorsen: k must be positive");
   std::complex<double> ik(0.0, 1.0 / k);
@@ -205,8 +187,6 @@ std::complex<double> theodorsen_c(double k) {
 
 namespace {
 
-// Branch damping/frequency at speed U by frozen-k iteration on the quadratic
-// eigenproblem det(p^2 M + p C + K) = 0, aero from Theodorsen at k = om b / U.
 struct Branch {
   double omega, zeta;
 };
@@ -217,13 +197,8 @@ std::vector<Branch> flutter_branches(const FlutterSection& s, double U) {
   auto eig_at = [&](double om_guess) {
     double k = std::max(1e-4, om_guess * b / U);
     C Ck = theodorsen_c(k);
-    // Theodorsen aero (h down, alpha nose-up, L up, M about EA nose-up):
-    // L = pi rho b^2 (hdd + U ad - b a add) + 2 pi rho U b C (hd + U a + b(1/2 - a) ad)
-    // M = pi rho b^2 (b a hdd - U b (1/2 - a) ad - b^2(1/8 + a^2) add)
-    //     + 2 pi rho U b^2 (a + 1/2) C (hd + U a + b(1/2 - a) ad)
     double pb2 = kPi * rho * b * b;
     C two = 2.0 * kPi * rho * U * b * Ck;
-    // Mass (coefficients of hdd, add) entering  Ms qdd + ... + L-row / -M-row:
     Eigen::Matrix2cd Ma, Ca, Ka;
     Ma(0, 0) = pb2;
     Ma(0, 1) = -pb2 * b * a;
@@ -237,7 +212,6 @@ std::vector<Branch> flutter_branches(const FlutterSection& s, double U) {
     Ka(0, 1) = two * U;
     Ka(1, 0) = 0;
     Ka(1, 1) = -two * U * b * (a + 0.5);
-    // structural
     Eigen::Matrix2cd Ms = Eigen::Matrix2cd::Zero(), Cs = Eigen::Matrix2cd::Zero(),
                      Ks = Eigen::Matrix2cd::Zero();
     Ms(0, 0) = s.m;
@@ -249,7 +223,6 @@ std::vector<Branch> flutter_branches(const FlutterSection& s, double U) {
     Ks(0, 0) = s.m * s.omega_h * s.omega_h;
     Ks(1, 1) = s.I * s.omega_a * s.omega_a;
     Eigen::Matrix2cd M = Ms + Ma, Cm = Cs + Ca, K = Ks + Ka;
-    // linearize: [0 I; -M^-1 K  -M^-1 C]
     Eigen::Matrix2cd Minv = M.inverse();
     Eigen::Matrix4cd A = Eigen::Matrix4cd::Zero();
     A.block<2, 2>(0, 2) = Eigen::Matrix2cd::Identity();
@@ -265,7 +238,6 @@ std::vector<Branch> flutter_branches(const FlutterSection& s, double U) {
     C p(0, om0);
     for (int it = 0; it < 60; ++it) {
       auto ev = eig_at(om);
-      // pick the eigenvalue with Im > 0 closest to the current guess
       double best = 1e300;
       C pick(0, om);
       for (int i = 0; i < 4; ++i) {
@@ -293,7 +265,7 @@ std::vector<Branch> flutter_branches(const FlutterSection& s, double U) {
   return out;
 }
 
-}  // namespace
+}
 
 FlutterResult flutter_speed(const FlutterSection& s, double u_min, double u_max, int n_sweep) {
   require(s.m > 0 && s.I > 0 && s.b > 0 && s.omega_h > 0 && s.omega_a > 0, "flutter: bad section");
@@ -315,7 +287,6 @@ FlutterResult flutter_speed(const FlutterSection& s, double u_min, double u_max,
     double U = u_min + (u_max - u_min) * i / n_sweep;
     auto [z, om] = min_zeta(U);
     if (z_prev >= 0 && z < 0) {
-      // bisect the crossing
       double lo = u_prev, hi = U;
       for (int it = 0; it < 60; ++it) {
         double mid = 0.5 * (lo + hi);
@@ -332,7 +303,7 @@ FlutterResult flutter_speed(const FlutterSection& s, double u_min, double u_max,
     z_prev = z;
     om_prev = om;
   }
-  return out;  // no crossing in the sweep
+  return out;
 }
 
-}  // namespace keta
+}

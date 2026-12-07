@@ -4,23 +4,23 @@ import keta
 
 L, q = 6.0, -10e3
 
-def z(x):                     # supprime le zéro négatif d'affichage
+def z(x: float) -> float:     # supprime le zéro négatif d'affichage
     return 0.0 if abs(x) < 1e-6 else x
 
-def poutre(rotule):
+def poutre(rotule: bool) -> tuple[float, float]:
     m = keta.Model()
-    n = [m.add_node(L * i, 0, 0) for i in range(3)]
-    sec, mat = m.add_section("IPE330"), m.steel()
-    b = [m.add_beam(n[i], n[i + 1], sec, mat) for i in range(2)]
-    m.add_support(n[0], dx=True, dy=True, dz=True, rx=True)
-    m.add_support(n[1], dy=True, dz=True)
-    m.add_support(n[2], dy=True, dz=True)
-    for bi in b:
-        m.add_udl(bi, wz=q)
+    ligne = m.bars.line((0, 0, 0), (2 * L, 0, 0), 2, section=m.sections.catalog("IPE330"),
+                        material=m.materials.steel())
+    n, b = ligne.nodes, ligne.bars
+    m.supports.add(n[0], block="dx dy dz rx")
+    m.supports.add(n[1], block="dy dz")
+    m.supports.add(n[2], block="dy dz")
+    Q = m.cases.add("Q", kind="variable")
+    Q.udl(b, wz=q)
     if rotule:
-        m.set_releases(b[1], ry_or=True)   # rotation ry libérée à l'origine de la barre 2
-    cas = m.analyze().case(1)
-    return cas.bar_forces(b[0])[-1][5], dict(cas.reactions())[n[1]][2]
+        m.bars.release(b[1], origin="ry")   # rotation ry libérée à l'origine de la barre 2
+    cas = m.analyze()[Q]
+    return cas.forces(b[0]).at(xi=1.0).My, cas.reactions[n[1]].fz
 
 for rotule in (False, True):
     My, R = poutre(rotule)

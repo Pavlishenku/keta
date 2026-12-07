@@ -10,17 +10,17 @@ print(f"poutre infinie : w0 = {-P * lam / (2 * k) * 1e3:.4f} mm, M0 = {P / (4 * 
 
 for n in (2, 8, 40):
     m = keta.Model()
-    nd = [m.add_node(L * i / n, 0, 0) for i in range(n + 1)]
-    sec = m.add_section_props(sx=0.8, iy=1.0 * 0.8**3 / 12, iz=0.8 * 1.0**3 / 12, ix=0.1)  # rigide au cisaillement
-    mat = m.add_material(e=30e9, nu=0.2)
-    barres = [m.add_beam(nd[i], nd[i + 1], sec, mat) for i in range(n)]
-    for b in barres:
-        m.set_soil(b, kfz=k)              # lit élastique vertical (z local = Z)
-    milieu = nd[n // 2]
-    m.add_support(milieu, dx=True, dy=True, rx=True, rz=True)   # mouvements hors plan bloqués
-    m.add_point_load(milieu, fz=-P)
-    cas = m.analyze().case(1)
-    w0 = cas.displacement(milieu)[2]
-    M0 = cas.bar_forces(barres[n // 2])[0][5]
-    assert abs(cas.sum_reactions()[2]) < 1e-3       # toute la charge passe dans le sol
+    sec = m.sections.props(A=0.8, Iy=1.0 * 0.8**3 / 12, Iz=0.8 * 1.0**3 / 12, J=0.1)  # rigide au cisaillement
+    mat = m.materials.add(E=30e9, nu=0.2)
+    ligne = m.bars.line((0, 0, 0), (L, 0, 0), n, section=sec, material=mat)
+    for b in ligne.bars:
+        m.bars.foundation(b, kfz=k)       # lit élastique vertical (z local = Z)
+    milieu = ligne.nodes[n // 2]
+    m.supports.add(milieu, block="dx dy rx rz")   # mouvements hors plan bloqués
+    Q = m.cases.add("P", kind="variable")
+    Q.point(milieu, fz=-P)
+    cas = m.analyze()[Q]
+    w0 = cas.displacement(milieu).uz
+    M0 = cas.forces(ligne.bars[n // 2]).at(xi=0.0).My
+    assert abs(cas.sum_reactions().fz) < 1e-3       # toute la charge passe dans le sol
     print(f"{n:4d} barres : w0 = {w0 * 1e3:.4f} mm, M0 = {-M0 / 1e3:.3f} kN.m")

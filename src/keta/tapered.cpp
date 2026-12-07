@@ -2,16 +2,16 @@
 #include "keta/element.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <tuple>
 
 namespace keta {
 
 namespace {
-
-// ---------------------------------------------------------------------------
-// Gauss-Legendre nodes/weights on [0, 1], generated deterministically by Newton
-// iteration on the Legendre polynomials (no tables, any order).
-// ---------------------------------------------------------------------------
 
 struct GaussRule {
   std::vector<double> x, w;
@@ -23,7 +23,7 @@ GaussRule gauss_legendre_01(int n) {
   g.x.resize(static_cast<std::size_t>(n));
   g.w.resize(static_cast<std::size_t>(n));
   for (int i = 0; i < n; ++i) {
-    double z = std::cos(kPi * (i + 0.75) / (n + 0.5));  // classical asymptotic seed
+    double z = std::cos(kPi * (i + 0.75) / (n + 0.5));
     double p0 = 1, dp = 1;
     for (int it = 0; it < 100; ++it) {
       p0 = 1;
@@ -38,36 +38,26 @@ GaussRule gauss_legendre_01(int n) {
       z -= dz;
       if (std::fabs(dz) <= 1e-16) break;
     }
-    // Map [-1, 1] -> [0, 1]: x = (1 - z)/2, w_[0,1] = w_[-1,1]/2.
     g.x[static_cast<std::size_t>(i)] = 0.5 * (1.0 - z);
     g.w[static_cast<std::size_t>(i)] = 1.0 / ((1.0 - z * z) * dp * dp);
   }
   return g;
 }
 
-// ---------------------------------------------------------------------------
-// Characteristic interpolation
-// ---------------------------------------------------------------------------
-
-// Power carried by the linearly varying rectangular dimension h(x) for each
-// characteristic (manual p. 62-64; see the header doc for the citations).
 struct Exponents {
   double A, Avy, Avz, Iy, Iz, J, Wely, Welz;
 };
 
 Exponents exponents_for(TaperLaw law) {
-  // SX/SY/SZ are area-like (p = 1); IX is p = 1 by keta convention (the manual is
-  // silent and a rectangle's J is not a power of h); Wel = I/v adds one power of h
-  // in the denominator for the inertia that varies cubically.
-  if (law == TaperLaw::LinY) return {1, 1, 1, 1, 3, 1, 1, 2};
-  return {1, 1, 1, 3, 1, 1, 2, 1};  // LinZ
+  if (law == TaperLaw::LinY) return {1, 1, 1, 1, 3, 2, 1, 2};
+  return {1, 1, 1, 3, 1, 2, 2, 1};
 }
 
 double lin_c(double c0, double c1, double t, double p, const char* what) {
-  if (c0 == 0.0 && c1 == 0.0) return 0.0;  // ST1: characteristic not defined
-  require(finite(c0) && finite(c1) && c0 > 0 && c1 > 0,
-          std::string("CARA VAR LIN: ") + what +
-              " must be > 0 at both OR and EX (or 0 at both to leave it undefined)");
+  if (c0 == 0.0 && c1 == 0.0) return 0.0;
+  if (!(finite(c0) && finite(c1) && c0 > 0 && c1 > 0))
+    fail(std::string("CARA VAR LIN: ") + what +
+         " must be > 0 at both OR and EX (or 0 at both to leave it undefined)");
   if (p == 1.0) return c0 + (c1 - c0) * t;
   if (p == 3.0) {
     double r = std::cbrt(c0) + (std::cbrt(c1) - std::cbrt(c0)) * t;
@@ -79,27 +69,25 @@ double lin_c(double c0, double c1, double t, double p, const char* what) {
 
 double para_c(double c0, double cm, double c1, double t, const char* what) {
   if (c0 == 0.0 && cm == 0.0 && c1 == 0.0) return 0.0;
-  require(finite(c0) && finite(cm) && finite(c1) && c0 > 0 && cm > 0 && c1 > 0,
-          std::string("CARA VAR PARA: ") + what +
-              " must be > 0 at OR, MI and EX (or 0 at all three to leave it undefined)");
+  if (!(finite(c0) && finite(cm) && finite(c1) && c0 > 0 && cm > 0 && c1 > 0))
+    fail(std::string("CARA VAR PARA: ") + what +
+         " must be > 0 at OR, MI and EX (or 0 at all three to leave it undefined)");
   double l0 = (1 - t) * (1 - 2 * t), l1 = 4 * t * (1 - t), l2 = t * (2 * t - 1);
   double inv = l0 / c0 + l1 / cm + l2 / c1;
-  require(inv > 0, std::string("CARA VAR PARA: the interpolated 1/") + what +
-                       " parabola becomes non-positive inside the bar (OR/MI/EX are "
-                       "not interpolable by a parabola on their inverse)");
+  if (!(inv > 0))
+    fail(std::string("CARA VAR PARA: the interpolated 1/") + what +
+         " parabola becomes non-positive inside the bar (OR/MI/EX are "
+         "not interpolable by a parabola on their inverse)");
   return 1.0 / inv;
 }
 
-// Rigid equilibrium transfer G with r = (L, 0, 0): p_i = -G p_j.
 Mat6 rigid_G(double L) {
   Mat6 g = Mat6::Identity();
-  g(4, 2) = -L;  // M_y at i picks up -L * F_z at j
-  g(5, 1) = L;   // M_z at i picks up +L * F_y at j
+  g(4, 2) = -L;
+  g(5, 1) = L;
   return g;
 }
 
-// Unit-end-action internal-force fields at the cut x (rows n, vy, vz, t, my, mz;
-// columns Fx, Fy, Fz, Mx, My, Mz applied at end j).
 Mat6 unit_fields(double L, double x) {
   Mat6 u = Mat6::Identity();
   double xi = L - x;
@@ -108,7 +96,12 @@ Mat6 unit_fields(double L, double x) {
   return u;
 }
 
-// Sorted, de-duplicated quadrature breakpoints (load discontinuities + the ends).
+template <class Rows>
+void torsion_about_centre(Rows& u, double ysc, double zsc) {
+  if (ysc == 0.0 && zsc == 0.0) return;
+  u.row(3) += zsc * u.row(1) - ysc * u.row(2);
+}
+
 std::vector<double> load_breakpoints(const std::vector<TaperedSpanLoad>& loads, double L) {
   std::vector<double> br{0.0, L};
   for (const TaperedSpanLoad& ld : loads) {
@@ -125,11 +118,7 @@ std::vector<double> load_breakpoints(const std::vector<TaperedSpanLoad>& loads, 
   return br;
 }
 
-}  // namespace
-
-// ---------------------------------------------------------------------------
-// Interpolation accessors
-// ---------------------------------------------------------------------------
+}
 
 SectionProps tapered_props_at(const TaperedVar& var, double t) {
   require(finite(t) && t >= -1e-9 && t <= 1.0 + 1e-9,
@@ -148,6 +137,9 @@ SectionProps tapered_props_at(const TaperedVar& var, double t) {
     p.Welz = para_c(o.Welz, m.Welz, e.Welz, t, "Welz");
     p.Wply = para_c(o.Wply, m.Wply, e.Wply, t, "Wply");
     p.Wplz = para_c(o.Wplz, m.Wplz, e.Wplz, t, "Wplz");
+    const double l0 = (1 - t) * (1 - 2 * t), l1 = 4 * t * (1 - t), l2 = t * (2 * t - 1);
+    p.ysc = l0 * o.ysc + l1 * m.ysc + l2 * e.ysc;
+    p.zsc = l0 * o.zsc + l1 * m.zsc + l2 * e.zsc;
   } else {
     Exponents x = exponents_for(var.law);
     const SectionProps &o = var.orig, &e = var.ext;
@@ -161,8 +153,73 @@ SectionProps tapered_props_at(const TaperedVar& var, double t) {
     p.Welz = lin_c(o.Welz, e.Welz, t, x.Welz, "Welz");
     p.Wply = lin_c(o.Wply, e.Wply, t, x.Wely, "Wply");
     p.Wplz = lin_c(o.Wplz, e.Wplz, t, x.Welz, "Wplz");
+    p.ysc = o.ysc + (e.ysc - o.ysc) * t;
+    p.zsc = o.zsc + (e.zsc - o.zsc) * t;
   }
   return p;
+}
+
+std::function<SectionProps(double)> tapered_props_law(const TaperedVar& var) {
+  if (var.law == TaperLaw::Para) return [var](double t) { return tapered_props_at(var, t); };
+  struct Root {
+    double c0 = 0, c1 = 0, p = 1, r0 = 0, r1 = 0;
+    bool zero = false;
+    double at(double t) const {
+      if (zero) return 0.0;
+      if (p == 1.0) return c0 + (c1 - c0) * t;
+      const double r = r0 + (r1 - r0) * t;
+      if (p == 3.0) return r * r * r;
+      return std::pow(r, p);
+    }
+  };
+  auto root = [](double c0, double c1, double p, bool& ok) {
+    Root r;
+    r.c0 = c0;
+    r.c1 = c1;
+    r.p = p;
+    if (c0 == 0.0 && c1 == 0.0) {
+      r.zero = true;
+      return r;
+    }
+    if (!(finite(c0) && finite(c1) && c0 > 0 && c1 > 0)) ok = false;
+    if (p == 3.0) {
+      r.r0 = std::cbrt(c0);
+      r.r1 = std::cbrt(c1);
+    } else if (p != 1.0) {
+      r.r0 = std::pow(c0, 1.0 / p);
+      r.r1 = std::pow(c1, 1.0 / p);
+    }
+    return r;
+  };
+  const Exponents x = exponents_for(var.law);
+  const SectionProps &o = var.orig, &e = var.ext;
+  bool ok = true;
+  const std::array<Root, 10> rs{root(o.A, e.A, x.A, ok),          root(o.Avy, e.Avy, x.Avy, ok),
+                                root(o.Avz, e.Avz, x.Avz, ok),    root(o.Iy, e.Iy, x.Iy, ok),
+                                root(o.Iz, e.Iz, x.Iz, ok),       root(o.J, e.J, x.J, ok),
+                                root(o.Wely, e.Wely, x.Wely, ok), root(o.Welz, e.Welz, x.Welz, ok),
+                                root(o.Wply, e.Wply, x.Wely, ok), root(o.Wplz, e.Wplz, x.Welz, ok)};
+  if (!ok) return [var](double t) { return tapered_props_at(var, t); };
+  return [rs, var](double t) {
+    require(finite(t) && t >= -1e-9 && t <= 1.0 + 1e-9,
+            "tapered: normalized abscissa t = x/L outside [0, 1]");
+    t = std::clamp(t, 0.0, 1.0);
+    const SectionProps &o = var.orig, &e = var.ext;
+    SectionProps p;
+    p.A = rs[0].at(t);
+    p.Avy = rs[1].at(t);
+    p.Avz = rs[2].at(t);
+    p.Iy = rs[3].at(t);
+    p.Iz = rs[4].at(t);
+    p.J = rs[5].at(t);
+    p.Wely = rs[6].at(t);
+    p.Welz = rs[7].at(t);
+    p.Wply = rs[8].at(t);
+    p.Wplz = rs[9].at(t);
+    p.ysc = o.ysc + (e.ysc - o.ysc) * t;
+    p.zsc = o.zsc + (e.zsc - o.zsc) * t;
+    return p;
+  };
 }
 
 Vec6 tapered_compliance(const TaperedVar& var, const Material& mat, double t) {
@@ -185,10 +242,6 @@ Vec6 tapered_compliance(const TaperedVar& var, const Material& mat, double t) {
   return d;
 }
 
-// ---------------------------------------------------------------------------
-// Stiffness
-// ---------------------------------------------------------------------------
-
 Mat6 tapered_flexibility(const TaperedVar& var, const Material& mat, double L, int gauss) {
   require(finite(L) && L > 0, "tapered: bar length must be > 0");
   GaussRule g = gauss_legendre_01(gauss);
@@ -197,10 +250,12 @@ Mat6 tapered_flexibility(const TaperedVar& var, const Material& mat, double L, i
     double t = g.x[k], w = g.w[k] * L, x = t * L;
     Vec6 d = tapered_compliance(var, mat, t);
     Mat6 u = unit_fields(L, x);
+    const SectionProps sc = tapered_props_at(var, t);
+    torsion_about_centre(u, sc.ysc, sc.zsc);
     Mat6 ud = u.transpose() * d.asDiagonal();
     F += w * (ud * u);
   }
-  return 0.5 * (F + F.transpose());  // kill the round-off asymmetry
+  return 0.5 * (F + F.transpose());
 }
 
 Mat6 tapered_end_stiffness(const TaperedVar& var, const Material& mat, double L, int gauss) {
@@ -221,10 +276,6 @@ Mat12 tapered_ke(const TaperedVar& var, const Material& mat, double L, int gauss
   Mat12 k = B.transpose() * Kjj * B;
   return 0.5 * (k + k.transpose());
 }
-
-// ---------------------------------------------------------------------------
-// Span loads
-// ---------------------------------------------------------------------------
 
 TaperedSpanLoad TaperedSpanLoad::udl(const Vec3& q, double a, double b) {
   TaperedSpanLoad l;
@@ -277,20 +328,18 @@ SpanResultant tapered_reduce_loads(const std::vector<TaperedSpanLoad>& loads, do
     a = std::clamp(a, 0.0, L);
     b = std::clamp(b, 0.0, L);
     double len = b - a;
-    if (len <= tol) continue;  // zero-length distributed load carries nothing
+    if (len <= tol) continue;
     double lo = std::max(a, s0), hi = std::min(b, s1);
     if (hi <= lo) continue;
     Vec3 slope = (ld.kind == TaperedSpanLoad::Kind::Udl ? Vec3::Zero().eval()
                                                         : ((ld.qb - ld.qa) / len).eval());
-    // q(s) = qa + slope * (s - a); integrate over u = s - a in [u0, u1].
     double u0 = lo - a, u1 = hi - a, x0 = x - a;
     double i0 = u1 - u0;
     double i1 = (u1 * u1 - u0 * u0) / 2.0;
     double i2 = (u1 * u1 * u1 - u0 * u0 * u0) / 3.0;
-    Vec3 f = ld.qa * i0 + slope * i1;                                  // int q ds
-    Vec3 lever = ld.qa * (i1 - x0 * i0) + slope * (i2 - x0 * i1);      // int (s - x) q ds
+    Vec3 f = ld.qa * i0 + slope * i1;
+    Vec3 lever = ld.qa * (i1 - x0 * i0) + slope * (i2 - x0 * i1);
     out.F += f;
-    // int (s - x) e_x x q ds = (0, -lever_z, +lever_y)
     out.M += Vec3(0, -lever.z(), lever.y());
   }
   return out;
@@ -301,8 +350,6 @@ Vec12 tapered_f0(const TaperedVar& var, const Material& mat, double L,
   require(finite(L) && L > 0, "tapered: bar length must be > 0");
   Mat6 Kjj = tapered_end_stiffness(var, mat, L, gauss);
 
-  // Free-end displacements of the base system under the span load (unit-load
-  // theorem), quadrature split at every load breakpoint.
   GaussRule g = gauss_legendre_01(gauss);
   std::vector<double> br = load_breakpoints(loads, L);
   Vec6 d0 = Vec6::Zero();
@@ -316,6 +363,9 @@ Vec12 tapered_f0(const TaperedVar& var, const Material& mat, double L,
       SpanResultant r = tapered_reduce_loads(loads, L, x, L, x);
       Vec6 s;
       s << r.F, r.M;
+      const SectionProps sc = tapered_props_at(var, x / L);
+      torsion_about_centre(u, sc.ysc, sc.zsc);
+      s(3) += sc.zsc * s(1) - sc.ysc * s(2);
       d0 += w * (u.transpose() * (d.asDiagonal() * s));
     }
   }
@@ -324,7 +374,7 @@ Vec12 tapered_f0(const TaperedVar& var, const Material& mat, double L,
   SpanResultant qres = tapered_reduce_loads(loads, L, 0.0, L, 0.0);
   Vec6 q;
   q << qres.F, qres.M;
-  Vec6 pi = -(rigid_G(L) * pj) - q;  // member equilibrium: exact by construction
+  Vec6 pi = -(rigid_G(L) * pj) - q;
   Vec12 f0;
   f0 << -pi, -pj;
   return f0;
@@ -335,12 +385,6 @@ Vec12 tapered_f0_strain(const TaperedVar& var, const Material& mat, double L, co
   require(finite(L) && L > 0, "tapered: bar length must be > 0");
   require(ea.allFinite() && eb.allFinite(), "tapered: non-finite imposed strain");
   Mat6 Kjj = tapered_end_stiffness(var, mat, L, gauss);
-  // Free-end displacement of the base system under the imposed generalized
-  // strains (unit-load theorem, no stress): d0 = int U^T e dx, e = (eps, 0, 0,
-  // 0, k_my, k_mz). The curvatures enter with the signs that make a constant
-  // section reproduce BarElement's prismatic couples (+EI k at i, -EI k at j):
-  // k_my = -kappa_y, k_mz = -kappa_z against the my / mz resultants of
-  // unit_fields.
   GaussRule g = gauss_legendre_01(gauss);
   Vec6 d0 = Vec6::Zero();
   for (std::size_t k = 0; k < g.x.size(); ++k) {
@@ -351,7 +395,7 @@ Vec12 tapered_f0_strain(const TaperedVar& var, const Material& mat, double L, co
     d0 += w * (unit_fields(L, x).transpose() * ev);
   }
   Vec6 pj = -(Kjj * d0);
-  Vec6 pi = -(rigid_G(L) * pj);  // self-equilibrated: no applied force
+  Vec6 pi = -(rigid_G(L) * pj);
   Vec12 f0;
   f0 << -pi, -pj;
   return f0;
@@ -372,9 +416,101 @@ Vec12 tapered_f0_point(const TaperedVar& var, const Material& mat, double L, dou
   return tapered_f0(var, mat, L, {TaperedSpanLoad::point(a, F, M)}, gauss);
 }
 
-// ---------------------------------------------------------------------------
-// Station recovery
-// ---------------------------------------------------------------------------
+namespace {
+
+struct TaperedKernel {
+  Material mat;
+  Mat6 Kjj;
+  int gauss = kTaperedGauss;
+  std::vector<double> t, wt, x, w;
+  std::vector<Vec6> d;
+  std::vector<Mat6> u;
+  std::vector<double> ysc, zsc;
+};
+
+TaperedKernel tapered_kernel(const TaperedVar& var, const Material& mat, double L,
+                             int gauss = kTaperedGauss) {
+  require(finite(L) && L > 0, "tapered: bar length must be > 0");
+  TaperedKernel k;
+  k.mat = mat;
+  k.Kjj = tapered_end_stiffness(var, mat, L, gauss);
+  k.gauss = gauss;
+  const GaussRule g = gauss_legendre_01(gauss);
+  for (std::size_t i = 0; i < g.x.size(); ++i) {
+    const double x = g.x[i] * L;
+    k.t.push_back(g.x[i]);
+    k.wt.push_back(g.w[i]);
+    k.x.push_back(x);
+    k.w.push_back(g.w[i] * L);
+    k.d.push_back(tapered_compliance(var, mat, x / L));
+    Mat6 u = unit_fields(L, x);
+    const SectionProps sc = tapered_props_at(var, x / L);
+    torsion_about_centre(u, sc.ysc, sc.zsc);
+    k.u.push_back(u);
+    k.ysc.push_back(sc.ysc);
+    k.zsc.push_back(sc.zsc);
+  }
+  return k;
+}
+
+Vec12 tapered_f0_kernel(const TaperedKernel& k, const TaperedVar& var, double L,
+                        const std::vector<TaperedSpanLoad>& loads) {
+  const std::vector<double> br = load_breakpoints(loads, L);
+  Vec6 d0 = Vec6::Zero();
+  if (br.size() == 2) {
+    for (std::size_t i = 0; i < k.x.size(); ++i) {
+      SpanResultant r = tapered_reduce_loads(loads, L, k.x[i], L, k.x[i]);
+      Vec6 s;
+      s << r.F, r.M;
+      s(3) += k.zsc[i] * s(1) - k.ysc[i] * s(2);
+      d0 += k.w[i] * (k.u[i].transpose() * (k.d[i].asDiagonal() * s));
+    }
+  } else {
+    for (std::size_t seg = 0; seg + 1 < br.size(); ++seg) {
+      double s0 = br[seg], s1 = br[seg + 1], len = s1 - s0;
+      if (len <= 0) continue;
+      for (std::size_t q = 0; q < k.t.size(); ++q) {
+        double x = s0 + k.t[q] * len, w = k.wt[q] * len;
+        Vec6 d = tapered_compliance(var, k.mat, x / L);
+        Mat6 u = unit_fields(L, x);
+        SpanResultant r = tapered_reduce_loads(loads, L, x, L, x);
+        Vec6 s;
+        s << r.F, r.M;
+        const SectionProps sc = tapered_props_at(var, x / L);
+        torsion_about_centre(u, sc.ysc, sc.zsc);
+        s(3) += sc.zsc * s(1) - sc.ysc * s(2);
+        d0 += w * (u.transpose() * (d.asDiagonal() * s));
+      }
+    }
+  }
+  Vec6 pj = -(k.Kjj * d0);
+  SpanResultant qres = tapered_reduce_loads(loads, L, 0.0, L, 0.0);
+  Vec6 q;
+  q << qres.F, qres.M;
+  Vec6 pi = -(rigid_G(L) * pj) - q;
+  Vec12 f0;
+  f0 << -pi, -pj;
+  return f0;
+}
+
+Vec12 tapered_f0_strain_kernel(const TaperedKernel& k, double L, const Vec3& ea, const Vec3& eb) {
+  require(ea.allFinite() && eb.allFinite(), "tapered: non-finite imposed strain");
+  Vec6 d0 = Vec6::Zero();
+  for (std::size_t i = 0; i < k.t.size(); ++i) {
+    const double x = k.t[i] * L, w = k.wt[i] * L, t = k.t[i];
+    const Vec3 e = (1 - t) * ea + t * eb;
+    Vec6 ev;
+    ev << e(0), 0, 0, 0, -e(1), -e(2);
+    d0 += w * (unit_fields(L, x).transpose() * ev);
+  }
+  Vec6 pj = -(k.Kjj * d0);
+  Vec6 pi = -(rigid_G(L) * pj);
+  Vec12 f0;
+  f0 << -pi, -pj;
+  return f0;
+}
+
+}
 
 std::vector<TaperedStation> tapered_stations(const TaperedVar& var, const Material& mat, double L,
                                              const std::vector<TaperedSpanLoad>& loads,
@@ -388,9 +524,6 @@ std::vector<TaperedStation> tapered_stations(const TaperedVar& var, const Materi
 
   const Vec3 Fi = f_end_local.segment<3>(0);
   const Vec3 Mi = f_end_local.segment<3>(3);
-  // Internal resultants at the cut x, reduced at (x, 0, 0): the NEGATIVE of the
-  // reduction of everything acting on [0, x] (end-i member forces + span loads) —
-  // exactly the convention of statics.cpp::recover_stations.
   auto cut = [&](double x, bool left) {
     SpanResultant l = tapered_reduce_loads(loads, L, 0.0, x, x, left);
     Vec3 F = Fi + l.F;
@@ -416,9 +549,6 @@ std::vector<TaperedStation> tapered_stations(const TaperedVar& var, const Materi
   if (n < 2) return st;
 
   double h = L / (n - 1);
-  // Double integration of the curvature with a per-segment Simpson rule (the
-  // bending moment is continuous, so the segment midpoint is side-unambiguous);
-  // O(h^4) in the station spacing — with a variable EI there is no closed form.
   auto integrate2 = [&](int mom, int shr, double sgn, bool plane_xy, double dend0, double dendL,
                         auto set) {
     std::vector<double> dp(static_cast<std::size_t>(n), 0.0), v(static_cast<std::size_t>(n), 0.0);
@@ -439,8 +569,6 @@ std::vector<TaperedStation> tapered_stations(const TaperedVar& var, const Materi
       double c0 = curv(x0, false), cm = curv(xm, false), c1 = curv(x1, false);
       v[k1] = v[k0] + h * dp[k0] + h * h / 6.0 * (c0 + 2.0 * cm);
       dp[k1] = dp[k0] + h / 6.0 * (c0 + 4.0 * cm + c1);
-      // Shear deflection: V jumps at a concentrated load, so the right endpoint is
-      // taken on its LEFT side (value just before the jump).
       v[k1] += h / 6.0 * (gam(x0, false) + 4.0 * gam(xm, false) + gam(x1, true));
     }
     double a0 = dend0 - v[0];
@@ -448,7 +576,6 @@ std::vector<TaperedStation> tapered_stations(const TaperedVar& var, const Materi
     for (int k = 0; k < n; ++k)
       set(k, v[static_cast<std::size_t>(k)] + a0 + a1 * st[static_cast<std::size_t>(k)].x);
   };
-  // v'' = +Mz/EIz (x-y plane), w'' = -My/EIy (x-z plane, theta_y = -dw/dx).
   integrate2(5, 1, +1.0, true, u_local(1), u_local(7), [&](int k, double val) {
     st[static_cast<std::size_t>(k)].defl.y() = val;
   });
@@ -456,7 +583,6 @@ std::vector<TaperedStation> tapered_stations(const TaperedVar& var, const Materi
     st[static_cast<std::size_t>(k)].defl.z() = val;
   });
 
-  // Axial: u(x) = u_i + int N/(E A(x)) dx (per-segment Simpson).
   auto eps = [&](double x, bool left) {
     SectionProps s = tapered_props_at(var, x / L);
     return cut(x, left)(0) / (mat.E * s.A);
@@ -471,10 +597,6 @@ std::vector<TaperedStation> tapered_stations(const TaperedVar& var, const Materi
   }
   return st;
 }
-
-// ---------------------------------------------------------------------------
-// CARA SPECIAL
-// ---------------------------------------------------------------------------
 
 bool SpecialLimits::any() const {
   for (double c : cap)
@@ -553,9 +675,6 @@ double special_overshoot(const SpecialLimits& lim, const Vec12& f_local) {
 }
 
 void install_tapered(Model& m, Id bid, const TaperedVar& var) {
-  // the bar through the model index (checked against its slot), else the
-  // first bar of that id by a scan: O(1) per call instead of O(bars) — it is
-  // called once per tapered bar
   const Bar* found = nullptr;
   try {
     const std::size_t ix = static_cast<std::size_t>(m.bar_index(bid));
@@ -572,54 +691,88 @@ void install_tapered(Model& m, Id bid, const TaperedVar& var) {
   double L = (m.node(bar.nj).x + bar.ecc[1] - m.node(bar.ni).x - bar.ecc[0]).norm();
   TaperedBar tb;
   tb.ke = tapered_ke(var, mat, L);
-  tb.props = [var](double t) { return tapered_props_at(var, t); };
+  tb.source.law = var.law == TaperLaw::LinY ? "lin_y" : var.law == TaperLaw::LinZ ? "lin_z" : "para";
+  tb.source.orig = var.orig;
+  tb.source.mid = var.mid;
+  tb.source.ext = var.ext;
+  tb.props = tapered_props_law(var);
   Mat3 R = bar_rotation(m.node(bar.ni).x + bar.ecc[0], m.node(bar.nj).x + bar.ecc[1], bar.roll);
   double rho = mat.rho;
   Id id_for_msg = bid;
-  tb.f0 = [var, mat, L, R, rho, id_for_msg, para = var.law == TaperLaw::Para,
-           ke = tb.ke](const Load& l) -> Vec12 {
+  auto kernel = std::make_shared<const TaperedKernel>(tapered_kernel(var, mat, L));
+  struct SpanBasis {
+    std::mutex mu;
+    std::map<std::tuple<int, double, double>, std::array<Vec12, 6>> by_span;
+  };
+  auto basis = std::make_shared<SpanBasis>();
+  tb.f0 = [var, mat, L, R, rho, id_for_msg, para = var.law == TaperLaw::Para, ke = tb.ke, kernel,
+           basis](const Load& l) -> Vec12 {
+    const TaperedKernel& K = *kernel;
+    auto f0_span = [&](const TaperedSpanLoad& ld) -> Vec12 {
+      const bool point = ld.kind == TaperedSpanLoad::Kind::Point;
+      const auto key = std::make_tuple(point ? 2 : 1, ld.a, ld.b);
+      std::array<Vec12, 6> B;
+      bool found = false;
+      {
+        std::lock_guard<std::mutex> lock(basis->mu);
+        if (auto it = basis->by_span.find(key); it != basis->by_span.end()) {
+          B = it->second;
+          found = true;
+        }
+      }
+      if (!found) {
+        for (int c = 0; c < 3; ++c) {
+          const Vec3 e = Vec3::Unit(c), z = Vec3::Zero();
+          B[c] = tapered_f0_kernel(K, var, L, {point ? TaperedSpanLoad::point(ld.a, e, z)
+                                                     : TaperedSpanLoad::linear(e, z, ld.a, ld.b)});
+          B[3 + c] = tapered_f0_kernel(K, var, L, {point ? TaperedSpanLoad::point(ld.a, z, e)
+                                                         : TaperedSpanLoad::linear(z, e, ld.a, ld.b)});
+        }
+        std::lock_guard<std::mutex> lock(basis->mu);
+        basis->by_span.emplace(key, B);
+      }
+      const Vec3& second = point ? ld.ma : ld.kind == TaperedSpanLoad::Kind::Udl ? ld.qa : ld.qb;
+      Vec12 f = Vec12::Zero();
+      for (int c = 0; c < 3; ++c) f += ld.qa(c) * B[c] + second(c) * B[3 + c];
+      return f;
+    };
     auto to_local = [&](const Vec3& v) {
       return l.frame == LoadFrame::Local ? v : Vec3(R * v);
     };
-    auto proj = [&](const Vec3& v) {
-      if (l.frame != LoadFrame::GlobalProjected) return v;
-      Vec3 ex = R.row(0);
-      return Vec3(v.x() * std::sqrt(std::max(0.0, 1 - ex.x() * ex.x())),
-                  v.y() * std::sqrt(std::max(0.0, 1 - ex.y() * ex.y())),
-                  v.z() * std::sqrt(std::max(0.0, 1 - ex.z() * ex.z())));
-    };
+    const Vec3 q_mid = l.kind == Load::Kind::BarLinear ? Vec3(0.5 * (l.F + l.F2)) : l.F;
+    const double pf = l.frame == LoadFrame::GlobalProjected
+                          ? projected_load_factor(R.row(0), q_mid)
+                          : 1.0;
+    auto proj = [&](const Vec3& v) { return Vec3(pf * v); };
     double a = l.relative ? l.a * L : l.a;
     double b = l.b < 0 ? -1.0 : (l.relative ? l.b * L : l.b);
     switch (l.kind) {
       case Load::Kind::BarUdl:
-        return tapered_f0_udl(var, mat, L, to_local(proj(l.F)), a, b);
+        return f0_span(TaperedSpanLoad::udl(to_local(proj(l.F)), a, b));
       case Load::Kind::BarLinear:
-        return tapered_f0_linear(var, mat, L, to_local(proj(l.F)), to_local(proj(l.F2)), a, b);
+        return f0_span(TaperedSpanLoad::linear(to_local(proj(l.F)), to_local(proj(l.F2)), a, b));
       case Load::Kind::BarPoint:
-        return tapered_f0_point(var, mat, L, a, to_local(l.F), to_local(l.M));
+        return f0_span(TaperedSpanLoad::point(a, to_local(l.F), to_local(l.M)));
       case Load::Kind::BarThermal: {
-        const Vec3 e(mat.alpha * l.dt, -mat.alpha * l.gz, mat.alpha * l.gy);  // kappa_y = -alpha gz
-        return tapered_f0_strain(var, mat, L, e, e);
+        const Vec3 e(mat.alpha * l.dt, -mat.alpha * l.gz, mat.alpha * l.gy);
+        return tapered_f0_strain_kernel(K, L, e, e);
       }
       case Load::Kind::Prestrain: {
         require(l.kappa_x == 0, "tapered bar: an imposed twist rate (kappa_x) is not supported on bar " +
                                     std::to_string(id_for_msg));
         const Vec3 e(l.strain, l.kappa_y, l.kappa_z);
-        return tapered_f0_strain(var, mat, L, e, e);
+        return tapered_f0_strain_kernel(K, L, e, e);
       }
       case Load::Kind::PrestrainLinear:
         require(l.kappa_x == 0 && l.kappa_x2 == 0,
                 "tapered bar: an imposed twist rate (kappa_x) is not supported on bar " + std::to_string(id_for_msg));
-        return tapered_f0_strain(var, mat, L, Vec3(l.strain, l.kappa_y, l.kappa_z),
-                                 Vec3(l.strain2, l.kappa_y2, l.kappa_z2));
+        return tapered_f0_strain_kernel(K, L, Vec3(l.strain, l.kappa_y, l.kappa_z),
+                                        Vec3(l.strain2, l.kappa_y2, l.kappa_z2));
       case Load::Kind::PrestrainParabolic:
         fail("tapered bar: a parabolic imposed strain is not supported on bar " + std::to_string(id_for_msg) +
              " (linear imposed fields only)");
       case Load::Kind::PrestrainPoint:
         if (l.frame == LoadFrame::Local) {
-          // a concentrated dislocation: the stress-free displacement of
-          // the free end j it causes (rigid motion beyond it), held by the
-          // exact tapered member stiffness — as BarElement, any section law
           const double xa = std::clamp(l.relative ? l.a * L : l.a, 0.0, L);
           const double thz = -l.kappa_z, thy = -l.kappa_y;
           Vec6 tip;
@@ -629,15 +782,10 @@ void install_tapered(Model& m, Id bid, const TaperedVar& var) {
         fail("tapered bar: a concentrated dislocation in global axes is not carried on bar " +
              std::to_string(id_for_msg) + " non portee");
       case Load::Kind::SelfWeight: {
-        // SX is LINEAR under both LIN laws, so self-weight lowers EXACTLY to
-        // a linearly varying span load (tapered.h); under PARA, rho g A(x)
-        // is integrated piecewise-linearly on 64 pieces (the interpolation
-        // error of A, <= (1/64)^2 / 8 of its curvature, below any printed
-        // digit).
         if (!para) {
           Vec3 qa = R * (rho * tapered_props_at(var, 0.0).A * l.g);
           Vec3 qb = R * (rho * tapered_props_at(var, 1.0).A * l.g);
-          return tapered_f0_linear(var, mat, L, qa, qb, 0.0, -1.0);
+          return f0_span(TaperedSpanLoad::linear(qa, qb, 0.0, -1.0));
         }
         Vec12 f0 = Vec12::Zero();
         constexpr int kPieces = 64;
@@ -645,7 +793,7 @@ void install_tapered(Model& m, Id bid, const TaperedVar& var) {
           const double u0 = static_cast<double>(k) / kPieces, u1 = static_cast<double>(k + 1) / kPieces;
           Vec3 qa = R * (rho * tapered_props_at(var, u0).A * l.g);
           Vec3 qb = R * (rho * tapered_props_at(var, u1).A * l.g);
-          f0 += tapered_f0_linear(var, mat, L, qa, qb, u0 * L, u1 * L);
+          f0 += f0_span(TaperedSpanLoad::linear(qa, qb, u0 * L, u1 * L));
         }
         return f0;
       }
@@ -657,4 +805,4 @@ void install_tapered(Model& m, Id bid, const TaperedVar& var) {
   m.tapered[bid] = std::move(tb);
 }
 
-}  // namespace keta
+}

@@ -54,11 +54,11 @@ std::vector<Vec3> tendon_polyline(const std::vector<Eigen::Vector2d>& plan, cons
 
 namespace {
 struct Profile {
-  std::vector<double> s;         // vertex abscissae
-  std::vector<Vec3> t;           // segment tangents
-  std::vector<double> len;       // segment lengths
-  std::vector<double> PSp, PSm;  // start-jacked force after / before each vertex
-  std::vector<double> PEp, PEm;  // end-jacked
+  std::vector<double> s;
+  std::vector<Vec3> t;
+  std::vector<double> len;
+  std::vector<double> PSp, PSm;
+  std::vector<double> PEp, PEm;
 };
 Profile profile_of(const ShellTendon& tn) {
   Profile p;
@@ -70,7 +70,7 @@ Profile profile_of(const ShellTendon& tn) {
     p.t.push_back(d.normalized());
     p.s[j + 1] = p.s[j] + d.norm();
   }
-  auto dev = [&](std::size_t i) {  // deviation angle at an interior vertex
+  auto dev = [&](std::size_t i) {
     if (i == 0 || i + 1 >= n) return 0.0;
     return std::acos(std::clamp(p.t[i - 1].dot(p.t[i]), -1.0, 1.0));
   };
@@ -96,7 +96,7 @@ Profile profile_of(const ShellTendon& tn) {
   }
   return p;
 }
-}  // namespace
+}
 
 std::vector<std::pair<double, double>> shell_tendon_forces(const ShellTendon& t) {
   const Profile p = profile_of(t);
@@ -131,7 +131,6 @@ std::vector<std::pair<std::size_t, Vec18>> shell_tendon_loads(const Model& model
     f.half_t = 0.5 * model.shells[se.index].t;
     fac.push_back(f);
   }
-  // barycentric coordinates of the projection of x on a facet
   auto bary = [](const Fac& f, const Vec3& x, double l[3]) {
     for (int c = 0; c < 3; ++c) {
       const Vec3 a = f.x[(c + 1) % 3], b = f.x[(c + 2) % 3];
@@ -172,7 +171,6 @@ std::vector<std::pair<std::size_t, Vec18>> shell_tendon_loads(const Model& model
     return best;
   };
   const double s = factor;
-  // anchors and deviations
   const std::vector<std::pair<double, double>> P = shell_tendon_forces(tn);
   add_point(*locate(tn.pts[0]), tn.pts[0], s * P[0].second * pr.t[0]);
   add_point(*locate(tn.pts[n - 1]), tn.pts[n - 1], -s * P[n - 1].first * pr.t[n - 2]);
@@ -180,7 +178,6 @@ std::vector<std::pair<std::size_t, Vec18>> shell_tendon_loads(const Model& model
     const Vec3 F = s * (P[i].second * pr.t[i] - P[i].first * pr.t[i - 1]);
     if (F.squaredNorm() > 0) add_point(*locate(tn.pts[i]), tn.pts[i], F);
   }
-  // wobble friction along the runs: P'(s) t, piece by piece over the facets
   if (tn.k > 0) {
     static constexpr double gx[8] = {-0.9602898564975363, -0.7966664774136267, -0.5255324099163290,
                                      -0.1834346424956498, 0.1834346424956498,  0.5255324099163290,
@@ -191,20 +188,17 @@ std::vector<std::pair<std::size_t, Vec18>> shell_tendon_loads(const Model& model
     for (std::size_t j = 0; j + 1 < n; ++j) {
       const Vec3 a = tn.pts[j], b = tn.pts[j + 1];
       const double L = pr.len[j];
-      // P(u) on the run: the larger of the start- and end-jacked curves
       auto PS = [&](double u) { return pr.PSp[j] * std::exp(-tn.k * L * u); };
       auto PE = [&](double u) { return pr.PEm[j + 1] * std::exp(-tn.k * L * (1 - u)); };
-      auto dP = [&](double u) {  // dP/ds
+      auto dP = [&](double u) {
         const double ps = PS(u), pe = PE(u);
         return ps >= pe ? -tn.k * ps : tn.k * pe;
       };
       std::vector<double> cuts{0.0, 1.0};
       if (pr.PSp[j] > 0 && pr.PEm[j + 1] > 0) {
-        // PS = PE: exp(-k L u) PSp = exp(-k L (1 - u)) PEm
         const double u = 0.5 + std::log(pr.PSp[j] / pr.PEm[j + 1]) / (2 * tn.k * L);
         if (u > 0 && u < 1) cuts.push_back(u);
       }
-      // the facet pieces: the parameter interval of each facet
       std::vector<std::tuple<double, double, const Fac*>> iv;
       for (const Fac& f : fac) {
         double la[3], lb[3];
@@ -229,7 +223,6 @@ std::vector<std::pair<std::size_t, Vec18>> shell_tendon_loads(const Model& model
         iv.emplace_back(lo, hi, &f);
       }
       std::sort(iv.begin(), iv.end(), [](const auto& x, const auto& y) { return std::get<0>(x) < std::get<0>(y); });
-      // a disjoint cover of [0, 1]
       double cur = 0;
       std::vector<std::tuple<double, double, const Fac*>> pieces;
       while (cur < 1 - 1e-14) {
@@ -266,7 +259,7 @@ std::vector<std::pair<std::size_t, Vec18>> shell_tendon_loads(const Model& model
   return out;
 }
 
-}  // namespace keta
+}
 
 namespace keta {
 
@@ -275,7 +268,7 @@ constexpr double kGx[8] = {-0.9602898564975363, -0.7966664774136267, -0.52553240
                            0.1834346424956498,  0.5255324099163290,  0.7966664774136267,  0.9602898564975363};
 constexpr double kGw[8] = {0.1012285362903763, 0.2223810344533745, 0.3137066458778873, 0.3626837833783620,
                            0.3626837833783620, 0.3137066458778873, 0.2223810344533745, 0.1012285362903763};
-}  // namespace
+}
 
 double shell_tendon_mean_force(const ShellTendon& tn) {
   const Profile pr = profile_of(tn);
@@ -377,7 +370,6 @@ double shell_tendon_mean_strain(const Model& model, const std::vector<ShellElem>
       Vec18 d;
       for (int c = 0; c < 3; ++c)
         d.segment<6>(6 * c) = node_disp[static_cast<std::size_t>(se.nodes[static_cast<std::size_t>(c)])];
-      // the tendon direction in the facet axes (its in-plane components)
       const Vec3 tl = se.el.R() * t;
       const double hm = 0.5 * (reach - cur), um = 0.5 * (reach + cur);
       for (int g = 0; g < 8; ++g) {
@@ -395,4 +387,4 @@ double shell_tendon_mean_strain(const Model& model, const std::vector<ShellElem>
   return len > 0 ? sum / len : 0.0;
 }
 
-}  // namespace keta
+}

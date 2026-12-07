@@ -1,16 +1,3 @@
-// Weld and the CSV Points / CSV Bars importers.
-//
-// CSV reading (dependency-free, RFC 4180): records end at LF, CRLF or a lone
-// CR; a field that starts with `"` is quoted (`""` is a literal quote;
-// delimiters and line breaks inside are data); text after a closing quote is
-// appended to the field; completely blank lines are skipped (so the warning
-// line numbers match the spreadsheet only without blank interior lines); a
-// UTF-8 BOM on the first record is stripped; rows may have any width.
-//
-// Units: the core is SI; CSV Points applies the one `unit` scale at the parse
-// edge. Flat-index contract: one item per data row, in row order; a row that
-// cannot be parsed is a visible null mirrored by a `W` warning — never
-// dropped, never zeroed.
 #include <cerrno>
 #include <charconv>
 #include <cmath>
@@ -32,7 +19,6 @@ const Tree& in_at(const std::vector<Tree>& in, std::size_t i) { return input_or_
 
 using Record = std::vector<std::string>;
 
-// Read a whole file, or a typed error naming it.
 std::string read_file(const std::string& path, const char* who) {
   std::ifstream f(path, std::ios::binary);
   if (!f) throw ComponentError(std::string(who) + ": cannot read '" + path + "': " + std::strerror(errno));
@@ -94,8 +80,6 @@ std::vector<Record> parse_csv(const std::string& text, char delim) {
   return rows;
 }
 
-// "auto" sniffs the first non-empty line: most occurrences outside quotes,
-// ties toward comma; anything unreadable falls back to comma.
 char resolve_delimiter(const std::string& text, const std::string& param) {
   if (param == ",") return ',';
   if (param == ";") return ';';
@@ -134,7 +118,7 @@ double scale_for_unit(const std::string& unit) {
   if (unit == "mm") return 0.001;
   if (unit == "in") return 0.0254;
   if (unit == "ft") return 0.3048;
-  return 1.0;  // "m" and anything unrecognised
+  return 1.0;
 }
 
 std::string trim(const std::string& s) {
@@ -144,7 +128,6 @@ std::string trim(const std::string& s) {
   return s.substr(a, b - a + 1);
 }
 
-// A trimmed cell as a finite number: empty / non-numeric / nan / inf -> none.
 std::optional<double> parse_num(const std::string& cell) {
   std::string t = trim(cell);
   if (t.empty()) return std::nullopt;
@@ -157,7 +140,6 @@ std::optional<double> parse_num(const std::string& cell) {
 
 const std::string* cell(const Record& r, std::size_t col) { return col < r.size() ? &r[col] : nullptr; }
 
-// Ids print without a decimal when integral; otherwise the shortest form.
 std::string fmt_id(double x) {
   if (std::trunc(x) == x && std::fabs(x) < 9.007e15) return std::to_string(static_cast<long long>(x));
   char buf[32];
@@ -166,7 +148,7 @@ std::string fmt_id(double x) {
 }
 
 std::uint64_t id_key(double x) {
-  if (x == 0.0) x = 0.0;  // fold -0
+  if (x == 0.0) x = 0.0;
   std::uint64_t k;
   std::memcpy(&k, &x, sizeof k);
   return k;
@@ -189,9 +171,7 @@ void read_common(const json::Value& p, std::string& path, std::string& delimiter
   if (const auto* x = p.get("has_header"); x && x->is_bool()) has_header = x->as_bool();
 }
 
-}  // namespace
-
-// ============================ Weld ============================
+}
 
 ComponentInfo WeldNode::info() const {
   return {"keta.weld", "Weld", "Topology", "Weld coincident line endpoints into a shared node cloud (remap out)"};
@@ -210,8 +190,6 @@ std::vector<PinSpec> WeldNode::outputs() const {
           PinSpec::tree("B", "int", "Node index (into N) of each line's end, aligned with input L")};
 }
 Outputs<Value> WeldNode::solve(const SolveCtx&, const std::vector<Tree>& in) const {
-  // The SAME welder Assemble uses, fed in the same deterministic order
-  // (branches sorted, items in order, a then b): what Weld merges, Assemble merges.
   NodeMerger merger(first_number(in_at(in, 1)).value_or(1e-3));
   Tree l_out, a_out, b_out;
   for (const auto& [path, branch] : in_at(in, 0).branches()) {
@@ -231,7 +209,7 @@ Outputs<Value> WeldNode::solve(const SolveCtx&, const std::vector<Tree>& in) con
       a_out.append(path, Value::integer(ia));
       b_out.append(path, Value::integer(ib));
       if (ia == ib) {
-        l_out.append_null(path);  // both ends on one node: the line collapsed
+        l_out.append_null(path);
       } else {
         const auto& pos = merger.positions();
         l_out.append(path, Value::of(Line{pos[static_cast<std::size_t>(ia)], pos[static_cast<std::size_t>(ib)]}));
@@ -243,8 +221,6 @@ Outputs<Value> WeldNode::solve(const SolveCtx&, const std::vector<Tree>& in) con
   for (const Vec3& p : merger.positions()) n_out.append(Path::single(0), Value::of(Point{p}));
   return {l_out, n_out, a_out, b_out};
 }
-
-// ============================ CSV Points ============================
 
 ComponentInfo CsvPointsNode::info() const {
   return {"keta.csv_points", "CSV Points", "Model", "Import points from a CSV: column mapping, units, row order preserved"};
@@ -350,8 +326,6 @@ void CsvPointsNode::set_params(const json::Value& p) {
   }
 }
 
-// ============================ CSV Bars ============================
-
 ComponentInfo CsvBarsNode::info() const {
   return {"keta.csv_bars", "CSV Bars", "Model", "Import bars from a CSV: id→point lookup, section/material tags"};
 }
@@ -367,7 +341,6 @@ std::vector<PinSpec> CsvBarsNode::outputs() const {
           PinSpec::list("W", "text", "One warning per import issue")};
 }
 Outputs<Value> CsvBarsNode::solve(const SolveCtx&, const std::vector<Tree>& in) const {
-  // P and I flattened with their nulls: positional, flat-index aligned.
   std::vector<std::optional<Vec3>> pts;
   std::vector<std::optional<double>> ids;
   for (const auto& kv : in_at(in, 0).branches())
@@ -381,7 +354,6 @@ Outputs<Value> CsvBarsNode::solve(const SolveCtx&, const std::vector<Tree>& in) 
                          std::to_string(ids.size()) + " ids)");
   if (trim(path).empty()) throw ComponentError("CSV Bars: no file selected");
 
-  // id -> point (last wins on a duplicate id, which is warned, never silent).
   std::vector<std::string> warnings;
   std::map<std::uint64_t, Vec3> lookup;
   std::vector<double> dup_nodes;
@@ -435,8 +407,6 @@ Outputs<Value> CsvBarsNode::solve(const SolveCtx&, const std::vector<Tree>& in) 
         warnings.push_back("row " + std::to_string(line) + ": id '" + (c ? trim(*c) : std::string()) + "' is not a number");
     }
     bar_ids.append(b0, Value::number(id));
-    // A mapped but blank section cell means the catalog default applies
-    // downstream (Catalog Section's null-slot fallback): never silent.
     if (map_section) {
       const std::string* c = cell(rec, *map_section);
       const std::string tag = c ? trim(*c) : std::string();
@@ -485,11 +455,9 @@ void CsvBarsNode::set_params(const json::Value& p) {
   }
 }
 
-// ============================ Topology: the rest of the family ============================
-
 namespace {
 
-constexpr double kWeldTol = 1e-3;  // default weld tolerance [m] (= Assemble's)
+constexpr double kWeldTol = 1e-3;
 
 const Line& line_of(const Value& v, const char* who) {
   const Line* l = v.as_line();
@@ -497,8 +465,6 @@ const Line& line_of(const Value& v, const char* who) {
   return *l;
 }
 
-// Closest points between segments p0-p1 and q0-q1 (Ericson, Real-Time
-// Collision Detection 5.1.9): (s, t, cp, cq), robust to zero-length segments.
 struct Closest {
   double s, t;
   Vec3 cp, cq;
@@ -534,7 +500,6 @@ Closest closest_seg_seg(const Vec3& p0, const Vec3& p1, const Vec3& q0, const Ve
   return {s, t, p0 + d1 * s, q0 + d2 * t};
 }
 
-// Sort split records by parameter and drop any within ptol of the last kept.
 std::vector<Vec3> dedup_splits(std::vector<std::pair<double, Vec3>> sp, double ptol) {
   std::stable_sort(sp.begin(), sp.end(), [](const auto& x, const auto& y) { return x.first < y.first; });
   std::vector<Vec3> out;
@@ -559,7 +524,7 @@ void emit_segments(Tree& l_out, Tree& s_out, const Path& path, std::int64_t src,
   s_out.append(path, Value::integer(src));
 }
 
-std::int64_t cell(double x, double h) {  // saturating float -> int cast (NaN -> 0)
+std::int64_t cell(double x, double h) {
   const double v = std::floor(x / h);
   if (std::isnan(v)) return 0;
   if (v >= 9.2e18) return std::numeric_limits<std::int64_t>::max();
@@ -567,7 +532,7 @@ std::int64_t cell(double x, double h) {  // saturating float -> int cast (NaN ->
   return static_cast<std::int64_t>(v);
 }
 
-}  // namespace
+}
 
 ComponentInfo IntersectNode::info() const {
   return {"keta.intersect_node", "Intersect & Node", "Topology",
@@ -601,8 +566,6 @@ Outputs<Value> IntersectNode::solve(const SolveCtx&, const std::vector<Tree>& in
     }
   if (segs.empty()) return {Tree{}, Tree{}, Tree{}};
 
-  // Broad phase: tol-padded AABBs bucketed on a uniform grid (cell = mean
-  // segment length), i < j co-cell pairs sorted + deduped.
   std::vector<std::pair<std::size_t, std::size_t>> pairs;
   std::vector<std::size_t> active;
   for (std::size_t i = 0; i < segs.size(); ++i)
@@ -655,14 +618,12 @@ Outputs<Value> IntersectNode::solve(const SolveCtx&, const std::vector<Tree>& in
   for (const auto& [i, j] : pairs) {
     const Flat &si = segs[i], &sj = segs[j];
     const Vec3 d1 = si.b - si.a, d2 = sj.b - sj.a;
-    if (d1.cross(d2).norm() <= kParallelEps * d1.norm() * d2.norm()) continue;  // parallel: Weld's job
+    if (d1.cross(d2).norm() <= kParallelEps * d1.norm() * d2.norm()) continue;
     const Closest c = closest_seg_seg(si.a, si.b, sj.a, sj.b);
     if ((c.cp - c.cq).norm() > tol) continue;
     const double mi = tol / d1.norm(), mj = tol / d2.norm();
     const bool ii = c.s > mi && c.s < 1 - mi, ji = c.t > mj && c.t < 1 - mj;
-    if (!ii && !ji) continue;  // endpoint-to-endpoint touch
-    // One shared point: the closest-approach midpoint for a crossing, the
-    // toucher's own vertex for a T-junction (so Weld can connect the stem).
+    if (!ii && !ji) continue;
     const Vec3 shared = ii && ji ? Vec3((c.cp + c.cq) / 2.0)
                         : ii     ? (c.t <= 0.5 ? sj.a : sj.b)
                                  : (c.s <= 0.5 ? si.a : si.b);
@@ -755,7 +716,7 @@ Outputs<Value> ShatterNode::solve(const SolveCtx&, const std::vector<Tree>& in) 
         const double margin = tol / std::sqrt(len2);
         for (const Vec3& tgt : targets) {
           const double tp = (tgt - l.a).dot(ab) / len2;
-          if (tp <= margin || tp >= 1 - margin) continue;  // no slivers at the ends
+          if (tp <= margin || tp >= 1 - margin) continue;
           const Vec3 proj = l.a + ab * tp;
           if ((proj - tgt).norm() <= tol) sp.emplace_back(tp, proj);
         }
@@ -829,4 +790,4 @@ Outputs<Value> EndPointsNode::solve(const SolveCtx&, const std::vector<Tree>& in
   return {a_out, b_out};
 }
 
-}  // namespace keta::param
+}

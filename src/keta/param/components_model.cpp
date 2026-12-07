@@ -1,4 +1,3 @@
-// Params, Geometry and Model components.
 #include <algorithm>
 #include <cctype>
 #include <cmath>
@@ -37,7 +36,6 @@ double number_of(const Value& v, const char* pin) {
   wrong_type(pin, "number", v);
 }
 
-// Three optional number pins (default 0) -> one Vec3 per matched item.
 template <class Make>
 Tree xyz(const std::vector<Tree>& in, Make make) {
   Tree x = number_or(in[0], 0.0), y = number_or(in[1], 0.0), z = number_or(in[2], 0.0);
@@ -52,15 +50,13 @@ std::vector<Line> require_lines(const Tree& t, const char* pin, bool accept_line
   return lines;
 }
 
-}  // namespace
+}
 
 LoadFrame parse_frame(const std::string& s) {
   if (s == "local") return LoadFrame::Local;
   if (s == "projected") return LoadFrame::GlobalProjected;
   return LoadFrame::Global;
 }
-
-// ============================ Params ============================
 
 ComponentInfo NumberSlider::info() const { return {"keta.slider", "Slider", "Params", "A draggable number"}; }
 std::vector<PinSpec> NumberSlider::inputs() const { return {}; }
@@ -108,8 +104,6 @@ ComponentInfo Panel::info() const { return {"keta.panel", "Panel", "Params", "Di
 std::vector<PinSpec> Panel::inputs() const { return {PinSpec::tree("In", "any", "Anything").opt()}; }
 std::vector<PinSpec> Panel::outputs() const { return {PinSpec::tree("Out", "any", "The input, unchanged")}; }
 Outputs<Value> Panel::solve(const SolveCtx&, const std::vector<Tree>& in) const { return {in[0]}; }
-
-// ============================ Geometry ============================
 
 ComponentInfo PointXyz::info() const { return {"keta.point", "Point", "Geometry", "Point from x, y, z"}; }
 std::vector<PinSpec> PointXyz::inputs() const {
@@ -165,8 +159,6 @@ Outputs<Value> Series::solve(const SolveCtx&, const std::vector<Tree>& in) const
   return {t};
 }
 
-// ============================ Model ============================
-
 Material MaterialNode::material() const {
   Material m;
   if (preset == "steel") {
@@ -186,7 +178,7 @@ Material MaterialNode::material() const {
     m.E = e;
     m.nu = nu;
     m.rho = rho;
-    m.alpha = 0.0;  // no dilation coefficient: a thermal load on it is a typed error
+    m.alpha = 0.0;
   }
   return m;
 }
@@ -315,8 +307,6 @@ void CableNode::set_params(const json::Value& p) {
   if (const auto* x = p.get("value"); x && x->is_number()) value = x->as_number();
 }
 
-// ============================ Slab / Surface Load / Surface Thermal ============================
-
 namespace {
 bool finite3(const Vec3& p) { return std::isfinite(p.x()) && std::isfinite(p.y()) && std::isfinite(p.z()); }
 std::string rs_num(double x) {
@@ -346,7 +336,7 @@ const char* surface_frame_str(SurfaceFrame f) {
     default: return "global";
   }
 }
-}  // namespace
+}
 
 ComponentInfo SlabNode::info() const {
   return {"keta.slab", "Slab", "Model", "A meshable slab: outline + holes + thickness + material"};
@@ -466,8 +456,6 @@ std::vector<PinSpec> SupportNode::inputs() const {
 }
 std::vector<PinSpec> SupportNode::outputs() const { return {PinSpec::item("S", "support", "The support")}; }
 Outputs<Value> SupportNode::solve(const SolveCtx&, const std::vector<Tree>& in) const {
-  // Springs: up to six numbers read POSITIONALLY in DOF order; a missing or
-  // null slot leaves that DOF free.
   std::array<std::optional<double>, 6> springs{};
   std::size_t i = 0;
   for (const auto& kv : input_or_empty(in, 1).branches())
@@ -485,7 +473,7 @@ Outputs<Value> SupportNode::solve(const SolveCtx&, const std::vector<Tree>& in) 
       s.springs = springs;
       return Value::of(s);
     });
-  for (const Line& l : beam_lines(input_or_empty(in, 2), /*accept_lines=*/true)) {
+  for (const Line& l : beam_lines(input_or_empty(in, 2), true)) {
     SupportSpec s;
     s.point = l.a;
     s.blocked = bl;
@@ -552,7 +540,7 @@ std::vector<PinSpec> LineLoadNode::inputs() const {
 }
 std::vector<PinSpec> LineLoadNode::outputs() const { return {PinSpec::item("L", "load", "The load")}; }
 Outputs<Value> LineLoadNode::solve(const SolveCtx&, const std::vector<Tree>& in) const {
-  auto lines = require_lines(in[0], "B", /*accept_lines=*/true);
+  auto lines = require_lines(in[0], "B", true);
   auto w = first_vector(in[1]);
   if (!w) throw ComponentError::missing("W");
   return {single(Value::of(LoadSpec{UdlLoad{std::move(lines), *w, parse_frame(frame)}, case_id}))};
@@ -718,4 +706,4 @@ Outputs<Value> CaseLabelNode::solve(const SolveCtx&, const std::vector<Tree>& in
   return {single(Value::of(LoadSpec{CaseLabel{*name}, case_id}))};
 }
 
-}  // namespace keta::param
+}

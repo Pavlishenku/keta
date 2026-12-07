@@ -1,8 +1,12 @@
 # Response spectrum analysis: 3-storey frame with rigid floors, horizontal design
 # spectrum of the EN 1998-1 type (built in Python), SRSS and CQC combinations.
 import keta
+from keta.kinds import SpectrumRule
+from keta.params import Damping
+from keta.units import GPa, kN, mm, t
 
-def design_spectrum(ag, S=1.2, TB=0.15, TC=0.5, TD=2.0, q=1.5, beta=0.2):
+def ec8_spectrum(ag: float, S: float = 1.2, TB: float = 0.15, TC: float = 0.5, TD: float = 2.0, q: float = 1.5,
+                 beta: float = 0.2) -> list[tuple[float, float]]:
     """Design spectrum (m/s2) tabulated between 0 and 4 s."""
     pts = []
     for i in range(401):
@@ -19,27 +23,26 @@ def design_spectrum(ag, S=1.2, TB=0.15, TC=0.5, TD=2.0, q=1.5, beta=0.2):
     return pts
 
 m = keta.Model()
-concrete = m.add_material(e=30e9, nu=0.2, rho=0.0)             # mass carried by the floors
-col = m.add_section_rect(0.4, 0.4)
-pts = [[m.add_node(x, 0, 3.0 * k) for x in (0.0, 6.0)] for k in range(4)]
+concrete = m.materials.add(E=30 * GPa, nu=0.2)                 # massless: the mass is carried by the floors
+col = m.sections.rect(0.4, 0.4)
+pts = [[m.nodes.add(x, 0, 3.0 * k) for x in (0.0, 6.0)] for k in range(4)]
 for k in range(3):
     for j in range(2):
-        m.add_beam(pts[k][j], pts[k + 1][j], col, concrete)
+        m.bars.add(pts[k][j], pts[k + 1][j], section=col, material=concrete)
 for j in range(2):
-    m.fix(pts[0][j])
+    m.supports.fix(pts[0][j])
 for k in range(1, 4):
-    m.add_rigid_link(pts[k][0], [pts[k][1]], dy=False, dz=False, rx=False, ry=False, rz=False)  # floor
+    m.links.rigid(pts[k][0], [pts[k][1]], block="dx")          # floor
     for j in range(2):
-        m.add_support(pts[k][j], dy=True, rx=True, ry=True, rz=True)   # plane frame XZ, infinitely stiff beams
-        m.add_point_mass(pts[k][j], 30e3)
+        m.supports.add(pts[k][j], block="dy rx ry rz")         # plane frame XZ, infinitely stiff beams
+        m.masses.add(pts[k][j], 30 * t)
 
-mo = m.modal(n_modes=3)
-print("periods [s]:", [round(T, 4) for T in mo.periods])
-sp = design_spectrum(ag=2.0)
-for rule in ("srss", "cqc"):
-    r = m.response_spectrum(spectrum=sp, dir=0, rule=rule, zeta=0.05, n_modes=3)
-    print(f"{rule.upper():4}: base shear {r.base_shear() / 1e3:8.2f} kN, "
-          f"top displacement {r.combined_disp(pts[3][0])[0] * 1e3:7.3f} mm")
-print("modal base shears [kN]:", [round(v / 1e3, 2) for v in r.modal_base_shear()])
-print("effective masses [t]:", [round(x / 1e3, 3) for x in r.effective_mass()], "/",
-      round(r.total_mass() / 1e3, 3))
+mo = m.dynamics.modal(n_modes=3)
+print("periods [s]:", mo.periods.round(4).tolist())
+sp = ec8_spectrum(ag=2.0)
+for rule in (SpectrumRule.SRSS, SpectrumRule.CQC):
+    r = m.dynamics.response_spectrum(sp, direction="dx", damping=Damping(zeta=0.05), rule=rule, n_modes=3)
+    print(f"{rule.name:4}: base shear {r.base_shear / kN:8.2f} kN, "
+          f"top displacement {r.displacement(pts[3][0]).ux / mm:7.3f} mm")
+print("modal base shears [kN]:", (r.modal_base_shear / kN).round(2).tolist())
+print("effective masses [t]:", (r.effective_mass / t).round(3).tolist(), "/", round(r.total_mass / t, 3))

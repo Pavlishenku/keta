@@ -38,7 +38,7 @@ bool same_shape(const Shape& a, const Shape& b) {
           return x.outer == y.outer && x.holes == y.holes;
         } else if constexpr (std::is_same_v<T, ShapeI>) {
           return x.h == y.h && x.b == y.b && x.tw == y.tw && x.tf == y.tf && x.r == y.r;
-        } else {  // ShapeBox, ShapeT share {h, b, tw, tf}
+        } else {
           return x.h == y.h && x.b == y.b && x.tw == y.tw && x.tf == y.tf;
         }
       },
@@ -61,7 +61,7 @@ std::string fmt(double x) {
 }
 std::string fmt3(const Vec3& v) { return "(" + fmt(v.x()) + ", " + fmt(v.y()) + ", " + fmt(v.z()) + ")"; }
 
-}  // namespace
+}
 
 SetSpec SetSpec::make(std::string name, std::vector<std::int64_t> idx) {
   std::sort(idx.begin(), idx.end());
@@ -255,4 +255,4 @@ std::string Value::describe() const {
   return std::visit(V{}, d_);
 }
 
-}  // namespace keta::param
+}

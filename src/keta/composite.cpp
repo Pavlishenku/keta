@@ -94,4 +94,4 @@ Model composite_lowered(const Model& model) {
   return w;
 }
 
-}  // namespace keta
+}

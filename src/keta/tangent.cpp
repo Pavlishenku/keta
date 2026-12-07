@@ -28,7 +28,6 @@ struct Fnv {
   }
 };
 
-// The symmetric part of K, and |K - K^T|_max / |K|_max.
 SpMat symmetrized(const SpMat& K, double& asymmetry) {
   const SpMat Kt = SpMat(K.transpose());
   const SpMat D = K - Kt;
@@ -48,7 +47,6 @@ void require_linear_structure(const Model& m, const std::string& who) {
   require(!links_have_arms(m), who + ": links with arms carry a second-order term that is not modelled");
 }
 
-// Linear elastic K + Kg(N, n_shell) of `m` on assemble_elements(m, true, &N).
 SpMat linear_tangent(const Model& m, const std::vector<double>& N, const std::vector<Vec3>* sn,
                      bool cables_added_by_caller = false) {
   const Assembled a = assemble_elements(m, true, &N);
@@ -68,7 +66,7 @@ void check_model(const Model& model, const TangentState& t, const std::string& w
                                    ", follower load stiffness): a symmetric eigen analysis does not apply");
 }
 
-}  // namespace
+}
 
 std::uint64_t model_fingerprint(const Model& model) {
   Fnv f;
@@ -152,10 +150,8 @@ TangentState tangent_of_cable_state(const Model& model, Id case_id, const CableS
   t.axial = axial_field(state.result);
   for (std::size_t i = 0; i < model.bars.size(); ++i)
     if (model.bars[i].kind == BarKind::Cable) t.axial[i] = 0.0;
-  // frame part: K + Kg(N_frame) (cables skipped by both assemblies)
   const Assembled a = assemble_elements(model, true, &t.axial);
   SpMat K = linear_tangent(model, t.axial, nullptr, true);
-  // catenary pair tangents at the deformed anchors
   const std::vector<double> l0 = resolve_cable_l0(model);
   std::vector<Triplet> trip;
   for (std::size_t i = 0; i < model.bars.size(); ++i) {
@@ -199,9 +195,6 @@ TangentState tangent_of_corotational(const Model& model, Id case_id, const Corot
   t.axial.assign(model.bars.size(), 0.0);
   for (std::size_t i = 0; i < model.bars.size() && i < state.bar_forces.size(); ++i)
     if (model.bars[i].kind != BarKind::Cable) t.axial[i] = -state.bar_forces[i](0);
-  // the probe's free DOFs are those of assemble_elements(model, true); the
-  // modal pencil numbers them with the prestress auto-fix, which can only
-  // keep MORE dofs free — require the two numberings to agree
   const Assembled a = assemble_elements(model, true, &t.axial);
   require(a.dofs.n_free == p.tangent.rows(),
           who + ": the corotational free DOFs differ from the prestressed numbering (a DOF braced only by the axial "
@@ -257,7 +250,6 @@ BucklingResults solve_buckling_on_state(const Model& model, const TangentState& 
   for (const Bar& b : w.bars)
     require(b.kind != BarKind::Cable, who + ": cable bars carry no linear geometric stiffness of an additional load");
   require(!additional.empty(), who + ": no additional load");
-  // the axial field of the additional load, solved linearly on the elastic operator
   Model wa = w;
   wa.cases.clear();
   wa.combos.clear();
@@ -298,7 +290,6 @@ BucklingResults solve_buckling_on_state(const Model& model, const TangentState& 
   }
   if (a.red.active)
     for (PencilPair& p : pairs) p.x = a.red.expand(p.x);
-  // K_T + lambda Kg singular <=> Kg x = -(1/lambda) K_T x
   std::vector<std::pair<double, const PencilPair*>> lam;
   for (const PencilPair& p : pairs)
     if (p.mu < -1e-14 && p.residual < 1e-6) lam.emplace_back(-1.0 / p.mu, &p);
@@ -313,4 +304,4 @@ BucklingResults solve_buckling_on_state(const Model& model, const TangentState& 
   return out;
 }
 
-}  // namespace keta
+}

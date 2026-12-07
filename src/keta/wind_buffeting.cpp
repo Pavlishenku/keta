@@ -1,5 +1,7 @@
 #include "keta/wind_buffeting.h"
 
+#include <limits>
+
 #include <algorithm>
 #include <cmath>
 #include <complex>
@@ -8,12 +10,10 @@ namespace keta {
 
 using CMat = Eigen::MatrixXcd;
 
-// ---------------- coefficients vs incidence ----------------
-
 AeroTable AeroTable::from_section(const AeroSection& s) {
   AeroTable t;
   t.alpha = {-1.0, 1.0};
-  t.cd = {s.cd, s.cd};  // AeroSection carries no drag slope
+  t.cd = {s.cd, s.cd};
   t.cl = {s.cl - s.dcl, s.cl + s.dcl};
   t.cm = {s.cm - s.dcm, s.cm + s.dcm};
   return t;
@@ -29,14 +29,13 @@ AeroTable::Value AeroTable::at(double a) const {
     v.cd = cd[k];
     v.cl = cl[k];
     v.cm = cm[k];
-    return v;  // held flat outside: no slope
+    return v;
   }
   const std::size_t k = static_cast<std::size_t>(std::upper_bound(alpha.begin(), alpha.end(), a) - alpha.begin()) - 1;
   const double h = alpha[k + 1] - alpha[k], t = (a - alpha[k]) / h;
   auto lin = [&](const std::vector<double>& c) { return c[k] + t * (c[k + 1] - c[k]); };
   auto slope = [&](const std::vector<double>& c, std::size_t i) { return (c[i + 1] - c[i]) / (alpha[i + 1] - alpha[i]); };
   auto dc = [&](const std::vector<double>& c) {
-    // on a row: the mean of the two segments (one segment at the table ends)
     if (t == 0 && k > 0) return 0.5 * (slope(c, k - 1) + slope(c, k));
     return slope(c, k);
   };
@@ -48,8 +47,6 @@ AeroTable::Value AeroTable::at(double a) const {
   v.dcm = dc(cm);
   return v;
 }
-
-// ---------------- stage 1 ----------------
 
 std::vector<double> buffeting_grid(const ModalSystem& sys, double n_min, double n_max, int n_log, int per_mode) {
   require(n_min > 0 && n_max > n_min && n_log >= 2 && per_mode >= 0, "buffeting grid: 0 < n_min < n_max, n_log >= 2");
@@ -76,7 +73,6 @@ void check_system(const ModalSystem& s) {
   require(s.K_ae.size() == 0 || (s.K_ae.rows() == Eigen::Index(m) && s.K_ae.cols() == Eigen::Index(m)),
           "modal system: K_ae m x m");
 }
-// H(omega) and H(0) of the modal system
 CMat frf(const ModalSystem& s, double om) {
   const Eigen::Index m = static_cast<Eigen::Index>(s.omega.size());
   CMat D = CMat::Zero(m, m);
@@ -95,13 +91,10 @@ Eigen::MatrixXd static_frf(const ModalSystem& s) {
   if (s.K_ae.size()) D += s.K_ae;
   return D.partialPivLu().inverse();
 }
-}  // namespace
+}
 
 static void check_stability(const ModalSystem& s) {
   if (!s.C_ae.size() && !s.K_ae.size()) return;
-  // the state matrix [0 I; -(Omega^2 + K_ae) -(2 zeta Omega + C_ae)]: every
-  // eigenvalue in the open left half-plane, else the spectral response does
-  // not exist (galloping, flutter or divergence)
   const Eigen::Index m = static_cast<Eigen::Index>(s.omega.size());
   Eigen::MatrixXd A = Eigen::MatrixXd::Zero(2 * m, 2 * m);
   A.topRightCorner(m, m).setIdentity();
@@ -179,8 +172,6 @@ Eigen::MatrixXd modal_covariance(const ModalSystem& sys, const std::vector<doubl
   return cov;
 }
 
-// ---------------- stage 2 ----------------
-
 namespace {
 struct Axes {
   Vec3 d, z, a;
@@ -193,7 +184,6 @@ Axes axes_of(const Vec3& wind_dir) {
   const Vec3 z(0, 0, 1);
   return {d, z, z.cross(d)};
 }
-// the 3 x 2 quasi-steady map (u, w) -> (D, L, M) per unit length at speed U
 Eigen::Matrix<double, 3, 2> qs_map(const BuffetingSpec& sp, double U) {
   const AeroTable::Value c = sp.aero.at(sp.alpha0);
   const double q = 0.5 * sp.turb.profile.rho * U * U, B = sp.B;
@@ -202,7 +192,7 @@ Eigen::Matrix<double, 3, 2> qs_map(const BuffetingSpec& sp, double U) {
       q * B * B * 2 * c.cm / U, q * B * B * c.dcm / U;
   return A;
 }
-}  // namespace
+}
 
 std::vector<Strip> buffeting_strips(const Model& model, const ModalResults& modal, const BuffetingSpec& spec) {
   const Axes ax = axes_of(spec.wind_dir);
@@ -245,10 +235,10 @@ ModalSystem buffeting_system(const ModalResults& modal, const std::vector<Strip>
   for (const Strip& st : strips) {
     const Eigen::Matrix<double, 3, 2> A = qs_map(spec, st.wp.U);
     Eigen::Matrix3d Cs = Eigen::Matrix3d::Zero(), Ks = Eigen::Matrix3d::Zero();
-    Cs.col(0) = A.col(0);  // u -> -x_D'
-    Cs.col(1) = A.col(1);  // w -> -x_L'
+    Cs.col(0) = A.col(0);
+    Cs.col(1) = A.col(1);
     const double q = 0.5 * spec.turb.profile.rho * st.wp.U * st.wp.U;
-    Ks.col(2) = -q * spec.B * Vec3(c.dcd, c.dcl, spec.B * c.dcm);  // incidence = theta
+    Ks.col(2) = -q * spec.B * Vec3(c.dcd, c.dcl, spec.B * c.dcm);
     for (Eigen::Index i = 0; i < m; ++i)
       for (Eigen::Index j = 0; j < m; ++j) {
         const Vec3 &pi = st.phi[static_cast<std::size_t>(i)], &pj = st.phi[static_cast<std::size_t>(j)];
@@ -261,7 +251,6 @@ ModalSystem buffeting_system(const ModalResults& modal, const std::vector<Strip>
 
 Eigen::MatrixXd modal_force_psd(const std::vector<Strip>& strips, const BuffetingSpec& spec, double n) {
   const std::size_t N = strips.size(), m = strips.front().phi.size();
-  // G_c (m x N): modal placement of the strip forces per velocity component
   Eigen::MatrixXd Gu(static_cast<Eigen::Index>(m), static_cast<Eigen::Index>(N)), Gw = Gu;
   Eigen::VectorXd su(static_cast<Eigen::Index>(N)), sw(static_cast<Eigen::Index>(N));
   for (std::size_t s = 0; s < N; ++s) {
@@ -291,12 +280,17 @@ Eigen::MatrixXd modal_force_psd(const std::vector<Strip>& strips, const Buffetin
 }
 
 MultiBuffetingResults spectral_buffeting_multi(const Model& model, const ModalResults& modal, const BuffetingSpec& spec,
-                                               const std::vector<BuffetingRequest>& requests) {
+                                               const std::vector<BuffetingRequest>& requests, const SolveHooks* hooks) {
+  hooks_check(hooks);
   require(!modal.omegas.empty(), "buffeting: no modes");
   const std::vector<Strip> strips = buffeting_strips(model, modal, spec);
   MultiBuffetingResults out;
   out.system = buffeting_system(modal, strips, spec);
-  const double n_min = 0.02 * modal.frequencies_hz.front(), n_max = 5 * modal.frequencies_hz.back();
+  double n_wind = std::numeric_limits<double>::infinity();
+  for (const Strip& st : strips)
+    if (st.wp.U > 0 && st.wp.L[0] > 0) n_wind = std::min(n_wind, st.wp.U / st.wp.L[0]);
+  const double n_min = std::min(0.02 * modal.frequencies_hz.front(), std::isfinite(n_wind) ? 1e-4 * n_wind : 1e300);
+  const double n_max = 5 * modal.frequencies_hz.back();
   const std::vector<double> grid = buffeting_grid(out.system, n_min, n_max, spec.n_log, spec.per_mode);
   const Assembled asm_ = assemble_elements(model);
   std::vector<Eigen::VectorXd> psi;
@@ -308,9 +302,20 @@ MultiBuffetingResults spectral_buffeting_multi(const Model& model, const ModalRe
       for (std::size_t i = 0; i < modal.modes_free.size(); ++i) p(static_cast<Eigen::Index>(i)) = modal.modes_free[i](f);
     psi.push_back(p);
   }
-  const auto SQ = [&](double n) { return modal_force_psd(strips, spec, n); };
+  std::size_t calls = 0;
+  const std::size_t total = 2 * grid.size();
+  const auto SQ = [&](double n) {
+    if (hooks) {
+      hooks->check();
+      ++calls;
+      if (calls == total || (100 * calls) / total != (100 * (calls - 1)) / total)
+        hooks->report(double(calls) / double(total), "frequency " + std::to_string(calls) + "/" + std::to_string(total));
+    }
+    return modal_force_psd(strips, spec, n);
+  };
   out.stats = modal_response(out.system, grid, SQ, psi, spec.duration);
   out.modal_cov = modal_covariance(out.system, grid, SQ);
+  hooks_report(hooks, 1.0, "done");
   return out;
 }
 
@@ -339,4 +344,4 @@ LoadCase mean_buffeting_case(const Model& model, const BuffetingSpec& spec, Id c
   return lc;
 }
 
-}  // namespace keta
+}

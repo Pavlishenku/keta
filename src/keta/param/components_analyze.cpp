@@ -1,5 +1,3 @@
-// Analyze components (Assemble, Analyze, Combination) and the registry,
-// lowered onto keta::Model and keta::solve_static_cached.
 #include <unordered_map>
 #include <algorithm>
 #include <cmath>
@@ -41,9 +39,7 @@ bool same_support(const Support& a, const Support& b) {
   return a.node == b.node && a.fixed == b.fixed && a.spring == b.spring && a.oneside == b.oneside;
 }
 
-}  // namespace
-
-// ============================ Assemble ============================
+}
 
 ComponentInfo AssembleNode::info() const {
   return {"keta.assemble", "Assemble", "Analyze", "Weld beams, supports and loads into a model"};
@@ -75,18 +71,12 @@ Outputs<Value> AssembleNode::solve(const SolveCtx& ctx, const std::vector<Tree>&
   const auto slab_specs = collect<SlabSpec>(input_or_empty(in, 8));
   if (beams.empty() && slab_specs.empty())
     throw ComponentError("a structure needs beams or slabs — wire elements into B or slabs into PL");
-  // Two slabs with EQUAL outlines would mesh onto identical welded nodes
-  // (doubled stiffness) while a surface load resolves to the first only.
   for (std::size_t i = 0; i < slab_specs.size(); ++i)
     for (std::size_t j = i + 1; j < slab_specs.size(); ++j)
       if (slab_specs[i]->outline == slab_specs[j]->outline)
         throw ComponentError("slabs " + std::to_string(i + 1) + " and " + std::to_string(j + 1) +
                              " share an outline — surface-load targeting would be ambiguous and stiffness would "
                              "double; offset or merge them");
-  // With slabs, everything positioned on NODES (supports, point masses, nodal
-  // loads, settlements) and the surface loads resolve AFTER meshing, so they
-  // see the mesh nodes; bar loads and tendons resolve before it and the slab
-  // mesher re-slices them onto the auto-split segments.
   const bool has_slabs = !slab_specs.empty();
   bool meshed = false;
   if (ctx.cancelled()) throw ComponentError::cancelled();
@@ -95,7 +85,6 @@ Outputs<Value> AssembleNode::solve(const SolveCtx& ctx, const std::vector<Tree>&
   NodeMerger merger(tol);
   Model m;
 
-  // Bars, with sections and materials deduplicated by value (ids renumbered).
   for (std::size_t bi = 0; bi < beams.size(); ++bi) {
     const BeamSpec& b = *beams[bi];
     Id n1 = merger.id_for(b.line.a), n2 = merger.id_for(b.line.b);
@@ -105,8 +94,6 @@ Outputs<Value> AssembleNode::solve(const SolveCtx& ctx, const std::vector<Tree>&
     auto sec = std::find_if(m.sections.begin(), m.sections.end(), [&](const Section& s) {
       Section probe = b.section.s;
       probe.id = s.id;
-      // a section whose shear areas were resolved for its material (energy,
-      // Model::resolve_shear) is the same catalogue entry
       if (!std::isnan(s.shear_nu) && probe.props.Avy == s.avy_shape && probe.props.Avz == s.avz_shape) {
         probe.props.Avy = s.props.Avy;
         probe.props.Avz = s.props.Avz;
@@ -147,12 +134,6 @@ Outputs<Value> AssembleNode::solve(const SolveCtx& ctx, const std::vector<Tree>&
     m.resolve_shear(m.bars.back());
   }
 
-  // Cables (pin K): Cable-kind bars whose anchors weld like beam ends, ids
-  // after the beams (error messages name a cable by its 1-based index among the
-  // cables). EA, w and the L0 route ride on CableProps; keta's element
-  // constructor still wants a material and a section, so all cables share one
-  // inert placeholder pair (E = 1 Pa, 1 m x 1 m, rho = 0) that the cable driver
-  // never reads (the CableProps overrides win).
   const auto cables = collect<CableSpec>(input_or_empty(in, 3));
   if (!cables.empty()) {
     Material pm;
@@ -205,7 +186,6 @@ Outputs<Value> AssembleNode::solve(const SolveCtx& ctx, const std::vector<Tree>&
     }
   }
 
-  // Nodes (every node is created by a bar end: supports and loads never spawn one).
   const auto& pos = merger.positions();
   for (std::size_t i = 0; i < pos.size(); ++i) m.nodes.push_back({static_cast<Id>(i + 1), pos[i]});
 
@@ -218,7 +198,7 @@ Outputs<Value> AssembleNode::solve(const SolveCtx& ctx, const std::vector<Tree>&
     std::optional<Id> id;
     if (!meshed) {
       id = merger.find(p);
-    } else {  // the final node set (mesh nodes included): nearest within tol
+    } else {
       double best = tol;
       for (const keta::Node& n : m.nodes)
         if (const double dd = (n.x - p).norm(); dd <= best) {
@@ -230,7 +210,6 @@ Outputs<Value> AssembleNode::solve(const SolveCtx& ctx, const std::vector<Tree>&
     return *id;
   };
 
-  // Winkler beds: a property of the matched bars; conflicting moduli are typed.
   for (std::size_t fi = 0; fi < foundations.size(); ++fi) {
     const FoundationSpec& f = *foundations[fi];
     SoilProps soil{f.kfx, f.kfy, f.kfz, f.kmx};
@@ -246,11 +225,6 @@ Outputs<Value> AssembleNode::solve(const SolveCtx& ctx, const std::vector<Tree>&
   }
 
   auto resolve_supports_and_masses = [&] {
-  // Supports: point supports land on the nearest node; a line support applies
-  // its mask to EVERY node within tol of the segment. Exact duplicates collapse.
-  // The supports of each node (positions in m.supports): the duplicate test
-  // only meets the supports of its node, not every support (O(S^2) on a long
-  // line support).
   std::unordered_map<Id, std::vector<std::size_t>> sup_at;
   for (std::size_t q = 0; q < m.supports.size(); ++q) sup_at[m.supports[q].node].push_back(q);
   for (std::size_t si = 0; si < supports.size(); ++si) {
@@ -259,9 +233,6 @@ Outputs<Value> AssembleNode::solve(const SolveCtx& ctx, const std::vector<Tree>&
     base.fixed = s.blocked;
     for (std::size_t k = 0; k < 6; ++k)
       if (s.springs[k] && !s.blocked[k]) base.spring[k] = *s.springs[k];
-    // A support that blocks nothing and carries no spring is mechanically
-    // inert and keta's model validation rejects it, so it is located (errors
-    // still surface) but omitted.
     const bool inert = std::none_of(base.fixed.begin(), base.fixed.end(), [](bool b) { return b; }) &&
                        std::all_of(base.spring.begin(), base.spring.end(), [](double k) { return k == 0.0; });
     auto add = [&](Id node) {
@@ -303,10 +274,9 @@ Outputs<Value> AssembleNode::solve(const SolveCtx& ctx, const std::vector<Tree>&
   };
   if (!has_slabs) resolve_supports_and_masses();
 
-  // Load cases: grouped by case id (sorted), an empty default case 1 if none.
   std::vector<Id> case_ids;
   for (const LoadSpec* l : loads) case_ids.push_back(l->case_id);
-  for (const TendonSpec* t : tendons) case_ids.push_back(t->case_id);  // a tendon-only case exists too
+  for (const TendonSpec* t : tendons) case_ids.push_back(t->case_id);
   std::sort(case_ids.begin(), case_ids.end());
   case_ids.erase(std::unique(case_ids.begin(), case_ids.end()), case_ids.end());
   if (case_ids.empty()) case_ids.push_back(1);
@@ -317,8 +287,6 @@ Outputs<Value> AssembleNode::solve(const SolveCtx& ctx, const std::vector<Tree>&
   }
   std::map<Id, std::string> labels;
 
-  // after_mesh: the loads positioned on nodes or slabs, resolved once the
-  // mesh exists (all of them in one pass when there is no slab).
   auto after_mesh = [&](const LoadSpec& spec) {
     return std::holds_alternative<SurfacePressureLoad>(spec.kind) ||
            std::holds_alternative<SurfaceThermalLoad>(spec.kind) ||
@@ -350,8 +318,6 @@ Outputs<Value> AssembleNode::solve(const SolveCtx& ctx, const std::vector<Tree>&
           } else if constexpr (std::is_same_v<T, LinearLoad>) {
             for (const Line& line : l.lines) {
               BarMatch hit = bar_for(line, "linear " + tag);
-              // Positions are authored along the LINE; mirror them onto a bar
-              // that runs the other way.
               Load x = hit.reversed ? Load::linear(m.bars[hit.index].id, l.w2, l.w1, l.frame, 1 - l.x2, 1 - l.x1)
                                     : Load::linear(m.bars[hit.index].id, l.w1, l.w2, l.frame, l.x1, l.x2);
               x.relative = true;
@@ -405,8 +371,6 @@ Outputs<Value> AssembleNode::solve(const SolveCtx& ctx, const std::vector<Tree>&
   };
   resolve_loads(false);
 
-  // Tendons: resolve each chain to ordered (bar, flip) pairs, record the
-  // tendon and lower its equivalent loads into its case.
   for (std::size_t ti = 0; ti < tendons.size(); ++ti) {
     const TendonSpec& spec = *tendons[ti];
     const std::string tn = "tendon " + spec.name.value_or(std::to_string(ti + 1));
@@ -425,7 +389,6 @@ Outputs<Value> AssembleNode::solve(const SolveCtx& ctx, const std::vector<Tree>&
                              Value::number(tol).describe() + ")");
       bar_ix.push_back(hit->index);
     }
-    // Travel start of each line by a contiguity walk.
     auto close = [tol](const Vec3& a, const Vec3& b) { return (a - b).norm() <= tol; };
     std::vector<Vec3> starts;
     if (lines.size() == 1) {
@@ -476,10 +439,6 @@ Outputs<Value> AssembleNode::solve(const SolveCtx& ctx, const std::vector<Tree>&
     lc.loads.insert(lc.loads.end(), eq.begin(), eq.end());
   }
 
-  // Slabs (pin PL): each meshed by keta's slab mesher (conforming to the
-  // in-plane bars, which it auto-splits and whose loads it re-slices), welded
-  // onto the existing nodes within the Assemble tolerance. An incomplete
-  // refinement is a W warning, never silent.
   Tree warnings;
   for (std::size_t si = 0; si < slab_specs.size(); ++si) {
     const SlabSpec& spec = *slab_specs[si];
@@ -553,8 +512,6 @@ void AssembleNode::set_params(const json::Value& p) {
   if (const auto* t = p.get("tolerance"); t && t->is_number()) tolerance = t->as_number();
 }
 
-// ============================ Analyze ============================
-
 ComponentInfo AnalyzeNode::info() const { return {"keta.analyze", "Analyze", "Analyze", "Linear elastic static analysis"}; }
 std::vector<PinSpec> AnalyzeNode::inputs() const { return {PinSpec::item("M", "model", "The model")}; }
 std::vector<PinSpec> AnalyzeNode::outputs() const { return {PinSpec::item("R", "results", "Model + results")}; }
@@ -580,14 +537,12 @@ Outputs<Value> AnalyzeNode::solve(const SolveCtx& ctx, const std::vector<Tree>& 
     try {
       out->results = solve_static_cached(*model, opt, cache->cache);
     } catch (const Cancelled&) {
-      throw ComponentError::cancelled();  // polls sit outside the factorization: the cache stays coherent
+      throw ComponentError::cancelled();
     } catch (const std::exception& e) {
       cache->cache.invalidate();
       throw ComponentError(std::string("analysis failed: ") + e.what());
     }
   }
-  // Section-point stresses, on demand. They never fail: a section whose
-  // exact solve fails degrades to its stress points, listed with the reason.
   out->stress_source = std::make_shared<const LazySectionStress>(stress_cache);
   if (ctx.progress) ctx.progress->report(info().name, "done", 1.0);
   return {single(Value::of(ResultsRef(std::move(out))))};
@@ -617,8 +572,6 @@ void AnalyzeNode::set_params(const json::Value& p) {
     stations = static_cast<int>(s->as_int());
 }
 
-// ============================ Combination ============================
-
 ComponentInfo CombinationNode::info() const {
   return {"keta.combination", "Combination", "Analyze", "Linear load combination sum factor*case"};
 }
@@ -643,10 +596,7 @@ Outputs<Value> CombinationNode::solve(const SolveCtx&, const std::vector<Tree>& 
   return {single(Value::of(c))};
 }
 
-// ============================ Registry ============================
-
 namespace {
-// Retired type id -> current id (one hop; targets must be live ids).
 const std::pair<const char*, const char*> kAliases[] = {
     {"keta.selectbysection", "keta.select_by_section"},
     {"keta.selectbymaterial", "keta.select_by_material"},
@@ -656,12 +606,11 @@ template <class T>
 ComponentFactory factory() {
   return {T().info(), [] { return std::unique_ptr<Comp>(std::make_unique<T>()); }};
 }
-// Op-parametrized node families (one component type id per op).
 template <class T, class Op>
 ComponentFactory factory(Op op) {
   return {T(op).info(), [op] { return std::unique_ptr<Comp>(std::make_unique<T>(op)); }};
 }
-}  // namespace
+}
 
 const ComponentFactory* Registry::by_type_id(const std::string& id) const {
   for (const auto& f : factories_)
@@ -694,7 +643,6 @@ Registry standard_registry() {
   r.push(factory<ClusterNode>());
   r.push(factory<ClusterInNode>());
   r.push(factory<ClusterOutNode>());
-  // Tree: Grasshopper "Sets -> Tree" restructuring ops (value-agnostic).
   r.push(factory<GraftNode>());
   r.push(factory<FlattenNode>());
   r.push(factory<SimplifyNode>());
@@ -720,7 +668,6 @@ Registry standard_registry() {
   r.push(factory<RemapNode>());
   r.push(factory<MassAdditionNode>());
   r.push(factory<ExpressionNode>());
-  // Lists: the Grasshopper "Sets -> List" family (per-branch).
   r.push(factory<ListItemNode>());
   r.push(factory<ListLengthNode>());
   r.push(factory<SubListNode>());
@@ -730,7 +677,6 @@ Registry standard_registry() {
   r.push(factory<SortListNode>());
   r.push(factory<CullPatternNode>());
   r.push(factory<DispatchNode>());
-  // Sets: selection, grouping, set algebra (per-branch; flat-index sets).
   r.push(factory<CullIndexNode>());
   r.push(factory<CullDuplicatesNode>());
   r.push(factory<SortPointsNode>());
@@ -812,4 +758,4 @@ Registry standard_registry() {
   return r;
 }
 
-}  // namespace keta::param
+}

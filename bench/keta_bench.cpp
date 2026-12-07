@@ -1,41 +1,3 @@
-// keta_bench: timings of the main drivers on large deterministic models
-// (performance review).
-//
-// Usage:
-//   keta_bench [scale [threads]]          frame + deck (static, 20 modes)
-//   keta_bench <scenario> [sizes...]      one scenario, a size sweep
-//
-//   frame    : 3-D building frame (nx x ny bays, nz storeys), 8 load cases,
-//              static (stations 11) and 20 modes
-//   deck     : facet-shell deck n x m on longitudinal girders (bars), 8 cases,
-//              static and 20 modes
-//   phasing  : span-by-span continuous concrete girder, size = spans (8 bars
-//              each): one cast + tension per span then a long wait; creep along
-//              the bar, exact bonded losses, local losses (the ST1 options)
-//   phasing_nb : the same girder, 8 spans, size = bars per span
-//   cable    : cable-stayed deck, size = stays per side (semi-fan, catenary
-//              stays at an end tension), coupled cable + frame Newton
-//   il       : influence line of a midspan moment along the central girder of
-//              a 3-span grillage deck, size = bars per girder (5 girders)
-//   is       : influence surface of an interior support reaction on the same
-//              grillage (every node a load position), size = bars per girder
-// Quadratic-loop hunt (size = bars per girder of the 5-girder grillage unless
-// stated):
-//   diag     : model diagnostics (coincident nodes, ...), no mechanism probe
-//   uplift   : every girder node on a one-sided vertical spring (active set)
-//   shellval : Model::validate of n x 8 facet shells with one ShellImposed
-//              load per shell (the creep fields of a shell phasing)
-//   static   : linear statics, 8 cases
-//   envelope : envelope of 32 static cases
-//   convoy   : convoy extreme on the influence line, one reference position
-//              per station, 2 axles + 1 segment
-//   st1      : ST1 import of a continuous beam of n bars (3 cases)
-//   mesh     : constrained Delaunay + refinement of a 10 x 10 m plate with two
-//              holes and a constraint segment, size = edges per side (h = 10/n)
-//
-// Each sweep prints the time of the SOLVE per size (the model construction is
-// not timed) and the empirical exponent p = d log t / d log n between
-// consecutive sizes (t ~ n^p).
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -54,7 +16,7 @@
 #include "keta/supernodal.h"
 #include "keta/diagnostics.h"
 #include "keta/envelope.h"
-#include "keta/st1.h"
+#include "keta/legacy.h"
 #include "keta/mesh2d.h"
 
 using namespace keta;
@@ -146,12 +108,6 @@ void run(const char* name, const Model& m) {
               r.cases[0].node_disp.back()(0));
 }
 
-// ---------------- staged construction ----------------
-
-// Continuous prestressed concrete girder of `spans` spans of 30 m, `nb` bars
-// per span, built span by span: phase k casts span k (age 7 days), loads it
-// with its self weight and tensions its tendon (parabolic, -0.4 m at midspan),
-// 14 days apart; a last phase waits to 10 000 days.
 struct Staged {
   Model m;
   PhasePlan plan;
@@ -187,7 +143,7 @@ Staged staged_girder(int spans, int nb) {
     Tendon t;
     t.id = static_cast<Id>(k + 1);
     for (int i = 0; i < nb; ++i) t.bars.push_back(static_cast<Id>(1 + k * nb + i));
-    PolySegment seg;  // e(s) = -0.4 * 4 s (L - s) / L^2
+    PolySegment seg;
     seg.s0 = 0;
     seg.s1 = Ls;
     seg.cz = {0.0, -1.6 / Ls, 1.6 / (Ls * Ls), 0.0};
@@ -234,12 +190,6 @@ PhasingOptions staged_options() {
   return o;
 }
 
-// ---------------- cable-stayed deck ----------------
-
-// Symmetric semi-fan cable-stayed deck: 2 n stays at 10 m along the deck
-// (2 deck bars between anchors), anchored on the pylon top 2 m apart, each
-// stay at the end tension carrying its 10 m of deck load; deck pinned at both
-// ends, pylon clamped 20 m below the deck.
 Model cable_stayed(int n) {
   Model m;
   Material conc;
@@ -267,14 +217,13 @@ Model cable_stayed(int n) {
   stay.props.J = 1e-8;
   const Id sc = m.add_section(stay);
   const double a = 10.0, q = 150e3;
-  const int nd = 2 * (2 * n + 1);  // deck bars: anchors at +/- a, ..., +/- n a, 2 bars each
+  const int nd = 2 * (2 * n + 1);
   const double L = a * (2 * n + 1);
   std::vector<Id> deck;
   for (int i = 0; i <= nd; ++i) deck.push_back(m.add_node(-L / 2 + L * i / nd, 0, 0));
   for (int i = 0; i < nd; ++i) m.add_bar(deck[static_cast<std::size_t>(i)], deck[static_cast<std::size_t>(i) + 1], mc, sb);
   m.add_support(deck.front(), {true, true, true, true, false, false});
   m.add_support(deck.back(), {false, true, true, true, false, false});
-  // pylon: base -20 m, deck crossing, anchor zone from 0.5 L / 2 up
   const Id base = m.add_node(0, 0.5, -20);
   m.add_support(base, {true, true, true, true, true, true});
   const Id cross = m.add_node(0, 0.5, 0);
@@ -288,11 +237,10 @@ Model cable_stayed(int n) {
     anchor.push_back(t);
     below = t;
   }
-  // deck node at x = i a (i = +/-1..n): index (L/2 + i a) / (L / nd)
   for (int side : {-1, 1})
     for (int i = 1; i <= n; ++i) {
       const std::size_t di = static_cast<std::size_t>(std::lround((L / 2 + side * i * a) / (L / nd)));
-      const Id top = anchor[static_cast<std::size_t>(n - i)];  // the outer stays anchor highest
+      const Id top = anchor[static_cast<std::size_t>(n - i)];
       const Vec3 d = m.nodes[static_cast<std::size_t>(m.node_index(top))].x - m.nodes[static_cast<std::size_t>(m.node_index(deck[di]))].x;
       const double sin_t = d(2) / d.norm();
       const Id c = m.add_bar(deck[di], top, ms, sc, BarKind::Cable);
@@ -307,11 +255,6 @@ Model cable_stayed(int n) {
   return m;
 }
 
-// ---------------- grillage deck (influence) ----------------
-
-// 3 continuous spans of 30 m, `ng` girders 3 m apart, `nx` bars per girder
-// (nx a multiple of 3), cross beams at every node; vertical supports at the
-// span ends of every girder. Node (i, j) = 1 + i + (nx + 1) j.
 Model grillage(int nx, int ng) {
   Model m;
   Material c;
@@ -351,7 +294,6 @@ Model grillage(int nx, int ng) {
   return m;
 }
 
-// one-sided vertical springs on every girder node (plus the rigid lines)
 Model grillage_uplift(int nx, int ng) {
   Model m = grillage(nx, ng);
   auto id = [&](int i, int j) { return static_cast<Id>(1 + i + (nx + 1) * j); };
@@ -374,7 +316,6 @@ Model grillage_uplift(int nx, int ng) {
   m.validate();
   return m;
 }
-// n x 8 facet shells and one ShellImposed load per shell
 Model shells_imposed(int n) {
   Model m;
   Material c;
@@ -397,7 +338,7 @@ Model shells_imposed(int n) {
   m.add_case("creep", ls);
   return m;
 }
-std::string st1_beam(int n) {
+std::string legacy_beam(int n) {
   std::string t = "OPTION PLANE\nTITRE 'poutre'\nNOEUD\n";
   for (int i = 0; i <= n; ++i) t += std::to_string(i + 1) + " " + std::to_string(0.5 * i) + " 0.0\n";
   for (int i = 0; i <= n; i += std::max(1, n / 8)) t += "APPUI " + std::to_string(i + 1) + (i == 0 ? " DX DY\n" : " DY\n");
@@ -412,10 +353,6 @@ std::string st1_beam(int n) {
   return t;
 }
 
-// ---------------- sweeps ----------------
-
-// job(n, t): builds the model, solves it, sets t to the solve time [s] and
-// returns a summary line
 using Job = std::function<std::string(int, double&)>;
 void sweep(const char* name, const std::vector<int>& sizes, const Job& job) {
   double t_prev = 0;
@@ -453,7 +390,7 @@ std::vector<int> sizes_or(int argc, char** argv, std::vector<int> def) {
   for (int i = 2; i < argc; ++i) s.push_back(std::atoi(argv[i]));
   return s;
 }
-}  // namespace
+}
 
 int main(int argc, char** argv) {
   if (argc > 1 && !(std::isdigit(static_cast<unsigned char>(argv[1][0])) || argv[1][0] == '.')) {
@@ -496,7 +433,6 @@ int main(int argc, char** argv) {
           for (int i = 0; i < nx; ++i) path_bars.push_back(static_cast<Id>(1 + jc * nx + i));
           const double t0 = now();
           const LoadPath path = build_path(m, path_bars, 11);
-          // midspan of the central span, girder jc: bar starting at node 3 nx / 6 ... = nx/2
           const Id bar = static_cast<Id>(1 + jc * nx + nx / 2);
           const InfluenceLine il =
               influence_line(m, path, Vec3(0, 0, -1), ResponseKind::bar_force(bar, 0.0, 4));
@@ -560,7 +496,6 @@ int main(int argc, char** argv) {
           (void)e;
           return fmt("cases %.0f bars %.0f", static_cast<double>(nc), static_cast<double>(m.bars.size()));
         }
-        // convoy
         std::vector<Id> path_bars;
         for (int i = 0; i < nx; ++i) path_bars.push_back(static_cast<Id>(1 + (ng / 2) * nx + i));
         const LoadPath path = build_path(m, path_bars, 11);
@@ -599,11 +534,11 @@ int main(int argc, char** argv) {
         return fmt("nodes %.0f triangles %.0f | area %.6f", static_cast<double>(tm.nodes.size()),
                    static_cast<double>(tm.tris.size()), tm.area());
       });
-    } else if (sc == "st1") {
-      sweep("st1", sizes_or(argc, argv, {500, 1000, 2000, 4000, 8000}), [](int n, double& t) {
-        const std::string text = st1_beam(n);
+    } else if (sc == "legacy") {
+      sweep("legacy", sizes_or(argc, argv, {500, 1000, 2000, 4000, 8000}), [](int n, double& t) {
+        const std::string text = legacy_beam(n);
         const double t0 = now();
-        const St1Import imp = import_st1(text);
+        const LegacyImport imp = import_legacy(text);
         t = now() - t0;
         return fmt("bars %.0f cases %.0f | script %.0f bytes", static_cast<double>(imp.model.bars.size()),
                    static_cast<double>(imp.model.cases.size()), static_cast<double>(text.size()));
@@ -615,7 +550,7 @@ int main(int argc, char** argv) {
     return 0;
   }
   const double s = argc > 1 ? std::atof(argv[1]) : 1.0;
-  if (argc > 2) set_solver_threads(std::atoi(argv[2]));  // threads of the factorization
+  if (argc > 2) set_solver_threads(std::atoi(argv[2]));
   std::printf("solver threads: %d\n", solver_threads());
   run("frame", frame(static_cast<int>(10 * s), static_cast<int>(10 * s), static_cast<int>(20 * s)));
   run("deck", deck(static_cast<int>(120 * s), static_cast<int>(24 * s)));

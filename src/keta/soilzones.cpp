@@ -1,4 +1,5 @@
 #include "keta/soilzones.h"
+#include "keta/errors.h"
 
 #include "keta/bef.h"
 
@@ -9,8 +10,6 @@ namespace keta {
 
 namespace {
 
-// 8-point Gauss-Legendre on [0,1], exact through degree 15. See the header for
-// why 8 points (a degree-6 integrand only needs 4).
 constexpr int kG = 8;
 constexpr double kGx[kG] = {0.019855071751231850, 0.101666761293186630, 0.237233795041835507,
                             0.408282678752175098, 0.591717321247824902, 0.762766204958164493,
@@ -19,8 +18,6 @@ constexpr double kGw[kG] = {0.050614268145188130, 0.111190517226687235, 0.156853
                             0.181341891689180991, 0.181341891689180991, 0.156853322938943644,
                             0.111190517226687235, 0.050614268145188130};
 
-// Shape functions of one bed component at abscissa x — IDENTICAL to the ones
-// element.cpp integrates in closed form for the full-bar bed.
 struct BedShape {
   int n = 2;
   int dof[4]{};
@@ -38,8 +35,6 @@ BedShape bed_shape(int comp, double x, double L) {
     s.N[1] = xi;
     return s;
   }
-  // Hermite cubics. l = +L in the x-y plane, -L in the x-z plane where the
-  // rotation DOF is theta_y = -dw/dx (same sgn trick as element.cpp).
   bool y_plane = comp == kBedFy;
   double l = y_plane ? L : -L;
   s.n = 4;
@@ -55,7 +50,6 @@ BedShape bed_shape(int comp, double x, double L) {
   return s;
 }
 
-// u_comp(x) from the element-end local displacements.
 double eval_u(int comp, const Vec12& u, double x, double L) {
   BedShape s = bed_shape(comp, x, L);
   double v = 0;
@@ -63,7 +57,6 @@ double eval_u(int comp, const Vec12& u, double x, double L) {
   return v;
 }
 
-// INTEGRAL of u_comp over [x0, x1] (Gauss, exact for the cubic field).
 double integrate_u(int comp, const Vec12& u, double x0, double x1, double L) {
   double len = x1 - x0;
   if (len <= 0) return 0;
@@ -72,9 +65,6 @@ double integrate_u(int comp, const Vec12& u, double x0, double x1, double L) {
   return acc;
 }
 
-// Consistent nodal vector of a CONSTANT line intensity q of component `comp`
-// over [x0, x1]: f += INTEGRAL N^T q dx. Same shapes as the bed matrix, so the
-// capped reaction is work-conjugate to the bed it replaces.
 void add_constant_line_load(int comp, double q, double x0, double x1, double L, Vec12& f) {
   double len = x1 - x0;
   if (len <= 0 || q == 0) return;
@@ -103,7 +93,6 @@ std::array<double, kBedComps> plastic_thresholds(const SoilPlastic& p) {
   return f;
 }
 
-// Scatter a 12x12 nodal-frame element matrix into free-DOF triplets.
 void scatter12(const Model& model, const DofMap& d, const Bar& b, const Mat12& k,
                std::vector<Triplet>& trips) {
   int ni = model.node_index(b.ni), nj = model.node_index(b.nj);
@@ -122,11 +111,7 @@ void scatter12(const Model& model, const DofMap& d, const Bar& b, const Mat12& k
   }
 }
 
-}  // namespace
-
-// ---------------------------------------------------------------------------
-// Zone resolution and bed matrices
-// ---------------------------------------------------------------------------
+}
 
 std::vector<BedSegment> resolve_zones(const std::vector<SoilZone>& zones, double L) {
   require(!zones.empty(), "soil zones: empty zone list");
@@ -140,8 +125,6 @@ std::vector<BedSegment> resolve_zones(const std::vector<SoilZone>& zones, double
     for (double k : {z.kfx, z.kfy, z.kfz, z.kmx})
       require(finite(k) && k >= 0, "soil zones: negative or non-finite modulus in zone " +
                                        std::to_string(i + 1));
-    // The LAST zone always runs to the bar end, whatever XL it carries
-    // (ST1 manual p. 61 and p. 66).
     double end = (i == n - 1) ? L : zones[static_cast<std::size_t>(i)].xl_end;
     if (i < n - 1) {
       require(finite(end), "soil zones: non-finite XL in zone " + std::to_string(i + 1));
@@ -194,14 +177,12 @@ Mat12 zoned_bed_matrix_nodal(const BarElement& el, const std::vector<SoilZone>& 
 void validate_soil_zones(const Model& model, const SoilZoneMap& soil) {
   model.index();
   for (const auto& [id, bs] : soil) {
-    const Bar& b = model.bar(id);  // throws on a dangling id
+    const Bar& b = model.bar(id);
     std::string where = "soil zones on bar " + std::to_string(id) + ": ";
     require(b.kind == BarKind::Frame, where + "only frame bars carry a Winkler bed");
     require(!b.soil.any(), where + "the bar already carries a uniform Bar::soil bed "
                                    "(a zoned bed would double it)");
     require(!bs.zones.empty(), where + "empty zone list");
-    // Length-independent checks; the "< L" bound is enforced by resolve_zones
-    // against the true element length (which the eccentricity may change).
     double prev = 0;
     for (std::size_t i = 0; i + 1 < bs.zones.size(); ++i) {
       double xl = bs.zones[i].xl_end;
@@ -221,24 +202,18 @@ void validate_soil_zones(const Model& model, const SoilZoneMap& soil) {
   }
 }
 
-// ---------------------------------------------------------------------------
-// Pseudo-plastic driver
-// ---------------------------------------------------------------------------
-
 namespace {
 
-// Per-bar working state of the active set.
 struct BarBed {
-  std::size_t e = 0;  // element / bar index
+  std::size_t e = 0;
   Id id = 0;
   double L = 1;
-  std::vector<BedSegment> subs;    // active-set sub-segments (zones when linear)
-  std::vector<BedSegState> state;  // parallel to subs
+  std::vector<BedSegment> subs;
+  std::vector<BedSegState> state;
   std::optional<SoilPlastic> plastic;
   bool nonlinear = false;
 };
 
-// Split each zone segment into `sub` equal parts.
 std::vector<BedSegment> subdivide(const std::vector<BedSegment>& zones, int sub) {
   if (sub <= 1) return zones;
   std::vector<BedSegment> out;
@@ -255,8 +230,6 @@ std::vector<BedSegment> subdivide(const std::vector<BedSegment>& zones, int sub)
   return out;
 }
 
-// Moduli actually assembled this sweep: a non-elastic component contributes no
-// stiffness.
 std::vector<BedSegment> active_segments(const BarBed& bb) {
   std::vector<BedSegment> out = bb.subs;
   for (std::size_t i = 0; i < out.size(); ++i)
@@ -266,15 +239,11 @@ std::vector<BedSegment> active_segments(const BarBed& bb) {
   return out;
 }
 
-// Local force vector of every CAPPED sub-segment: a constant line intensity of
-// magnitude ff opposing the motion. Uncondensed, exactly like the bed matrix.
 Vec12 capped_load_local(const BarBed& bb) {
   Vec12 f = Vec12::Zero();
   for (std::size_t i = 0; i < bb.subs.size(); ++i) {
     for (int c = 0; c < kBedComps; ++c) {
       if (bb.state[i].state[static_cast<std::size_t>(c)] != BedState::Capped) continue;
-      // r = reported reaction intensity (keta sign, follows the displacement);
-      // the force ON THE BAR is -r.
       double r = bb.state[i].r_mean[static_cast<std::size_t>(c)];
       add_constant_line_load(c, -r, bb.subs[i].x0, bb.subs[i].x1, bb.L, f);
     }
@@ -282,9 +251,6 @@ Vec12 capped_load_local(const BarBed& bb) {
   return f;
 }
 
-// Local end displacements the bed sees: T * u_nodal, WITHOUT release
-// re-injection — the bed is added after condensation, so it is work-conjugate
-// to the raw transformed nodal displacements (mirrors element.cpp exactly).
 Vec12 bed_local_disp(const Model& model, const BarElement& el, const DofMap& d,
                      const VecX& u_full) {
   const Bar& b = el.bar();
@@ -307,9 +273,6 @@ VecX full_displacements(const DofMap& d, const CaseLoads& cl, const VecX& u_free
   return u_full;
 }
 
-// Decide the state of every sub-segment from the current displacement field.
-// Returns true when at least one state changed.
-// `mean_u(c, i)`: the mean displacement of component c over sub-segment i.
 template <class MeanU>
 bool update_states(BarBed& bb, const MeanU& mean_u, double tol) {
   bool changed = false;
@@ -331,31 +294,26 @@ bool update_states(BarBed& bb, const MeanU& mean_u, double tol) {
       double k = s.k[ci];
       if (k <= 0 || len <= 0) {
         st.p_mean[ci] = st.r_mean[ci] = 0;
-        st.state[ci] = BedState::Elastic;  // nothing to switch off
+        st.state[ci] = BedState::Elastic;
         continue;
       }
-      // Mean reported reaction intensity over the sub-segment (keta sign).
       double p = k * mean_u(c, i);
       st.p_mean[ci] = p;
-      // ST1 "pression" carries the sign of k.u_local: Exemple11 (a beam loaded
-      // downwards on a PLASTIQUE NEG bed) keeps its bed where it moves down.
-      double p_st1 = p;
+      double p_legacy = p;
       BedState want;
       double scale = std::max(std::fabs(p), 1.0);
-      if (!bilateral && (pos ? p_st1 < -tol * scale : p_st1 > tol * scale)) {
+      if (!bilateral && (pos ? p_legacy < -tol * scale : p_legacy > tol * scale)) {
         want = BedState::Inactive;
       } else if (ff[ci] > 0 && std::fabs(p) > ff[ci] * (1.0 + tol)) {
         want = BedState::Capped;
       } else {
         want = BedState::Elastic;
       }
-      // Hysteresis: a capped/inactive segment only returns to elastic once it
-      // is clearly back inside the admissible domain (kills 2-cycles).
       if (st.state[ci] == BedState::Capped && want == BedState::Elastic && ff[ci] > 0 &&
           std::fabs(p) > ff[ci] * (1.0 - tol))
         want = BedState::Capped;
       if (st.state[ci] == BedState::Inactive && want != BedState::Inactive && !bilateral &&
-          std::fabs(p_st1) <= tol * scale)
+          std::fabs(p_legacy) <= tol * scale)
         want = BedState::Inactive;
       if (want != st.state[ci]) {
         st.state[ci] = want;
@@ -366,17 +324,12 @@ bool update_states(BarBed& bb, const MeanU& mean_u, double tol) {
                       : st.state[ci] == BedState::Capped
                           ? (p >= 0 ? ff[ci] : -ff[ci])
                           : p;
-      // A capped segment whose pressure changed SIGN keeps its state but flips
-      // the constant force it feeds back — that is a change of the active set.
       if (st.state[ci] == BedState::Capped && r_old * st.r_mean[ci] < 0) changed = true;
     }
   }
   return changed;
 }
 
-// Station recovery of the actual reaction intensity + its resultant, at the
-// stations recover_case gave the bar (`xs`: the study sections when set, not
-// necessarily the uniform grid).
 void recover_soil(const BarElement& el, const BarBed& bb, const Vec12& u,
                   const std::vector<double>& xs, PseBarSoil& out) {
   int n = static_cast<int>(xs.size());
@@ -390,8 +343,6 @@ void recover_soil(const BarElement& el, const BarBed& bb, const Vec12& u,
       if (x < bb.subs[i].x1 || i + 1 == bb.subs.size()) return i;
     return bb.subs.size() - 1;
   };
-  // Per zone and component: the mean intensity of the actual reaction (the
-  // capped force or k·u over each sub-segment) and the mean displacement.
   struct ZoneSecant {
     double r = 0, um = 0, len = 0;
     bool capped = false;
@@ -408,7 +359,7 @@ void recover_soil(const BarElement& el, const BarBed& bb, const Vec12& u,
       const BedSegment& sg = bb.subs[i];
       for (int c = 0; c < kBedComps; ++c) {
         const std::size_t ci = static_cast<std::size_t>(c);
-        double iu = 0;  // integral of u over the sub-segment
+        double iu = 0;
         for (int g = 0; g < 5; ++g)
           iu += 0.5 * sg.length() * gw[g] *
                 eval_u(c, u, 0.5 * (sg.x0 + sg.x1) + 0.5 * sg.length() * gx[g], L);
@@ -444,10 +395,6 @@ void recover_soil(const BarElement& el, const BarBed& bb, const Vec12& u,
       switch (state) {
         case BedState::Inactive: val[c] = 0; break;
         case BedState::Capped: {
-          // ST1's pseudo-plastic bed caps the MEAN pressure of the bar and
-          // spreads it as the displacement, a secant spring (p.121): a zone
-          // with a capped part has its mean reaction spread as u(x)/mean(u)
-          // all along (Exemple11: -287.80 / -312.42 on bar 35).
           const ZoneSecant& zs = secant[static_cast<std::size_t>(s.zone)][ci];
           const double ux = eval_u(c, u, x, L);
           val[c] = std::fabs(zs.um) > 1e-300 ? zs.r * ux / zs.um : st.r_mean[ci];
@@ -459,7 +406,6 @@ void recover_soil(const BarElement& el, const BarBed& bb, const Vec12& u,
     out.soil_p[static_cast<std::size_t>(j)] = Vec3(val[kBedFx], val[kBedFy], val[kBedFz]);
     out.soil_m[static_cast<std::size_t>(j)] = val[kBedMx];
   }
-  // Resultant: exact integral of the piecewise field.
   double tot[kBedComps]{};
   for (std::size_t i = 0; i < bb.subs.size(); ++i) {
     const BedSegment& s = bb.subs[i];
@@ -481,13 +427,6 @@ void recover_soil(const BarElement& el, const BarBed& bb, const Vec12& u,
   out.segments = bb.state;
 }
 
-// The member stations of a bedded bar WITH the soil reaction inside it: the
-// actual reaction of the converged state (-k u where elastic, the capped
-// plateau, nothing where inactive) is applied to the bar as line loads on
-// fine linear pieces, its fixed-end forces taken off the end forces — the
-// member then stands in equilibrium under its loads AND its soil, and a free
-// end carries no shear (as in ST1: Ty = 0 at the free ends, Ty = 0
-// all along under self weight).
 void recover_bedded_stations(const Model& model, const Assembled& asm_, const CaseLoads& cl,
                              const DofMap& d, const VecX& u_full, const BarBed& bb,
                              const Vec12& u, const std::vector<double>& xs, CaseResult& res) {
@@ -503,7 +442,7 @@ void recover_bedded_stations(const Model& model, const Assembled& asm_, const Ca
   for (std::size_t i = 0; i < bb.subs.size(); ++i) {
     const BedSegment& sg = bb.subs[i];
     const BedSegState& st = bb.state[i];
-    auto reaction = [&](double x) {  // the soil's line force / torque on the bar
+    auto reaction = [&](double x) {
       double v[kBedComps]{};
       for (int c = 0; c < kBedComps; ++c) {
         const std::size_t ci = static_cast<std::size_t>(c);
@@ -548,7 +487,7 @@ void recover_bedded_stations(const Model& model, const Assembled& asm_, const Ca
   recover_bar_stations(model, el, sp, br.end_forces_local, u_local, x, br);
 }
 
-}  // namespace
+}
 
 PseResults solve_static_pse(const Model& model, const SoilZoneMap& soil, const StaticOptions& opt,
                             const PseOptions& pse) {
@@ -567,7 +506,6 @@ PseResults solve_static_pse(const Model& model, const SoilZoneMap& soil, const S
   const DofMap& d = asm_.dofs;
   SpMat K_base = assemble_stiffness(model, asm_);
 
-  // Per-bar working beds, in model bar order (deterministic).
   std::vector<BarBed> beds;
   bool nonlinear_any = false;
   for (std::size_t e = 0; e < model.bars.size(); ++e) {
@@ -590,7 +528,6 @@ PseResults solve_static_pse(const Model& model, const SoilZoneMap& soil, const S
     beds.push_back(std::move(bb));
   }
 
-  // Assemble K for the current active set.
   auto assemble_K = [&]() {
     std::vector<Triplet> trips;
     trips.reserve(beds.size() * 100 + 1);
@@ -604,9 +541,6 @@ PseResults solve_static_pse(const Model& model, const SoilZoneMap& soil, const S
     return SpMat(K_base + Kb);
   };
 
-  // Fold prescribed displacements through the BED part of K as well
-  // (assembly.cpp's fold_prescribed only knows about ke(), which is bed-free
-  // for a zoned bar).
   auto fold_bed_prescribed = [&](CaseLoads& cl) {
     if (cl.prescribed.empty()) return;
     for (const BarBed& bb : beds) {
@@ -630,8 +564,6 @@ PseResults solve_static_pse(const Model& model, const SoilZoneMap& soil, const S
     }
   };
 
-  // Add the capped-segment line forces to the RHS (they are NOT recorded as
-  // span loads: the bed never enters member-force recovery — keta invariant).
   auto add_capped_rhs = [&](VecX& rhs, std::vector<Vec12>* nodal_out) {
     for (std::size_t i = 0; i < beds.size(); ++i) {
       const BarBed& bb = beds[i];
@@ -649,8 +581,6 @@ PseResults solve_static_pse(const Model& model, const SoilZoneMap& soil, const S
     }
   };
 
-  // Reactions: recover_case builds R = K u - F from ke() only, which excludes
-  // the zoned bed and the capped line forces. Correct both terms here.
   auto correct_reactions = [&](CaseResult& r, const VecX& u_full,
                                const std::vector<Vec12>& capped_nodal) {
     VecX corr = VecX::Zero(kDofPerNode * d.n_nodes);
@@ -680,14 +610,6 @@ PseResults solve_static_pse(const Model& model, const SoilZoneMap& soil, const S
   PseResults out;
   FactorCache cache;
 
-  // The exact path: every bedded bar takes the exact beam on elastic
-  // foundation (bef.h) with the moduli of its current states (0 where capped
-  // or lifted), a capped segment's constant reaction is a line load, and the
-  // mean pressure of a sub-segment is the integral of the exact deflection
-  // (8-point Gauss on pieces cut at the loads and no longer than 1/beta) —
-  // the transfer solution the note RDM §6 itself uses, instead of the
-  // Hermite cubic bed. Bars with releases or a CARA VAR kernel keep the
-  // Hermite bed (install_bef rejects them).
   bool exact_ok = pse.exact;
   for (const BarBed& bb : beds) {
     const Bar& b = model.bars[bb.e];
@@ -703,7 +625,6 @@ PseResults solve_static_pse(const Model& model, const SoilZoneMap& soil, const S
         st.state.fill(BedState::Elastic);
         st.r_mean.fill(0.0);
       }
-    // Gauss abscissae of each sub-segment: (x, weight / length, sub index)
     struct Gp {
       double x, w;
       std::size_t i;
@@ -769,16 +690,12 @@ PseResults solve_static_pse(const Model& model, const SoilZoneMap& soil, const S
           auto kk = [&](int c) {
             return st.state[static_cast<std::size_t>(c)] == BedState::Elastic ? sg.k[static_cast<std::size_t>(c)] : 0.0;
           };
-          // contiguous sub-segments of equal moduli are ONE zone of the
-          // exact block (a short piece only degrades its conditioning: the
-          // bed is ~(beta l)^4 of the bending stiffness of a piece)
           const BefZone z{sg.x1, kk(kBedFx), kk(kBedFy), kk(kBedFz), kk(kBedMx)};
           if (!zs.empty() && zs.back().kx == z.kx && zs.back().ky == z.ky && zs.back().kz == z.kz &&
               zs.back().kt == z.kt)
             zs.back().x1 = z.x1;
           else
             zs.push_back(z);
-          // a capped segment: its constant reaction, the soil's force on the bar
           Vec3 q = Vec3::Zero();
           double t = 0;
           for (int c = 0; c < kBedComps; ++c)
@@ -829,7 +746,7 @@ PseResults solve_static_pse(const Model& model, const SoilZoneMap& soil, const S
         break;
       }
     }
-    require(converged, "solve_static_pse: pseudo-plastic soil active set did not converge for "
+    require_converged(converged, "solve_static_pse: pseudo-plastic soil active set did not converge for "
                        "case '" + lc.name + "' in " + std::to_string(pse.max_iterations) +
                            " iterations");
     pcr.iterations = it + 1;
@@ -861,9 +778,6 @@ PseResults solve_static_pse(const Model& model, const SoilZoneMap& soil, const S
       ps.total_torque_local = tt;
       ps.total_force_global = asm_.elements[bb.e].R().transpose() * tot;
       if (!br) continue;
-      // ST1's edition of a zone with a capped part: its mean reaction spread
-      // as the displacement, a secant spring (p.121, Exemple11 bar 35), as
-      // recover_soil does on the Hermite path
       int nz = 0;
       for (const BedSegment& sg : bb.subs) nz = std::max(nz, sg.zone + 1);
       struct Sec {
@@ -905,8 +819,6 @@ PseResults solve_static_pse(const Model& model, const SoilZoneMap& soil, const S
         ps.soil_p.push_back(Vec3(v[kBedFx], v[kBedFy], v[kBedFz]));
         ps.soil_m.push_back(v[kBedMx]);
       }
-      // the bar's own pressure field is the actual reaction (the exact block
-      // only knows the moduli of the current states: 0 where capped)
       for (BarResult& b : pcr.result.bars)
         if (b.bar == bb.id) {
           b.soil_p = ps.soil_p;
@@ -925,12 +837,9 @@ PseResults solve_static_pse(const Model& model, const SoilZoneMap& soil, const S
     pcr.soil.resize(model.bars.size());
     for (std::size_t e = 0; e < model.bars.size(); ++e) pcr.soil[e].bar = model.bars[e].id;
 
-    // Reset the active set for every case (pseudo-plastic soil is history-free
-    // here: each case is solved from the virgin elastic state).
     for (BarBed& bb : beds)
       for (BedSegState& st : bb.state) st.state.fill(BedState::Elastic);
 
-    // Member-load lowering is active-set independent: do it once per case.
     CaseLoads base = lower_case(model, asm_, lc);
     fold_prescribed(model, asm_, base);
 
@@ -967,14 +876,11 @@ PseResults solve_static_pse(const Model& model, const SoilZoneMap& soil, const S
         break;
       }
     }
-    require(converged, "solve_static_pse: pseudo-plastic soil active set did not converge for "
+    require_converged(converged, "solve_static_pse: pseudo-plastic soil active set did not converge for "
                        "case '" + lc.name + "' in " + std::to_string(pse.max_iterations) +
                            " iterations");
     pcr.iterations = it + 1;
 
-    // The converged state may have been reached with a stale K if the LAST
-    // sweep changed nothing; assemble_K/solve above already used it, so the
-    // displacements are consistent with the reported states.
     pcr.result = recover_case(model, asm_, cl, u_free, opt, lc.id, lc.name);
     correct_reactions(pcr.result, u_full, capped_nodal);
     pcr.result.non_superposable = nonlinear_any;
@@ -1019,4 +925,4 @@ PseResults solve_static_pse(const Model& model, const SoilZoneMap& soil, const S
   return out;
 }
 
-}  // namespace keta
+}

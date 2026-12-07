@@ -1,8 +1,10 @@
 #include "keta/statics.h"
+#include "keta/errors.h"
 
 #include <map>
 
 #include <algorithm>
+#include <set>
 #include <array>
 #include <cmath>
 #include <cstdio>
@@ -18,32 +20,21 @@ namespace keta {
 
 namespace {
 
-// Exact load integrals along a bar for station recovery.
-// Sum of distributed + point load components up to abscissa x (component c of
-// the LOCAL force), and their first moment about the cut at x.
 struct SpanIntegrals {
   const BarSpanLoads& sp;
 
-  // Indexed form (many loads on the bar: tendon kinks and segments): the
-  // load is piecewise linear between the sorted segment ends, so prefix
-  // values at those breakpoints (force, moment about the breakpoint, couple)
-  // and sorted point-load prefix sums answer every query in O(log n) instead
-  // of a walk over all the loads — the same integrals, exactly.
   bool indexed = false;
-  std::vector<double> bk;                      // breakpoints, ascending
-  std::vector<std::array<double, 3>> qa_, qs_;  // q_c(s) = qa + qs (s - bk[i]) on [bk[i], bk[i+1]]
-  std::vector<std::array<double, 3>> ma_, ms_;  // couple intensities, same form
-  std::vector<std::array<double, 3>> F0, M0, C0;  // prefix at bk[i]: force, moment about bk[i], couple
-  std::vector<double> pa;                      // point abscissae, ascending
-  std::vector<std::size_t> pord;               // their indices in sp.points
-  std::vector<std::array<double, 3>> pF, pFa, pM;  // prefix sums of F, F a, M (pa[0..k) )
+  std::vector<double> bk;
+  std::vector<std::array<double, 3>> qa_, qs_;
+  std::vector<std::array<double, 3>> ma_, ms_;
+  std::vector<std::array<double, 3>> F0, M0, C0;
+  std::vector<double> pa;
+  std::vector<std::size_t> pord;
+  std::vector<std::array<double, 3>> pF, pFa, pM;
 
   explicit SpanIntegrals(const BarSpanLoads& s) : sp(s) {
-    // The prefix sums hold linear intensities: a parabolic segment takes the
-    // exact walk below.
     if (sp.segs.size() + sp.points.size() < 16 || has_parabolic(sp.segs)) return;
     indexed = true;
-    // points
     std::vector<std::size_t> ord(sp.points.size());
     for (std::size_t i = 0; i < ord.size(); ++i) ord[i] = i;
     std::stable_sort(ord.begin(), ord.end(),
@@ -62,7 +53,6 @@ struct SpanIntegrals {
         pM[k + 1][c] = pM[k][c] + p.M(c);
       }
     }
-    // distributed: breakpoints and the linear load on each interval
     for (const DistSeg& g : sp.segs)
       if (g.b > g.a) {
         bk.push_back(g.a);
@@ -76,8 +66,6 @@ struct SpanIntegrals {
     ma_.assign(m, {0, 0, 0});
     ms_.assign(m, {0, 0, 0});
     if (m >= 2) {
-      // q on [bk_i, bk_i+1] = sum over active segs of qa + sl (s - a); written
-      // as A + sl * s per seg and summed by difference arrays, then shifted
       std::vector<std::array<double, 3>> dA(m, {0, 0, 0}), dS(m, {0, 0, 0}), dmA(m, {0, 0, 0}),
           dmS(m, {0, 0, 0});
       for (const DistSeg& g : sp.segs) {
@@ -118,8 +106,8 @@ struct SpanIntegrals {
       const double h = bk[i + 1] - bk[i];
       for (int c = 0; c < 3; ++c) {
         const double q0 = qa_[i][c], sl = qs_[i][c];
-        const double fi = q0 * h + sl * h * h / 2;              // int q
-        const double mi = q0 * h * h / 2 + sl * h * h * h / 6;  // int q (b - s)
+        const double fi = q0 * h + sl * h * h / 2;
+        const double mi = q0 * h * h / 2 + sl * h * h * h / 6;
         F0[i + 1][c] = F0[i][c] + fi;
         M0[i + 1][c] = M0[i][c] + F0[i][c] * h + mi;
         C0[i + 1][c] = C0[i][c] + ma_[i][c] * h + ms_[i][c] * h * h / 2;
@@ -127,7 +115,6 @@ struct SpanIntegrals {
     }
   }
 
-  // distributed integrals up to x: force, moment about x, couple
   void dist(int c, double x, double* f, double* mo, double* cp) const {
     const std::size_t m = bk.size();
     if (m < 2 || x <= bk[0]) {
@@ -137,9 +124,9 @@ struct SpanIntegrals {
       return;
     }
     std::size_t i = static_cast<std::size_t>(std::upper_bound(bk.begin(), bk.end(), x) - bk.begin()) - 1;
-    if (i >= m - 1) {  // past the last breakpoint: no load beyond
+    if (i >= m - 1) {
       i = m - 1;
-      const double d = x - bk[i];  // beyond the loads: the moment arm only
+      const double d = x - bk[i];
       if (f) *f = F0[i][c];
       if (mo) *mo = M0[i][c] + F0[i][c] * d;
       if (cp) *cp = C0[i][c];
@@ -150,9 +137,6 @@ struct SpanIntegrals {
     if (mo) *mo = M0[i][c] + F0[i][c] * d + q0 * d * d / 2 + sl * d * d * d / 6;
     if (cp) *cp = C0[i][c] + ma_[i][c] * d + ms_[i][c] * d * d / 2;
   }
-  // The cuts of (x0, x1): the abscissae of the point loads `keep` selects
-  // and (with_segs) the ends of the distributed loads strictly inside,
-  // ascending, between x0 and x1 (both included). Indexed: binary searches.
   template <class Keep>
   void cuts(double x0, double x1, Keep keep, bool with_segs, std::vector<double>& out) const {
     out.clear();
@@ -169,7 +153,7 @@ struct SpanIntegrals {
       auto p0 = std::upper_bound(pa.begin(), pa.end(), x0), p1 = std::lower_bound(pa.begin(), pa.end(), x1);
       auto b0 = std::upper_bound(bk.begin(), bk.end(), x0), b1 = std::lower_bound(bk.begin(), bk.end(), x1);
       if (!with_segs) b0 = b1;
-      while (p0 < p1 || b0 < b1) {  // merge, ascending
+      while (p0 < p1 || b0 < b1) {
         const bool take_p = b0 >= b1 || (p0 < p1 && *p0 <= *b0);
         if (take_p) {
           if (keep(sp.points[pord[static_cast<std::size_t>(p0 - pa.begin())]])) out.push_back(*p0);
@@ -183,17 +167,13 @@ struct SpanIntegrals {
     out.push_back(x1);
   }
 
-  // number of sorted points counted at the cut x
   std::size_t npts(double x, bool left_side) const {
     const double tol = 1e-11 * std::max(1.0, std::abs(x));
-    if (left_side)  // a < x - tol
+    if (left_side)
       return static_cast<std::size_t>(std::lower_bound(pa.begin(), pa.end(), x - tol) - pa.begin());
     return static_cast<std::size_t>(std::upper_bound(pa.begin(), pa.end(), x + tol) - pa.begin());
   }
 
-  // a point load at a counts at the cut x (left_side: only strictly before
-  // it). The same abscissa reached by two roundings (the bar's chord length,
-  // a load put on its end node) is ONE point: compared to a relative 1e-11.
   static bool at_or_before(double a, double x, bool left_side) {
     const double tol = 1e-11 * std::max(1.0, std::abs(x));
     return left_side ? a < x - tol : a <= x + tol;
@@ -205,8 +185,6 @@ struct SpanIntegrals {
       dist(c, x, &f, nullptr, nullptr);
       return f + pF[npts(x, left_side)][c];
     }
-    // integral of q_c over [0, x] + point sums (left_side excludes a point
-    // load exactly at x — the value just before the jump)
     double q = 0;
     for (const DistSeg& s : sp.segs) {
       double lo = s.a, hi = std::min(x, s.b);
@@ -214,8 +192,8 @@ struct SpanIntegrals {
       double len = s.b - s.a;
       auto qc = [&](double t) { return s.qa(c) + (s.qb(c) - s.qa(c)) * (len > 0 ? t / len : 0.0); };
       double t0 = lo - s.a, t1 = hi - s.a;
-      q += 0.5 * (qc(t0) + qc(t1)) * (t1 - t0);  // exact for linear q
-      if (s.qc(c) != 0.0 && len > 0) {  // parabolic part 4 qc u (l - u) / l^2
+      q += 0.5 * (qc(t0) + qc(t1)) * (t1 - t0);
+      if (s.qc(c) != 0.0 && len > 0) {
         auto P = [&](double u) { return u * u * (len / 2 - u / 3); };
         q += 4.0 * s.qc(c) / (len * len) * (P(t1) - P(t0));
       }
@@ -225,7 +203,7 @@ struct SpanIntegrals {
     return q;
   }
 
-  double moment(int c, double x) const {  // integral of q_c(s)*(x-s) ds + point sums
+  double moment(int c, double x) const {
     if (indexed) {
       double mo;
       dist(c, x, nullptr, &mo, nullptr);
@@ -238,16 +216,12 @@ struct SpanIntegrals {
       if (hi <= lo) continue;
       double len = s.b - s.a;
       double slope = len > 0 ? (s.qb(c) - s.qa(c)) / len : 0.0;
-      // q(t) = qa + slope*(t - a); integral over [lo, hi] of q(t)(x - t) dt, closed form.
       auto F = [&](double t) {
         double u = t - s.a;
-        // antiderivative of (qa + slope*u)(x - t) dt with t = a + u:
-        // = qa[(x-a)u - u^2/2] + slope[(x-a)u^2/2 - u^3/3]
         return s.qa(c) * ((x - s.a) * u - u * u / 2) + slope * ((x - s.a) * u * u / 2 - u * u * u / 3);
       };
       m += F(hi) - F(lo);
       if (s.qc(c) != 0.0 && len > 0) {
-        // parabolic part: antiderivative of 4 qc u (l - u) (X - u) / l^2, X = x - a
         const double X = x - s.a;
         auto P = [&](double t) {
           const double u = t - s.a;
@@ -261,8 +235,6 @@ struct SpanIntegrals {
     return m;
   }
 
-  // applied point moments M_c with a <= x, plus the distributed moments
-  // integrated up to x (a couple field: no shear)
   double point_moment(int c, double x, bool left_side = false) const {
     if (indexed) {
       double cp;
@@ -283,10 +255,6 @@ struct SpanIntegrals {
   }
 };
 
-// Adaptive 3-point Gauss of a vector integrand on [a, b]: a piece is kept
-// when its two halves agree with it to round-off. A CARA VAR bar's
-// integrands (M / EI(x), T / GJ(x), N / EA(x)) are smooth between the load
-// cuts but not polynomial: no fixed sub-step count is exact.
 template <class F>
 Vec3 adaptive_gauss(const F& f, double a, double b) {
   auto g3 = [&](double u, double v) {
@@ -321,9 +289,6 @@ void recover_stations(const Model& model, const BarElement& el, const BarSpanLoa
   const SectionProps& sec = model.section(b.section).props;
   SpanIntegrals in{sp};
 
-  // Study sections (ST1 ETUDE, see etude.h): when a custom abscissa list is
-  // given for this bar the stations sit exactly there; otherwise the uniform
-  // `stations_per_bar` grid is used, on the bit-identical historical path.
   int n = std::max(1, n_st);
   const bool uniform = custom_x == nullptr || custom_x->empty();
   if (!uniform) {
@@ -342,9 +307,6 @@ void recover_stations(const Model& model, const BarElement& el, const BarSpanLoa
                        : std::min(std::max((*custom_x)[static_cast<std::size_t>(k)], 0.0), L);
     Station& st = out.stations[static_cast<std::size_t>(k)];
     st.x = x;
-    // Both END stations read the member's own end force: a point load sitting
-    // exactly on the start is counted (a <= x), one exactly on the end is not
-    // (it acts on the joint), so neither end reads the value outside the bar.
     const bool end = x >= L;
     st.N = -(f_end(0) + in.force(0, x, end));
     st.Vy = -(f_end(1) + in.force(1, x, end));
@@ -354,9 +316,6 @@ void recover_stations(const Model& model, const BarElement& el, const BarSpanLoa
     st.Mz = -f_end(5) + f_end(1) * x + in.moment(1, x) - in.point_moment(2, x, end);
   }
 
-  // Deflection recovery by double integration of curvature (+ shear angle),
-  // anchored on the END DISPLACEMENTS so released ends recover their true
-  // deflected shape. Axial/twist single integration anchored at end i.
   if (forces_only) return;
   if (b.kind == BarKind::Frame && n >= 2) {
     double EIy = mat.E * sec.Iy, EIz = mat.E * sec.Iz;
@@ -364,9 +323,6 @@ void recover_stations(const Model& model, const BarElement& el, const BarSpanLoa
     double GAy = sec.Avy > 0 ? mat.G() * sec.Avy : 0;
     double GAz = sec.Avz > 0 ? mat.G() * sec.Avz : 0;
     double h_uniform = L / (n - 1);
-    // Variable section (CARA VAR): stiffnesses at x, and each station
-    // interval integrated by a composite Simpson rule of `nsub` sub-steps
-    // (the curvature M / EI(x) is no longer quadratic between stations).
     auto EI_at = [&](int plane, double x) {
       if (!props_at) return plane == 1 ? EIz : EIy;
       SectionProps p = (*props_at)(std::min(std::max(x / L, 0.0), 1.0));
@@ -382,32 +338,13 @@ void recover_stations(const Model& model, const BarElement& el, const BarSpanLoa
       if (!props_at) return EA;
       return mat.E * (*props_at)(std::min(std::max(x / L, 0.0), 1.0)).A;
     };
-    const int nsub = 1;  // a variable section integrates adaptively (adaptive_gauss)
-    // Per-segment Simpson double integration: the bending moment is CONTINUOUS
-    // (only shear jumps), so evaluating the curvature at segment midpoints is
-    // side-unambiguous and the scheme is exact for our piecewise-linear load
-    // vocabulary whenever point loads land on stations.
-    // (`left`: the value just before an applied couple at x — the moment
-    // itself jumps there, so the end of an interval takes its inner side)
-    auto moment_at = [&](int plane, double x, bool left = false) {  // plane 1 = Mz, 2 = My
+    const int nsub = 1;
+    auto moment_at = [&](int plane, double x, bool left = false) {
       if (plane == 1)
         return -f_end(5) + f_end(1) * x + in.moment(1, x) - in.point_moment(2, x, left);
       return -f_end(4) - f_end(2) * x - in.moment(2, x) - in.point_moment(1, x, left);
     };
     auto shear_at = [&](int c, double x, bool left) { return -(f_end(c) + in.force(c, x, left)); };
-    // The imposed-curvature field is linear (kap0 + dkap*x, ST1 DEFOR LIN) and
-    // a concentrated dislocation (DEFOR CON) is its Dirac: a slope jump
-    // -sgn*theta at the kink abscissa, invisible AT its own station
-    // (half-open, like a point load), superposed on the smooth Simpson
-    // integration below.
-    //
-    // SIGN of the imposed-curvature term: the theta_y = -dw/dx flip applies to
-    // the curvature exactly as it does to the moment, so kap sits INSIDE the
-    // sgn factor: v'' = +(Mz/EIz - kz), w'' = -(My/EIy - ky). With -kap in
-    // BOTH planes a single bar's INTERIOR deflections under an imposed
-    // kappa_y would bow OPPOSITE to the nodal solution of the same beam
-    // meshed in two — the f0 lowering, i.e. the nodal convention, is the
-    // authority.
     auto integrate2 = [&](int plane, int c, double kap0, double dkap, double c2kap, double GA, double d0,
                           double dL, double r0, auto kink_of, auto jump_of, auto set,
                           auto set_rot) {
@@ -417,15 +354,8 @@ void recover_stations(const Model& model, const BarElement& el, const BarSpanLoa
       for (int k = 1; k < n; ++k) {
         double x0 = out.stations[static_cast<std::size_t>(k - 1)].x;
         double x1 = out.stations[static_cast<std::size_t>(k)].x;
-        double h = uniform ? h_uniform : (x1 - x0);  // per-segment on custom sections
+        double h = uniform ? h_uniform : (x1 - x0);
         double vk = v[static_cast<std::size_t>(k - 1)], dk = dp[static_cast<std::size_t>(k - 1)];
-        // Exact integration: the interval is split at the transverse point
-        // loads and couples inside it and at the ends of the distributed
-        // loads, so the curvature is a polynomial (cubic: M under a linear
-        // load) on each piece; v(b) = v(a) + (b - a) v'(a) + int (b - s) c(s)
-        // and v'(b) = v'(a) + int c(s) by 3-point Gauss, exact to degree 5
-        // (Simpson was exact only when point loads landed on stations). A
-        // variable section keeps its 16 sub-pieces per interval.
         (void)h;
         std::vector<double> cuts;
         in.cuts(x0, x1, [&](const PointAt& p) { return p.F(c) != 0.0 || p.M(plane == 1 ? 2 : 1) != 0.0; },
@@ -440,12 +370,17 @@ void recover_stations(const Model& model, const BarElement& el, const BarSpanLoa
           const double pa = cuts[q - 1], pb = cuts[q];
           if (pb - pa <= 0) continue;
           if (props_at) {
-            // v(b) = v(a) + (b - a) v'(a) + int (b - s) c(s) + int V / GA
             const Vec3 I = adaptive_gauss(
                 [&](double x) {
-                  const double cg = curv(x);
-                  return Vec3(cg, (pb - x) * cg,
-                              GA > 0 ? shear_at(c, x, false) / GA_at(plane, x, GA) : 0.0);
+                  const SectionProps p = (*props_at)(std::min(std::max(x / L, 0.0), 1.0));
+                  const double EIx = mat.E * (plane == 1 ? p.Iz : p.Iy);
+                  const double cg = sgn * (moment_at(plane, x) / EIx - (kap0 + (dkap + c2kap * x) * x));
+                  double GAx = GA;
+                  if (GA > 0) {
+                    const double Av = plane == 1 ? p.Avy : p.Avz;
+                    GAx = Av > 0 ? mat.G() * Av : GA;
+                  }
+                  return Vec3(cg, (pb - x) * cg, GA > 0 ? shear_at(c, x, false) / GAx : 0.0);
                 },
                 pa, pb);
             vk += (pb - pa) * dk + I(1) + I(2);
@@ -469,21 +404,18 @@ void recover_stations(const Model& model, const BarElement& el, const BarSpanLoa
         }
         v[static_cast<std::size_t>(k)] = vk;
         dp[static_cast<std::size_t>(k)] = dk;
-        for (const KinkAt& kk : sp.kinks) {  // dislocations inside (x0, x1]
+        for (const KinkAt& kk : sp.kinks) {
           double th = kink_of(kk), jv = jump_of(kk);
           if ((th == 0.0 && jv == 0.0) || kk.a <= x0 || kk.a > x1) continue;
           v[static_cast<std::size_t>(k)] += -sgn * th * (x1 - kk.a) + jv;
           dp[static_cast<std::size_t>(k)] += -sgn * th;
         }
       }
-      // Linear correction to anchor on the end displacements.
       double a0 = d0 - v[0];
       double a1 = (dL - (v[static_cast<std::size_t>(n - 1)] + a0)) / L;
       for (int k = 0; k < n; ++k) {
         double x = out.stations[static_cast<std::size_t>(k)].x;
         set(k, v[static_cast<std::size_t>(k)] + a0 + a1 * x);
-        // Section rotation = end rotation + integrated curvature (the shear
-        // angle is not a rotation): theta_z = +v', theta_y = -w' (bending).
         set_rot(k, r0 + sgn * dp[static_cast<std::size_t>(k)]);
       }
     };
@@ -495,16 +427,13 @@ void recover_stations(const Model& model, const BarElement& el, const BarSpanLoa
                [](const KinkAt& kk) { return kk.theta_y; }, [](const KinkAt& kk) { return kk.dvz; },
                [&](int k, double val) { out.stations[static_cast<std::size_t>(k)].defl.z() = val; },
                [&](int k, double val) { out.stations[static_cast<std::size_t>(k)].rot.y() = val; });
-    // Twist: theta_x = theta_i + int T / GJ, T = -(f_end(3) + applied
-    // torques up to x) — quadratic under a distributed torque (Simpson per
-    // piece, split at the point torques), anchored linearly on theta_j.
     const double GJ = mat.G() * sec.J;
     std::vector<double> tw(static_cast<std::size_t>(n), 0.0);
     auto GJ_at = [&](double x) {
       if (!props_at) return GJ;
       return mat.G() * (*props_at)(std::min(std::max(x / L, 0.0), 1.0)).J;
     };
-    if (GJ > 0 && props_at) {  // CARA VAR: int T / GJ(x), adaptive between the point torques
+    if (GJ > 0 && props_at) {
       for (int k = 1; k < n; ++k) {
         const double xa = out.stations[static_cast<std::size_t>(k - 1)].x;
         const double xb = out.stations[static_cast<std::size_t>(k)].x;
@@ -526,7 +455,7 @@ void recover_stations(const Model& model, const BarElement& el, const BarSpanLoa
       }
     }
     if (GJ > 0 && !props_at) {
-      auto curv_x = [&](double x, bool left) {  // theta_x' = T / GJ + imposed twist rate
+      auto curv_x = [&](double x, bool left) {
         return -(f_end(3) + in.point_moment(0, x, left)) / GJ + sp.kappa_x + (sp.dkappa_x + sp.c2kappa_x * x) * x;
       };
       for (int k = 1; k < n; ++k) {
@@ -541,7 +470,7 @@ void recover_stations(const Model& model, const BarElement& el, const BarSpanLoa
             t += (b2 - a) / 6.0 *
                  (curv_x(a, false) + 4.0 * curv_x(0.5 * (a + b2), false) + curv_x(b2, true));
         }
-        for (const KinkAt& kk : sp.kinks)  // twist jumps inside (xa, xb]
+        for (const KinkAt& kk : sp.kinks)
           if (kk.dthx != 0.0 && kk.a > xa && kk.a <= xb) t += kk.dthx;
         tw[static_cast<std::size_t>(k)] = t;
       }
@@ -552,16 +481,13 @@ void recover_stations(const Model& model, const BarElement& el, const BarSpanLoa
       out.stations[static_cast<std::size_t>(k)].rot.x() =
           u_local(3) + tw[static_cast<std::size_t>(k)] + t * tw_err;
     }
-    // Axial: u(x) = u_i + int (N/EA + eps0(x)) + axial gap jumps past their
-    // abscissa (trapezoid; exact for the piecewise-linear N and linear eps0).
-    // (accumulated interval by interval: each interval integrated once)
     double u_run = u_local(0);
     for (int k = 0; k < n; ++k) {
       double u = u_run;
       for (int j = k; j <= k && j >= 1; ++j) {
         double xa = out.stations[static_cast<std::size_t>(j - 1)].x;
         double xb = out.stations[static_cast<std::size_t>(j)].x;
-        if (props_at) {  // N / EA(x): adaptive between the axial point loads
+        if (props_at) {
           std::vector<double> cuts;
           in.cuts(xa, xb, [](const PointAt& p) { return p.F(0) != 0.0; }, true, cuts);
           for (std::size_t q = 1; q < cuts.size(); ++q)
@@ -574,11 +500,6 @@ void recover_stations(const Model& model, const BarElement& el, const BarSpanLoa
                      cuts[q - 1], cuts[q])(0);
           continue;
         }
-        // N / EA piecewise: split at the axial point loads inside the
-        // interval (and at the ends of the distributed loads) and take N
-        // from the inner side of each piece (a point
-        // load AT a station must not leak into the interval before it);
-        // Simpson per piece is exact for the quadratic N of a linear load.
         std::vector<double> cuts;
         in.cuts(xa, xb, [](const PointAt& p) { return p.F(0) != 0.0; }, true, cuts);
         auto strain = [&](double x, bool left) {
@@ -598,7 +519,6 @@ void recover_stations(const Model& model, const BarElement& el, const BarSpanLoa
       out.stations[static_cast<std::size_t>(k)].defl.x() = u;
     }
   } else if (n >= 2) {
-    // Truss: linear interpolation of the end displacements.
     for (int k = 0; k < n; ++k) {
       double t = out.stations[static_cast<std::size_t>(k)].x / L;
       out.stations[static_cast<std::size_t>(k)].defl =
@@ -608,8 +528,6 @@ void recover_stations(const Model& model, const BarElement& el, const BarSpanLoa
     }
   }
 
-  // Soil pressure recovery p = k * u_local(x) (linear interpolation of the
-  // displacement field between end values — meshing-bounded approximation).
   if (b.soil.any() && n >= 1) {
     out.soil_p.resize(static_cast<std::size_t>(n));
     out.soil_m.resize(static_cast<std::size_t>(n));
@@ -624,7 +542,7 @@ void recover_stations(const Model& model, const BarElement& el, const BarSpanLoa
   }
 }
 
-}  // namespace
+}
 
 void recover_bar_stations(const Model& model, const BarElement& el, const BarSpanLoads& sp,
                           const Vec12& f_end, const Vec12& u_local, const std::vector<double>& xs,
@@ -638,18 +556,8 @@ void recover_bar_stations(const Model& model, const BarElement& el, const BarSpa
                    tb && tb->props ? &tb->props : nullptr);
 }
 
-// ---------------- exact constant-N beam-column ----------------
-
 namespace {
 
-// F_m(s) = sum_{j>=0} alpha^j s^(2j+m) / (2j+m)!, m = 0..5: the transfer
-// functions of y'' - alpha y = h — F_0 = C, F_1 = S the homogeneous pair
-// (y(s) = y0 C + y0' S), F_(m+2) the response from rest to h = s^m / m!
-// (F_m' = F_(m-1), F_0' = alpha F_1, F_m - alpha F_(m+2) = s^m / m!).
-// |alpha s^2| <= 4: the series, 17 terms (truncation below 1e-25
-// relative); beyond: cosh/sinh (tension) or cos/sin (compression) and the
-// exact recurrence F_(m+2) = (F_m - s^m/m!) / alpha, whose cancellation is
-// bounded by (m+1)(m+2) / |alpha s^2| < 5 per step.
 std::array<double, 7> bc_transfer(double alpha, double s) {
   static const double inv_fact[7] = {1.0, 1.0, 0.5, 1.0 / 6, 1.0 / 24, 1.0 / 120, 1.0 / 720};
   std::array<double, 7> F{};
@@ -682,11 +590,6 @@ std::array<double, 7> bc_transfer(double alpha, double s) {
   return F;
 }
 
-// March y'' - alpha y = h from (y, y')(0) = (0, yp0) over the pieces
-// [cuts[q-1], cuts[q]] (cuts ascending from 0 to L), h a cubic on each piece,
-// recovered exactly from four interior Chebyshev samples (h is sampled
-// strictly inside a piece, so a jump AT a cut is never straddled). Stations
-// `xs` (ascending, may be null) receive y and y'. Returns (y, y')(L).
 template <class H>
 std::pair<double, double> bc_march(double alpha, double yp0, const std::vector<double>& cuts, H&& h,
                                    const std::vector<double>* xs, std::vector<double>* ys,
@@ -726,7 +629,7 @@ std::pair<double, double> bc_march(double alpha, double yp0, const std::vector<d
       const Eigen::Vector4d d = Vinv * hv;
       double lp = 1.0;
       for (int m = 0; m < 4; ++m) {
-        c[m] = fact[m] * d(m) / lp;  // h^(m)(a+)
+        c[m] = fact[m] * d(m) / lp;
         lp *= l;
       }
     }
@@ -747,7 +650,7 @@ std::pair<double, double> bc_march(double alpha, double yp0, const std::vector<d
 
 struct BcBar {
   double L = 0, EIy = 0, EIz = 0;
-  std::vector<double> cuts;  // 0 .. L, at every point load and segment end
+  std::vector<double> cuts;
 };
 
 BcBar bc_setup(const Model& model, const BarElement& el, const BarSpanLoads& sp, double N) {
@@ -783,9 +686,6 @@ BcBar bc_setup(const Model& model, const BarElement& el, const BarSpanLoads& sp,
   return bc;
 }
 
-// Curvature source h(x) of plane 1 (v, Mz) or 2 (w, My) for the end forces
-// f: h = sgn (M1(x) / EI - kappa(x)), M1 the first-order moment of f and the
-// span loads, sgn = +1 / -1 (theta_y = -w').
 struct BcCurv {
   const SpanIntegrals& in;
   const BarSpanLoads& sp;
@@ -799,7 +699,7 @@ struct BcCurv {
   }
 };
 
-}  // namespace
+}
 
 std::array<double, 7> beam_transfer(double alpha, double s) { return bc_transfer(alpha, s); }
 
@@ -814,7 +714,7 @@ Vec12 beam_column_f0(const Model& model, const BarElement& el, const BarSpanLoad
   for (const PointAt& p : sp.points)
     loaded |= p.F(1) != 0 || p.F(2) != 0 || p.M(1) != 0 || p.M(2) != 0;
   Vec12 f0 = f0_linear;
-  if (!loaded) {  // no bending span load: no bending fixed-end force
+  if (!loaded) {
     for (int c : {1, 2, 4, 5, 7, 8, 10, 11}) f0(c) = 0.0;
     return f0;
   }
@@ -825,21 +725,16 @@ Vec12 beam_column_f0(const Model& model, const BarElement& el, const BarSpanLoad
   const Vec12 zero = Vec12::Zero();
   for (int plane : {1, 2}) {
     const double EI = plane == 1 ? bc.EIz : bc.EIy;
-    const double sgn = plane == 1 ? 1.0 : -1.0;  // also the sign of the shear lever in M1
+    const double sgn = plane == 1 ? 1.0 : -1.0;
     const double alpha = N / EI;
-    // load response from rest at a clamped end i
     const auto yl = bc_march(alpha, 0.0, bc.cuts, [&](double x) { return curv(plane, zero, x); },
                              nullptr, nullptr, nullptr);
-    // end forces at i (moment f_r, shear f_v) closing y(L) = y'(L) = 0:
-    // h += sgn (-f_r + sgn f_v x) / EI
     const std::array<double, 7> F = bc_transfer(alpha, L);
     Eigen::Matrix2d A;
     A << -F[2], sgn * F[3], -F[1], sgn * F[2];
     A *= sgn / EI;
     const Eigen::Vector2d fe = A.fullPivLu().solve(Eigen::Vector2d(-yl.first, -yl.second));
     const int iv = plane, ir = plane == 1 ? 5 : 4, jv = iv + 6, jr = ir + 6;
-    // f0 = -(end forces of the clamped member); end j by equilibrium of the
-    // increments over the linear f0 (same loads, the clamped chord is still)
     const double d_v = -fe(1) - f0_linear(iv), d_r = -fe(0) - f0_linear(ir);
     f0(iv) = f0_linear(iv) + d_v;
     f0(ir) = f0_linear(ir) + d_r;
@@ -861,7 +756,6 @@ void recover_beam_column(const Model& model, const BarElement& el, const BarSpan
     if (it != opt.stations_abs->end() && !it->second.empty()) custom_x = &it->second;
   }
   if (opt.stations_per_bar <= 0 && !custom_x) return;
-  // first-order station fields of the exact end forces (N, V, T, axial, twist)
   recover_stations(model, el, sp, br.end_forces_local, u_local, opt.stations_per_bar, br, custom_x,
                    nullptr, opt.forces_only);
   if (el.bar().kind != BarKind::Frame) return;
@@ -880,13 +774,13 @@ void recover_beam_column(const Model& model, const BarElement& el, const BarSpan
     for (std::size_t k = 0; k < br.stations.size(); ++k) {
       Station& st = br.stations[k];
       if (plane == 1) {
-        st.Mz += N * ys[k];  // M = M1 + N v (v counted from end i)
+        st.Mz += N * ys[k];
         if (!opt.forces_only) {
           st.defl.y() = u_local(1) + ys[k];
           st.rot.z() = yps[k];
         }
       } else {
-        st.My -= N * ys[k];  // M = M1 - N w (theta_y = -w')
+        st.My -= N * ys[k];
         if (!opt.forces_only) {
           st.defl.z() = u_local(2) + ys[k];
           st.rot.y() = -yps[k];
@@ -905,7 +799,6 @@ CaseResult recover_case(const Model& model, const Assembled& asm_, const CaseLoa
   r.id = id;
   r.name = name;
 
-  // Full displacement vector: free + prescribed + zeros.
   VecX u_full = VecX::Zero(kDofPerNode * nn);
   const bool has_u0 = cl.link_u0.size() > 0;
   for (int f = 0; f < kDofPerNode * nn; ++f) {
@@ -918,11 +811,9 @@ CaseResult recover_case(const Model& model, const Assembled& asm_, const CaseLoa
   for (int ni = 0; ni < nn; ++ni)
     for (int c = 0; c < 6; ++c) r.node_disp[static_cast<std::size_t>(ni)](c) = u_full(d.full(ni, c));
 
-  // Internal nodal force accumulation (for reactions).
   VecX fint = VecX::Zero(kDofPerNode * nn);
 
   r.bars.resize(asm_.elements.size());
-  // per bar: K_e u_e for the reactions (summed below, in bar order)
   std::vector<Vec12> f_nodal_of(asm_.elements.size(), Vec12::Zero());
   auto recover_bar = [&](std::size_t e) {
     const BarElement& el = asm_.elements[e];
@@ -937,12 +828,7 @@ CaseResult recover_case(const Model& model, const Assembled& asm_, const CaseLoa
       u_nodal(c) = u_full(d.full(ni, c));
       u_nodal(6 + c) = u_full(d.full(nj, c));
     }
-    // Reactions use R = K u - F: accumulate K u (below); the applied vector
-    // (nodal + equivalent span loads) is subtracted once via cl.nodal_full.
     f_nodal_of[e] = bar_ke_assembled(model, el) * u_nodal;
-    // Member forces: pure member matrices, releases re-injected, soil excluded.
-    // ST1 CARA VAR: the tapered member block replaces the prismatic one (a
-    // tapered bar carries no release, so u_local is simply T u_nodal).
     Vec12 u_local = el.local_displacements(u_nodal, cl.f0[e]);
     const TaperedBar* tb = model.tapered_of(b.id);
     br.end_forces_local = tb ? Vec12(tb->ke * u_local - cl.f0[e])
@@ -953,7 +839,6 @@ CaseResult recover_case(const Model& model, const Assembled& asm_, const CaseLoa
       if (it != opt.stations_abs->end() && !it->second.empty()) custom_x = &it->second;
     }
     if (tb && tb->recover && (opt.stations_per_bar > 0 || custom_x)) {
-      // Custom member block (bef.h): its own exact station recovery.
       std::vector<double> xs;
       if (custom_x) {
         xs = *custom_x;
@@ -968,12 +853,10 @@ CaseResult recover_case(const Model& model, const Assembled& asm_, const CaseLoa
                        br, custom_x, tb && tb->props ? &tb->props : nullptr, opt.forces_only);
     }
   };
-  // (a few bars already pay: a staged deck's bars carry many stations and
-  // hundreds of creep and tendon loads each, ~70 us of recovery a bar)
   if (opt.bar_threads == 1 || asm_.elements.size() < 4) {
     for (std::size_t e = 0; e < asm_.elements.size(); ++e) recover_bar(e);
   } else {
-    if (!model.bars.empty()) (void)model.node_index(model.bars.front().ni);  // id index built before the workers read it
+    if (!model.bars.empty()) (void)model.node_index(model.bars.front().ni);
     parallel_for(asm_.elements.size(), opt.bar_threads, recover_bar);
   }
   for (std::size_t e = 0; e < asm_.elements.size(); ++e) {
@@ -987,9 +870,6 @@ CaseResult recover_case(const Model& model, const Assembled& asm_, const CaseLoa
     }
   }
 
-  // Facet shells: internal force accumulation (for reactions) + centroid
-  // resultant recovery, SUBTRACTING the thermal initial strains so a free
-  // thermal expansion reads exactly zero.
   r.shells.resize(asm_.shells.size());
   for (std::size_t s = 0; s < asm_.shells.size(); ++s) {
     const ShellElem& se = asm_.shells[s];
@@ -1009,8 +889,6 @@ CaseResult recover_case(const Model& model, const Assembled& asm_, const CaseLoa
     sr.r = se.el.recover(u18 - rec.dstar, rec.eps0, rec.kappa0);
   }
 
-  // Continuum elements: internal forces for the reactions (stresses by
-  // continuum_stress)
   for (const ContinuumKernel& k : asm_.continua) {
     const int n = static_cast<int>(k.nodes.size());
     VecX ue(k.dim * n);
@@ -1021,7 +899,6 @@ CaseResult recover_case(const Model& model, const Assembled& asm_, const CaseLoa
       for (int a = 0; a < k.dim; ++a) fint(d.full(k.nodes[static_cast<std::size_t>(i)], a)) += fe(k.dim * i + a);
   }
 
-  // Elastic links: their nodal forces (reactions) and link-frame results.
   r.links.reserve(asm_.links.size());
   for (const LinkElem& e : asm_.links) {
     Vec12 u12;
@@ -1040,17 +917,14 @@ CaseResult recover_case(const Model& model, const Assembled& asm_, const CaseLoa
     lr.force = e.k * lr.deformation;
     r.links.push_back(lr);
   }
-  // General constraints and skew supports: their multipliers from the
-  // unbalanced forces K u - F on the free DOFs they touch (least squares on
-  // the constraint gradients: exact when those DOFs carry no rigid link).
   if (!model.constraints.empty() || !model.skew_supports.empty()) {
-    std::vector<std::vector<std::pair<int, double>>> grads;  // per multiplier: (full dof, coef)
+    std::vector<std::vector<std::pair<int, double>>> grads;
     for (const Constraint& c : model.constraints) {
       std::vector<std::pair<int, double>> g;
       for (const ConstraintTerm& t : c.terms) g.emplace_back(d.full(model.node_index(t.node), t.comp), t.coef);
       grads.push_back(g);
     }
-    std::vector<std::pair<std::size_t, int>> skew_cols;  // (skew index, local comp)
+    std::vector<std::pair<std::size_t, int>> skew_cols;
     for (std::size_t k = 0; k < model.skew_supports.size(); ++k) {
       const SkewSupport& sk = model.skew_supports[k];
       const int ni = model.node_index(sk.node);
@@ -1085,19 +959,15 @@ CaseResult recover_case(const Model& model, const Assembled& asm_, const CaseLoa
       sr.global.segment<3>(c < 3 ? 0 : 3) += m * model.skew_supports[k].axes.row(c % 3).transpose();
     }
   }
-  // Rigid links: the unbalanced force of each slave DOF (its elements'
-  // K u minus its applied load) is the constraint force the link carries to
-  // the DOFs of its expression — supported masters report it as reaction.
   for (const LinkReduction::Expr& e : asm_.red.slaves) {
     const double lam = fint(e.slave) - cl.nodal_full(e.slave);
     for (const auto& [k, c] : e.terms) fint(k) += c * lam;
     fint(e.slave) -= lam;
   }
 
-  // Reactions R = K u - F at supported nodes (declaration order, deduped).
   std::vector<Id> seen;
   for (const Support& s : model.supports) {
-    if (s.implicit) continue;  // modelling restraint: no reaction reported
+    if (s.implicit) continue;
     bool dup = false;
     for (Id x : seen)
       if (x == s.node) dup = true;
@@ -1113,23 +983,97 @@ CaseResult recover_case(const Model& model, const Assembled& asm_, const CaseLoa
 }
 
 namespace {
-// A mechanism whose pivot cancels only to round-off (aligned hinges, a bar
-// chain free to rotate) passes the zero-pivot test of the factorization and
-// returns huge displacements of either sign. Linear statics refuses it by
-// the ratio of each pivot to the diagonal term it eliminates
-// (FactorCache::min_pivot_ratio): round-off leaves ratios near 1e-16, a sound
-// model, however contrasted its stiffnesses, ratios far above the threshold.
 constexpr double kMechanismPivotRatio = 1e-13;
-void require_no_mechanism(const FactorCache& cache) {
+thread_local bool g_tolerate_mechanisms = false;
+thread_local const std::function<void(const std::string&)>* g_mechanism_report = nullptr;
+using EquationDof = std::function<std::optional<std::pair<Id, int>>(Eigen::Index)>;
+struct MechanismAt {
+  std::string text;
+  std::optional<Id> node;
+  std::optional<int> dof;
+};
+std::string equation_text(const std::optional<std::pair<Id, int>>& w, Eigen::Index eq) {
+  static const char* const comp[6] = {"DX", "DY", "DZ", "RX", "RY", "RZ"};
+  if (!w) return "equation " + std::to_string(eq);
+  return "node " + std::to_string(w->first) + " " + comp[w->second];
+}
+MechanismAt mechanism_at(const FactorCache& cache, const EquationDof& where) {
+  if (cache.reduced() || !where) return {};
+  const auto [r, eq] = cache.weakest_pivot();
+  (void)r;
+  if (eq < 0) return {};
+  const auto w = where(eq);
+  return {" — probable mechanism at " + equation_text(w, eq), w ? std::optional<Id>(w->first) : std::nullopt,
+          w ? std::optional<int>(w->second) : std::nullopt};
+}
+void require_no_mechanism(const FactorCache& cache, const EquationDof& where) {
   const double r = cache.min_pivot_ratio();
   if (r < kMechanismPivotRatio) {
     char buf[32];
     std::snprintf(buf, sizeof buf, "%.1e", r);
-    fail(std::string("solver: singular stiffness (pivot ") + buf +
-         " of its diagonal term) — the model contains a mechanism, or stiffnesses more than 1e13 apart");
+    const MechanismAt at = mechanism_at(cache, where);
+    fail_mechanism(std::string("solver: singular stiffness (pivot ") + buf +
+                       " of its diagonal term) — the model contains a mechanism, or stiffnesses more than 1e13 apart" +
+                       at.text,
+                   at.node, at.dof);
   }
 }
-}  // namespace
+
+void factorize_checked(FactorCache& cache, SpMat& K, const EquationDof& where) {
+  if (!g_tolerate_mechanisms) {
+    try {
+      cache.factorize(K);
+    } catch (const Error& e) {
+      const MechanismAt at = mechanism_at(cache, where);
+      if (at.text.empty()) throw;
+      fail_mechanism(e.what() + at.text, at.node, at.dof);
+    }
+    require_no_mechanism(cache, where);
+    return;
+  }
+  double big = 0.0;
+  for (Eigen::Index k = 0; k < K.rows(); ++k) big = std::max(big, std::fabs(K.coeff(k, k)));
+  for (int pass = 0;; ++pass) {
+    bool failed = false;
+    try {
+      cache.factorize(K);
+    } catch (const Error&) {
+      if (cache.reduced()) throw;
+      failed = true;
+    }
+    const auto [r, eq] = cache.weakest_pivot();
+    if (!failed && r >= kMechanismPivotRatio) return;
+    if (eq < 0 || cache.reduced() || pass >= 64) {
+      if (failed) fail_mechanism("solver: singular stiffness (zero pivot) — the model contains a mechanism");
+      if (g_mechanism_report)
+        (*g_mechanism_report)("solver: mechanism left free (rigid links or too many mechanisms): its displacements "
+                           "are meaningless if it is loaded");
+      return;
+    }
+    K.coeffRef(eq, eq) += 1e8 * (big > 0 ? big : 1.0);
+    if (g_mechanism_report)
+      (*g_mechanism_report)("solver: mechanism held at " + equation_text(where ? where(eq) : std::nullopt, eq) +
+                         " (the original (v4.24) solves it: unloaded it stays still, loaded its displacements are meaningless)");
+  }
+}
+
+std::optional<std::pair<Id, int>> dof_of(const Model& model, const DofMap& dofs, Eigen::Index eq) {
+  for (int n = 0; n < dofs.n_nodes; ++n)
+    for (int c = 0; c < 6; ++c)
+      if (dofs.free_of(n, c) == eq) return std::make_pair(model.nodes[static_cast<std::size_t>(n)].id, c);
+  return std::nullopt;
+}
+}
+
+ToleratedMechanisms::ToleratedMechanisms(std::function<void(const std::string&)> report)
+    : report_(std::move(report)), previous_(g_mechanism_report), was_active_(g_tolerate_mechanisms) {
+  g_tolerate_mechanisms = true;
+  g_mechanism_report = report_ ? &report_ : nullptr;
+}
+ToleratedMechanisms::~ToleratedMechanisms() {
+  g_tolerate_mechanisms = was_active_;
+  g_mechanism_report = previous_;
+}
 
 StaticContext StaticContext::build(const Model& model, bool links_supported) {
   StaticContext ctx;
@@ -1137,8 +1081,7 @@ StaticContext StaticContext::build(const Model& model, bool links_supported) {
   ctx.asm_ = assemble_elements(model, links_supported);
   ctx.K = assemble_stiffness(model, ctx.asm_);
   if (ctx.asm_.red.active) ctx.cache.set_reduction(ctx.asm_.red.T);
-  ctx.cache.factorize(ctx.K);
-  require_no_mechanism(ctx.cache);
+  factorize_checked(ctx.cache, ctx.K, [&](Eigen::Index eq) { return dof_of(model, ctx.asm_.dofs, eq); });
   return ctx;
 }
 
@@ -1158,8 +1101,6 @@ CaseResult StaticContext::solve_case(const LoadCase& lc, const StaticOptions& op
 
 namespace {
 
-// Any unilateral support: per-DOF one-sided (uplift) OR an ST1 DECOL
-// all-or-nothing switch. Both take the active-set path below.
 bool has_unilateral(const Model& model) {
   for (const Support& s : model.supports)
     for (int c = 0; c < 6; ++c)
@@ -1167,25 +1108,27 @@ bool has_unilateral(const Model& model) {
   return has_decol(model);
 }
 
-// Active-set solve for unilateral supports until the Kuhn-Tucker conditions
-// hold. Two independent flavours, per load case, non-superposable:
-//   * per-DOF `oneside`: only the offending DOF is released / re-engaged;
-//   * ST1 `DECOL` (manual p. 47, p. 49): the criterion bears on ONE global
-//     axis (decol_axis) and, when it is met, EVERY DOF of that support is
-//     released; the support re-engages when its displacement on that axis
-//     would push back into the support.
 CaseResult solve_case_uplift(const Model& model, const LoadCase& lc, const StaticOptions& opt) {
-  // engaged[i][c] tracks whether one-sided DOF (support i, comp c) is active.
   std::vector<std::array<bool, 6>> engaged(model.supports.size());
   for (auto& a : engaged) a.fill(true);
-  // engaged_sup[i] tracks whether the whole DECOL support i is still glued.
   std::vector<char> engaged_sup(model.supports.size(), 1);
-  // capped[i][c]: the sign (+-1) of the reaction a capped DOF yielded under,
-  // 0 while it holds: released, the support then pushes with
-  // exactly capped x cap.
   std::vector<std::array<int, 6>> capped(model.supports.size());
   for (auto& a : capped) a.fill(0);
-  int cap = 3 * static_cast<int>(model.supports.size()) * 6 + 10;
+  int cap = opt.uplift_max_iterations > 0 ? opt.uplift_max_iterations
+                                           : 3 * static_cast<int>(model.supports.size()) * 6 + 10;
+  int last_changes = 0;
+
+  std::set<std::pair<Id, int>> blocked_orig;
+  for (const Support& s : model.supports)
+    for (int c = 0; c < 6; ++c)
+      if (s.fixed[static_cast<std::size_t>(c)]) blocked_orig.insert({s.node, c});
+  auto prescribed = [&](Id node, int c) {
+    double v = 0;
+    for (const Load& l : lc.loads)
+      if (l.kind == Load::Kind::SupportDisp && l.node == node && l.disp[static_cast<std::size_t>(c)])
+        v += *l.disp[static_cast<std::size_t>(c)];
+    return v;
+  };
 
   CaseResult result;
   for (int it = 0; it < cap; ++it) {
@@ -1203,7 +1146,6 @@ CaseResult solve_case_uplift(const Model& model, const LoadCase& lc, const Stati
     for (std::size_t i = 0; i < work.supports.size(); ++i) {
       Support& s = work.supports[i];
       if (s.decol_axis >= 0 && !engaged_sup[i]) {
-        // Separated: the whole support vanishes this iteration.
         s.fixed.fill(false);
         s.spring.fill(0.0);
         s.spring6.reset();
@@ -1220,16 +1162,26 @@ CaseResult solve_case_uplift(const Model& model, const LoadCase& lc, const Stati
           s.spring[static_cast<std::size_t>(c)] = 0;
         }
       }
-      s.oneside = {};      // the working model is bilateral
+      s.oneside = {};
       s.cap = {};
       s.decol_axis = -1;
     }
-    // Drop supports left with no active DOF (fully released this iteration).
     std::erase_if(work.supports, [](const Support& s) { return !s.any(); });
+    {
+      std::set<std::pair<Id, int>> blocked_now;
+      for (const Support& s : work.supports)
+        for (int c = 0; c < 6; ++c)
+          if (s.fixed[static_cast<std::size_t>(c)]) blocked_now.insert({s.node, c});
+      for (Load& l : wlc.loads) {
+        if (l.kind != Load::Kind::SupportDisp) continue;
+        for (int c = 0; c < 6; ++c)
+          if (l.disp[static_cast<std::size_t>(c)] && blocked_orig.count({l.node, c}) &&
+              !blocked_now.count({l.node, c}))
+            l.disp[static_cast<std::size_t>(c)].reset();
+      }
+    }
     StaticContext ctx = StaticContext::build(work);
     CaseResult r = ctx.solve_case(wlc, opt);
-    // node -> its LAST entry in r.reactions (what a scan of the list keeping
-    // the last match reads), O(1) per support instead of O(reactions)
     std::unordered_map<Id, std::size_t> reaction_of;
     for (std::size_t k = 0; k < r.reactions.size(); ++k) reaction_of[r.reactions[k].node] = k;
     auto reaction_at = [&](Id node, int c) {
@@ -1237,29 +1189,26 @@ CaseResult solve_case_uplift(const Model& model, const LoadCase& lc, const Stati
       return it == reaction_of.end() ? 0.0 : r.reactions[it->second].R(c);
     };
 
-    bool changed = false;
+    int changes = 0;
     for (std::size_t i = 0; i < model.supports.size(); ++i) {
       const Support& s = model.supports[i];
       int ni = model.node_index(s.node);
       if (s.decol_axis >= 0) {
         int ax = s.decol_axis, side = s.decol_sign;
         if (engaged_sup[i]) {
-          // Glued while the reaction on the DECOL axis keeps the admissible
-          // sign (POS: R >= 0). One offending component releases everything.
           const double R = reaction_at(s.node, ax);
           if (R * side < -1e-9 * (1.0 + std::fabs(R))) {
             engaged_sup[i] = 0;
-            changed = true;
+            ++changes;
           }
         } else {
-          // Separated: re-glue as soon as the node would penetrate again.
-          double u = r.node_disp[static_cast<std::size_t>(ni)](ax);
+          double u = r.node_disp[static_cast<std::size_t>(ni)](ax) - prescribed(s.node, ax);
           if (u * side < -1e-12) {
             engaged_sup[i] = 1;
-            changed = true;
+            ++changes;
           }
         }
-        continue;  // DECOL and per-DOF oneside are mutually exclusive (validate)
+        continue;
       }
       for (int c = 0; c < 6; ++c) {
         int side = s.oneside[static_cast<std::size_t>(c)];
@@ -1267,44 +1216,34 @@ CaseResult solve_case_uplift(const Model& model, const LoadCase& lc, const Stati
         if (side == 0 && cp == 0) continue;
         int& yc = capped[i][static_cast<std::size_t>(c)];
         if (yc != 0) {
-          // Yielded: the node must keep moving INTO the support (the slip
-          // has the sign of the penetration, opposite to the reaction's
-          // push); else it holds again.
           double u = r.node_disp[static_cast<std::size_t>(ni)](c);
           if (u * yc > 1e-12) {
             yc = 0;
-            changed = true;
+            ++changes;
           }
         } else if (engaged[i][static_cast<std::size_t>(c)]) {
-          // Reaction must have the admissible sign, and stay below the cap.
           const double R = reaction_at(s.node, c);
           if (side != 0 && R * side < -1e-9 * (1.0 + std::fabs(R))) {
             engaged[i][static_cast<std::size_t>(c)] = false;
-            changed = true;
+            ++changes;
           } else if (cp > 0 && std::fabs(R) > cp * (1 + 1e-12)) {
             yc = R > 0 ? 1 : -1;
-            changed = true;
+            ++changes;
           }
         } else {
-          // Released DOF must not penetrate: displacement moves away from support.
           double u = r.node_disp[static_cast<std::size_t>(ni)](c);
           if (u * side < -1e-12) {
             engaged[i][static_cast<std::size_t>(c)] = true;
-            changed = true;
+            ++changes;
           }
         }
       }
     }
-    if (!changed) {
+    last_changes = changes;
+    if (changes == 0) {
       r.non_superposable = true;
-      // A support whose DOFs are ALL released disappears from the working
-      // model, hence from `recover_case`'s reaction list. Restore a zero entry
-      // so the reported list always mirrors the user's support declaration
-      // order — a separated support simply carries no reaction (every
-      // component, moments included, is exactly zero).
       std::vector<Reaction> full;
       std::unordered_set<Id> seen;
-      // the supports of each node, in declaration order
       std::unordered_map<Id, std::vector<std::size_t>> supports_of;
       for (std::size_t q = 0; q < model.supports.size(); ++q) supports_of[model.supports[q].node].push_back(q);
       for (const Support& s : model.supports) {
@@ -1312,7 +1251,6 @@ CaseResult solve_case_uplift(const Model& model, const LoadCase& lc, const Stati
         Reaction rea;
         rea.node = s.node;
         if (auto it = reaction_of.find(s.node); it != reaction_of.end()) rea.R = r.reactions[it->second].R;
-        // a yielded component carries exactly its cap
         for (std::size_t q : supports_of[s.node])
           for (int c = 0; c < 6; ++c)
             if (capped[q][static_cast<std::size_t>(c)] != 0)
@@ -1324,18 +1262,17 @@ CaseResult solve_case_uplift(const Model& model, const LoadCase& lc, const Stati
     }
     result = r;
   }
-  fail("uplift: active-set iteration did not converge for case '" + lc.name + "'");
+  fail_convergence("uplift: active-set iteration did not converge for case '" + lc.name + "'", cap, std::nullopt,
+                   std::nullopt,
+                   ConvergenceCriterion{"support states changed by the last iteration", double(last_changes), "-"});
 }
 
-}  // namespace
+}
 
 StaticResults solve_static_cached(const Model& model, const StaticOptions& opt,
                                   FactorCache& cache) {
   hooks_check(opt.hooks);
   model.validate();
-  // A uniform Winkler bed is solved exactly (bef.h) on a working copy: the
-  // Hermite bed of the element is an approximation whose station forces
-  // also leave out the soil reaction.
   if (opt.exact_soil_beds && std::any_of(model.bars.begin(), model.bars.end(),
                                          [&](const Bar& b) { return exact_bed_applies(model, b); })) {
     Model exact = model;
@@ -1349,7 +1286,6 @@ StaticResults solve_static_cached(const Model& model, const StaticOptions& opt,
       hooks_check(opt.hooks);
       out.cases.push_back(solve_case_uplift(model, lc, opt));
     }
-    // Combinations over non-superposable uplift results are rejected.
     require(model.combos.empty(),
             "uplift supports: results are non-superposable, combinations are not allowed");
     return out;
@@ -1365,10 +1301,8 @@ StaticResults solve_static_cached(const Model& model, const StaticOptions& opt,
     cache.set_reduction(asm_.red.T);
   else if (cache.reduced())
     cache.set_reduction(SpMat());
-  cache.factorize(K);
-  require_no_mechanism(cache);
+  factorize_checked(cache, K, [&](Eigen::Index eq) { return dof_of(model, asm_.dofs, eq); });
 
-  // Lower all cases, multi-RHS solve.
   std::vector<CaseLoads> lowered;
   lowered.reserve(model.cases.size());
   MatX rhs(asm_.dofs.n_free, static_cast<Eigen::Index>(model.cases.size()));
@@ -1381,13 +1315,6 @@ StaticResults solve_static_cached(const Model& model, const StaticOptions& opt,
   MatX U;
   if (!model.cases.empty()) U = cache.solve(rhs);
 
-  // Per-case recovery, optionally parallel (StaticOptions::threads): every
-  // case writes its own pre-allocated slot, `recover_case` is a pure function
-  // of (model, asm_, lowered[i], U.col(i)) — bit-determinism by construction,
-  // the thread count and scheduling cannot change a single ULP. The model's
-  // lazy id index is already built (validate + lower_case above), so the
-  // workers only READ shared state. The Eigen multi-RHS solve above stays
-  // sequential (already vectorized).
   hooks_check(opt.hooks);
   hooks_report(opt.hooks, 0.8, "case recovery");
   out.cases.resize(model.cases.size());
@@ -1416,7 +1343,7 @@ StaticResults solve_static_cached(const Model& model, const StaticOptions& opt,
         }
       });
     for (std::thread& th : pool) th.join();
-    for (const std::exception_ptr& e : errs)  // lowest failing case index wins
+    for (const std::exception_ptr& e : errs)
       if (e) std::rethrow_exception(e);
   }
 
@@ -1448,7 +1375,6 @@ CaseResult combine_results(const std::vector<const CaseResult*>& sources,
   CaseResult r = *sources[0];
   r.id = id;
   r.name = name;
-  // zero all numeric fields, then accumulate
   for (auto& nd : r.node_disp) nd.setZero();
   for (auto& re : r.reactions) re.R.setZero();
   for (auto& br : r.bars) {
@@ -1474,10 +1400,6 @@ CaseResult combine_results(const std::vector<const CaseResult*>& sources,
   for (std::size_t s = 0; s < sources.size(); ++s) {
     const CaseResult& c = *sources[s];
     double f = factors[s];
-    // The reactions are checked too: the loop below indexes `c.reactions` with
-    // `r.reactions`'s range, so a shorter source would read out of bounds
-    // instead of reporting a typed mismatch (a staged model whose active
-    // support set changed between the two results).
     require(c.node_disp.size() == r.node_disp.size() && c.bars.size() == r.bars.size() &&
                 c.reactions.size() == r.reactions.size() && c.shells.size() == r.shells.size() &&
                 c.links.size() == r.links.size(),
@@ -1515,7 +1437,6 @@ CaseResult combine_results(const std::vector<const CaseResult*>& sources,
         r.bars[i].soil_m[k] += f * c.bars[i].soil_m[k];
       }
     }
-    // Facet shells: only the EIGHT tensor components superpose linearly.
     for (std::size_t i = 0; i < r.shells.size(); ++i) {
       ShellResultants& a = r.shells[i].r;
       const ShellResultants& b = c.shells[i].r;
@@ -1529,8 +1450,6 @@ CaseResult combine_results(const std::vector<const CaseResult*>& sources,
       a.qy += f * b.qy;
     }
   }
-  // Principal values are NOT linear in the sources: recompute them from the
-  // combined tensor (combining m1/m2 directly is the classic wrong answer).
   for (auto& sh : r.shells) sh.r.recompute_principals();
   return r;
 }
@@ -1538,7 +1457,7 @@ CaseResult combine_results(const std::vector<const CaseResult*>& sources,
 std::vector<double> axial_field(const CaseResult& r) {
   std::vector<double> N(r.bars.size(), 0.0);
   for (std::size_t i = 0; i < r.bars.size(); ++i)
-    N[i] = -r.bars[i].end_forces_local(0);  // N at origin, tension-positive
+    N[i] = 0.5 * (r.bars[i].end_forces_local(6) - r.bars[i].end_forces_local(0));
   return N;
 }
 
@@ -1565,7 +1484,6 @@ std::vector<StressAtPoint> station_stresses(const Model& model, const Bar& bar,
     if (p.Avy > 0) tau += sp.tau_factor_y * st.Vy / p.Avy;
     if (p.Avz > 0) tau += sp.tau_factor_z * st.Vz / p.Avz;
     if (p.J > 0) {
-      // St-Venant torsion shear estimate at the outline: tau_t = T r / J
       double rr = std::hypot(sp.y, sp.z);
       tau += st.T * rr / p.J;
     }
@@ -1576,4 +1494,4 @@ std::vector<StressAtPoint> station_stresses(const Model& model, const Bar& bar,
   return out;
 }
 
-}  // namespace keta
+}

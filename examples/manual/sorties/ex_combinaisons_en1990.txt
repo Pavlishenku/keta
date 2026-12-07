@@ -1,7 +1,7 @@
-combination 1: reaction at A =    92.25 kN
-combination 2: reaction at A =    74.75 kN
-combination 3: reaction at A =    77.81 kN
-combination 4: reaction at A =    60.31 kN
-combination 5: reaction at A =    50.00 kN
+combination 1 (ULS lead gr1a Gsup): reaction at A =    92.25 kN
+combination 2 (ULS lead gr1a Ginf): reaction at A =    74.75 kN
+combination 3 (ULS lead wind Gsup): reaction at A =    77.81 kN
+combination 4 (ULS lead wind Ginf): reaction at A =    60.31 kN
+combination 5 (SLS qp): reaction at A =    50.00 kN
 ULS envelope of My at midspan: [-230.62; -150.78] kN.m
-maximum reaction 92.25 kN (combination 1), concomitant My = -230.62 kN.m
+maximum reaction 92.25 kN (ULS lead gr1a Gsup), concomitant My = -230.62 kN.m

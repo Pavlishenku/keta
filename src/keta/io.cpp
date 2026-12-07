@@ -1,5 +1,7 @@
 #include "keta/io.h"
 
+#include "keta/tapered.h"
+
 #include <fstream>
 #include <sstream>
 
@@ -12,7 +14,45 @@ Vec3 to_vec3(const json::Value& a) {
   require(arr.size() == 3, "json: expected a 3-vector");
   return Vec3(arr[0].as_number(), arr[1].as_number(), arr[2].as_number());
 }
-}  // namespace
+json::Value props_json(const SectionProps& p) {
+  json::Value o = json::Value::object();
+  o.set("A", p.A);
+  o.set("Avy", p.Avy);
+  o.set("Avz", p.Avz);
+  o.set("Iy", p.Iy);
+  o.set("Iz", p.Iz);
+  o.set("J", p.J);
+  o.set("Wely", p.Wely);
+  o.set("Welz", p.Welz);
+  o.set("Wply", p.Wply);
+  o.set("Wplz", p.Wplz);
+  o.set("Ip", p.Ip);
+  o.set("Iw", p.Iw);
+  o.set("beta_x", p.beta_x);
+  o.set("ysc", p.ysc);
+  o.set("zsc", p.zsc);
+  return o;
+}
+SectionProps props_of(const json::Value& o) {
+  SectionProps p;
+  p.A = o.at("A").as_number();
+  p.Avy = o.num_or("Avy", 0);
+  p.Avz = o.num_or("Avz", 0);
+  p.Iy = o.num_or("Iy", 0);
+  p.Iz = o.num_or("Iz", 0);
+  p.J = o.num_or("J", 0);
+  p.Wely = o.num_or("Wely", 0);
+  p.Welz = o.num_or("Welz", 0);
+  p.Wply = o.num_or("Wply", 0);
+  p.Wplz = o.num_or("Wplz", 0);
+  p.Ip = o.num_or("Ip", 0);
+  p.Iw = o.num_or("Iw", 0);
+  p.beta_x = o.num_or("beta_x", 0);
+  p.ysc = o.num_or("ysc", 0);
+  p.zsc = o.num_or("zsc", 0);
+  return p;
+}
+}
 
 json::Value model_to_json(const Model& m) {
   json::Value root = json::Value::object();
@@ -46,6 +86,8 @@ json::Value model_to_json(const Model& m) {
         c.set("rh", mt.concrete->rh);
         c.set("h0", mt.concrete->h0);
         c.set("cement_s", mt.concrete->cement_s);
+        c.set("t_shrink0", mt.concrete->t_shrink0);
+        if (!mt.concrete->autogenous) c.set("autogenous", false);
         o.set("concrete", std::move(c));
       }
       arr.push_back(std::move(o));
@@ -102,6 +144,15 @@ json::Value model_to_json(const Model& m) {
           json::Value outer = json::Value::array();
           for (const Vec3& v : p.outer) outer.push_back(json::Array{v.x(), v.y()});
           o.set("outer", std::move(outer));
+          if (!p.holes.empty()) {
+            json::Value holes = json::Value::array();
+            for (const auto& ring : p.holes) {
+              json::Value h = json::Value::array();
+              for (const Vec3& v : ring) h.push_back(json::Array{v.x(), v.y()});
+              holes.push_back(std::move(h));
+            }
+            o.set("holes", std::move(holes));
+          }
         }
       };
       std::visit(V{o}, s.shape);
@@ -153,7 +204,6 @@ json::Value model_to_json(const Model& m) {
         json::Value c = json::Value::object();
         c.set("pretension", b.cable->pretension);
         c.set("unstressed_length", b.cable->unstressed_length);
-        // appended keys, written only when set (older files stay byte-identical)
         if (b.cable->ea > 0) c.set("ea", b.cable->ea);
         if (b.cable->w) c.set("w", *b.cable->w);
         if (b.cable->end_tension > 0) c.set("end_tension", b.cable->end_tension);
@@ -163,8 +213,6 @@ json::Value model_to_json(const Model& m) {
     }
     root.set("bars", std::move(arr));
   }
-  // Flat shells: the descriptive slab records and the lowered facets. Both
-  // blocks are omitted entirely for a bar-only model (byte-identical output).
   if (!m.slabs.empty()) {
     json::Value arr = json::Value::array();
     for (const Slab& s : m.slabs) {
@@ -293,8 +341,6 @@ json::Value model_to_json(const Model& m) {
     if (!m.point_masses.empty()) root.set("point_masses", std::move(arr));
   }
   if (!m.tendons.empty()) {
-    // bar-chain prestressing tendons: every field, so a model read back
-    // tensions the same tendons in a phasing
     auto arr4 = [](const std::array<double, 4>& a) {
       json::Value v = json::Value::array();
       for (double x : a) v.push_back(x);
@@ -580,8 +626,6 @@ json::Value model_to_json(const Model& m) {
             lo.set("grad", l.grad);
             break;
         }
-        // a/b as fractions of the bar length (the Python default): without it
-        // the reloaded abscissae would be read in metres
         if (l.relative) lo.set("relative", true);
         loads.push_back(std::move(lo));
       }
@@ -603,15 +647,40 @@ json::Value model_to_json(const Model& m) {
     }
     if (!m.combos.empty()) root.set("combinations", std::move(arr));
   }
-  // Links, linear constraints, skew supports and the added masses: written
-  // so that a model read back gives the same results (they were silently
-  // dropped before). Tapered and composite bars hold computed kernels
-  // (closures), not data: such a model is refused rather than written
-  // without them.
-  require(m.tapered.empty(),
-          "json: a model with tapered bars (set_tapered) cannot be written: their kernel is not serialisable");
-  require(m.composite.empty(),
-          "json: a model with composite bars cannot be written: their parts are not serialisable");
+  if (!m.tapered.empty()) {
+    json::Value arr = json::Value::array();
+    for (const auto& [id, tb] : m.tapered) {
+      require(!tb.source.law.empty(), "json: tapered bar " + std::to_string(id) +
+                                          " has a custom kernel without descriptor: it cannot be written");
+      json::Value o = json::Value::object();
+      o.set("bar", id);
+      o.set("law", tb.source.law);
+      o.set("orig", props_json(tb.source.orig));
+      if (tb.source.law == "para") o.set("mid", props_json(tb.source.mid));
+      o.set("ext", props_json(tb.source.ext));
+      arr.push_back(std::move(o));
+    }
+    root.set("tapered", std::move(arr));
+  }
+  if (!m.composite.empty()) {
+    json::Value arr = json::Value::array();
+    for (const auto& [id, cb] : m.composite) {
+      json::Value o = json::Value::object();
+      o.set("bar", id);
+      json::Value parts = json::Value::array();
+      for (const SectionPart& p : cb.parts) {
+        json::Value q = json::Value::object();
+        q.set("name", p.name);
+        q.set("material", p.material);
+        q.set("z", p.z);
+        q.set("props", props_json(p.props));
+        parts.push_back(std::move(q));
+      }
+      o.set("parts", std::move(parts));
+      arr.push_back(std::move(o));
+    }
+    root.set("composite", std::move(arr));
+  }
   auto flat = [](const auto& mat) {
     json::Value a = json::Value::array();
     for (Eigen::Index r = 0; r < mat.rows(); ++r)
@@ -746,6 +815,8 @@ Model model_from_json(const json::Value& v) {
       ct.rh = c->num_or("rh", 70);
       ct.h0 = c->num_or("h0", 0.3);
       ct.cement_s = c->num_or("cement_s", 0.25);
+      ct.t_shrink0 = c->num_or("t_shrink0", 3.0);
+      if (const json::Value* a = c->get("autogenous")) ct.autogenous = a->as_bool();
       mt.concrete = ct;
     }
     m.materials.push_back(mt);
@@ -774,6 +845,12 @@ Model model_from_json(const json::Value& v) {
       ShapePolygon p;
       for (const auto& pt : o.at("outer").as_array())
         p.outer.push_back(Vec3(pt.as_array()[0].as_number(), pt.as_array()[1].as_number(), 0));
+      if (const json::Value* holes = o.get("holes"))
+        for (const auto& ring : holes->as_array()) {
+          p.holes.emplace_back();
+          for (const auto& pt : ring.as_array())
+            p.holes.back().push_back(Vec3(pt.as_array()[0].as_number(), pt.as_array()[1].as_number(), 0));
+        }
       s.shape = p;
     } else {
       s.shape = ShapeGeneric{};
@@ -824,7 +901,6 @@ Model model_from_json(const json::Value& v) {
     m.bars.push_back(b);
     m.resolve_shear(m.bars.back());
   }
-  // Flat shells (absent in a bar-only document).
   if (const json::Value* sl = v.get("slabs"))
     for (const auto& o : sl->as_array()) {
       Slab s;
@@ -1234,6 +1310,34 @@ Model model_from_json(const json::Value& v) {
       m.bar_masses.push_back(b);
     }
   m.bar_mass_selective = v.get("bar_mass_selective") ? v.at("bar_mass_selective").as_bool() : false;
+  if (const json::Value* cs = v.get("composite"))
+    for (const auto& o : cs->as_array()) {
+      CompositeBar cb;
+      for (const auto& q : o.at("parts").as_array()) {
+        SectionPart p;
+        p.name = q.str_or("name", "");
+        p.material = q.at("material").as_int();
+        p.z = q.num_or("z", 0);
+        p.props = props_of(q.at("props"));
+        cb.parts.push_back(std::move(p));
+      }
+      m.composite[o.at("bar").as_int()] = std::move(cb);
+    }
+  if (const json::Value* ts = v.get("tapered")) {
+    m.invalidate_index();
+    for (const auto& o : ts->as_array()) {
+      TaperedVar var;
+      const std::string law = o.at("law").as_string();
+      if (law == "lin_y") var.law = TaperLaw::LinY;
+      else if (law == "lin_z") var.law = TaperLaw::LinZ;
+      else if (law == "para") var.law = TaperLaw::Para;
+      else fail("json: unknown tapered law '" + law + "'");
+      var.orig = props_of(o.at("orig"));
+      if (var.law == TaperLaw::Para) var.mid = props_of(o.at("mid"));
+      var.ext = props_of(o.at("ext"));
+      install_tapered(m, o.at("bar").as_int(), var);
+    }
+  }
   return m;
 }
 
@@ -1243,8 +1347,6 @@ const char* const kResultsSignConvention =
     "supports on the structure, global frame";
 
 namespace {
-
-// ---- result store: one writer and one reader per record ----
 
 template <class Vector>
 json::Value vector_json(const Vector& v) {
@@ -1263,8 +1365,8 @@ Vector vector_from(const json::Value& v, const char* what) {
   return out;
 }
 
-using StationRow = Eigen::Matrix<double, 13, 1>;   // x N Vy Vz T My Mz u v w rx ry rz
-using ShellRow = Eigen::Matrix<double, 14, 1>;     // nx ny nxy mx my mxy qx qy m1 m2 m_theta n1 n2 n_theta
+using StationRow = Eigen::Matrix<double, 13, 1>;
+using ShellRow = Eigen::Matrix<double, 14, 1>;
 
 json::Value station_json(const Station& s) {
   StationRow row;
@@ -1416,7 +1518,7 @@ std::string default_generator() {
 #endif
 }
 
-}  // namespace
+}
 
 json::Value results_to_json(const StaticResults& results, const ResultsProvenance& provenance) {
   json::Value root = json::Value::object();
@@ -1482,4 +1584,4 @@ void save_json_file(const std::string& path, const json::Value& v, int indent) {
   f << v.dump(indent) << "\n";
 }
 
-}  // namespace keta
+}

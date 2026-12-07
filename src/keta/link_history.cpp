@@ -12,7 +12,7 @@ void check_law(const PlasticLink& l) {
           "link history: a plastic law needs k > 0, fy > 0, 0 <= kp < k");
 }
 double hardening(const PlasticLink& l) { return l.kp > 0 ? l.k * l.kp / (l.k - l.kp) : 0.0; }
-}  // namespace
+}
 
 LinkHistory::LinkHistory(const Model& model, const std::vector<Component>& plastic)
     : model_(std::make_shared<const Model>(model)) {
@@ -66,7 +66,6 @@ void LinkHistory::step(const VecX& rhs, const std::vector<double>& d0) {
   }
   for (const LinkLaw& l : plastic_laws) laws.push_back(&l);
   core_->solve(rhs, d0, laws, v_);
-  // commit: the closed-form return mapping at the converged deformation
   for (std::size_t i = 0; i < st_.size(); ++i) {
     State& s = st_[i];
     const double d = core_->deformation(n_elastic_ + i, v_, d0);
@@ -116,12 +115,9 @@ double LinkHistory::force(Id link, int comp) const {
 }
 
 CaseResult LinkHistory::result(int stations) const {
-  // the cumulative loads: every applied case's loads in one case
   LoadCase all;
   all.id = applied_.empty() ? 0 : applied_.back();
   all.name = "history";
-  // (prescribed displacements of one node summed into one load: the stages
-  // add their increments)
   for (Id c : applied_)
     for (const Load& l : model_->load_case(c).loads) {
       if (l.kind == Load::Kind::SupportDisp) {
@@ -151,4 +147,4 @@ CaseResult LinkHistory::result(int stations) const {
   return core_->recover(cl, v_, F, stations, all.id, all.name);
 }
 
-}  // namespace keta
+}

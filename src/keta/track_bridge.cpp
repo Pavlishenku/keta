@@ -6,7 +6,7 @@
 namespace keta {
 
 namespace {
-constexpr double kRigid = 1e12;  // vertical interaction stiffness per unit length [N/m/m]
+constexpr double kRigid = 1e12;
 constexpr double kBearingZ = 1e14;
 
 struct Spring {
@@ -20,7 +20,7 @@ struct Built {
   std::vector<Id> rail_bars;
   std::vector<double> xr;
   std::vector<Spring> springs;
-  std::vector<Id> bearings;  // 2 per deck
+  std::vector<Id> bearings;
   Id thermal = 0;
   std::vector<LinkHistory::Component> comps;
 };
@@ -43,14 +43,13 @@ Built build(const TrackBridgeInput& in) {
   sr.props.Iy = sr.props.Iz = in.rail_I;
   sr.props.J = in.rail_I;
   const Id sir = m.add_section(sr);
-  // breakpoints: embankment, decks, embankment, each cut in equal elements
   std::vector<double> xs{0.0};
   auto cut = [&](double a, double L) {
     const int n = std::max(1, static_cast<int>(std::ceil(L / in.element - 1e-9)));
     for (int i = 1; i <= n; ++i) xs.push_back(a + L * i / n);
   };
   cut(0, in.emb_left);
-  std::vector<double> d0;  // deck starts
+  std::vector<double> d0;
   double x = in.emb_left;
   for (const TrackDeck& d : in.decks) {
     require(d.length > 0 && d.A > 0 && d.I > 0 && d.E > 0 && d.e_track >= 0 && d.e_bearing >= 0,
@@ -75,11 +74,10 @@ Built build(const TrackBridgeInput& in) {
     b.comps.push_back({l, 0, {unl.k * L, unl.fy * L, 0.0}});
     b.springs.push_back({l, xi, L, deck});
   };
-  // decks
   std::vector<Load> th;
   if (in.rail_dT != 0)
     for (Id bar : b.rail_bars) th.push_back(Load::thermal(bar, in.rail_dT));
-  std::vector<std::vector<std::pair<double, Id>>> tops(in.decks.size());  // (x, top node)
+  std::vector<std::vector<std::pair<double, Id>>> tops(in.decks.size());
   for (std::size_t k = 0; k < in.decks.size(); ++k) {
     const TrackDeck& d = in.decks[k];
     Material mat;
@@ -123,9 +121,7 @@ Built build(const TrackBridgeInput& in) {
       m.links.back().axes = Mat3::Identity();
     }
   }
-  // interaction springs, node by node: each half of the tributary length
-  // goes to the support under it (embankment or the deck spanning it)
-  auto deck_at = [&](double a, double c) -> int {  // the deck holding the segment [a, c]
+  auto deck_at = [&](double a, double c) -> int {
     for (std::size_t k = 0; k < in.decks.size(); ++k)
       if (a >= d0[k] - 1e-9 && c <= d0[k] + in.decks[k].length + 1e-9) return static_cast<int>(k);
     return -1;
@@ -178,12 +174,11 @@ TrackState measure(const Built& b, const TrackBridgeInput& in, const LinkHistory
   }
   return s;
 }
-}  // namespace
+}
 
 TrackBridgeResult track_bridge_uic774(const TrackBridgeInput& in, const TrainPass& train, int steps) {
   require(train.length > 0 && train.positions >= 1, "track_bridge: train length > 0, positions >= 1");
   Built b = build(in);
-  // the train cases (one per position), defined before the history is built
   std::vector<std::pair<double, double>> spans;
   std::vector<Id> cases;
   for (int p = 0; p < train.positions; ++p) {
@@ -211,7 +206,6 @@ TrackBridgeResult track_bridge_uic774(const TrackBridgeInput& in, const TrainPas
   for (std::size_t p = 0; p < cases.size(); ++p) {
     LinkHistory h = base;
     const auto [lo, hi] = spans[p];
-    // the loaded resistance on the springs whose tributary length lies under the train
     for (const Spring& sp : b.springs)
       if (sp.x >= lo - 1e-9 && sp.x <= hi + 1e-9)
         h.set_law(sp.link, 0, {in.k_loaded * sp.L, in.r_loaded * sp.L, 0.0});
@@ -228,4 +222,4 @@ TrackBridgeResult track_bridge_uic774(const TrackBridgeInput& in, const TrainPas
   return out;
 }
 
-}  // namespace keta
+}

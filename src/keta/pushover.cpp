@@ -1,4 +1,3 @@
-// Performance-point procedures — see pushover.h.
 #include "keta/pushover.h"
 
 #include <algorithm>
@@ -16,7 +15,7 @@ N2Result n2_performance_point(double Sdy, double Sy, const std::function<double(
   r.Sde = r.Se * r.T * r.T / (4 * kPi * kPi);
   r.Ry = r.Se / Sy;
   if (r.Ry <= 1) {
-    r.mu = r.Ry;  // elastic: displacement ratio to yield
+    r.mu = r.Ry;
     r.Sdp = r.Sde;
     r.Sp = r.Se;
     return r;
@@ -29,13 +28,13 @@ N2Result n2_performance_point(double Sdy, double Sy, const std::function<double(
 
 namespace {
 struct Curve {
-  std::vector<CapacityPoint> p;  // with the origin
+  std::vector<CapacityPoint> p;
   double sa(double d) const {
     for (std::size_t i = 1; i < p.size(); ++i)
       if (d <= p[i].Sd) return p[i - 1].Sa + (p[i].Sa - p[i - 1].Sa) * (d - p[i - 1].Sd) / (p[i].Sd - p[i - 1].Sd);
     return p.back().Sa;
   }
-  double area(double d) const {  // integral of Sa dSd from 0 to d
+  double area(double d) const {
     double a = 0;
     for (std::size_t i = 1; i < p.size(); ++i) {
       const double x1 = std::min(d, p[i].Sd);
@@ -45,7 +44,7 @@ struct Curve {
     return a;
   }
 };
-}  // namespace
+}
 
 Atc40Result atc40_performance_point(const std::vector<CapacityPoint>& capacity, double CA, double CV, double g,
                                     Atc40Behaviour type) {
@@ -56,15 +55,12 @@ Atc40Result atc40_performance_point(const std::vector<CapacityPoint>& capacity, 
     require(q.Sd > c.p.back().Sd, "atc40: capacity Sd must increase");
     c.p.push_back(q);
   }
-  const double k0 = c.p[1].Sa / c.p[1].Sd;  // initial slope
-  // state at a trial displacement dpi
+  const double k0 = c.p[1].Sa / c.p[1].Sd;
   auto state = [&](double dpi, Atc40Result& r) {
     const double api = c.sa(dpi);
-    // equal area: bilinear O-(dy, k0 dy)-(dpi, api); area = 0.5 k0 dy^2 +
-    // 0.5 (k0 dy + api)(dpi - dy) = A  ->  0.5 dy (api - k0 dpi) ... linear in dy
     const double A = c.area(dpi);
     double dy = (2 * A - api * dpi) / (k0 * dpi - api);
-    if (!(k0 * dpi > api)) dy = dpi;  // still elastic
+    if (!(k0 * dpi > api)) dy = dpi;
     dy = std::min(std::max(dy, 0.0), dpi);
     const double ay = k0 * dy;
     const double x = (ay * dpi - dy * api) / (api * dpi);
@@ -86,8 +82,6 @@ Atc40Result atc40_performance_point(const std::vector<CapacityPoint>& capacity, 
     r.Say = ay;
     r.Sdp = dpi;
     r.Sap = api;
-    // reduced demand acceleration on the radial line through (dpi, api):
-    // T = 2 pi sqrt(d / a); Sa_demand(T) = min(2.5 CA SRA, CV SRV / T) g
     const double T = 2 * kPi * std::sqrt(dpi / api);
     const double demand = std::min(2.5 * CA * r.SRA, CV * r.SRV / T) * g;
     return api - demand;
@@ -104,4 +98,4 @@ Atc40Result atc40_performance_point(const std::vector<CapacityPoint>& capacity, 
   return r;
 }
 
-}  // namespace keta
+}

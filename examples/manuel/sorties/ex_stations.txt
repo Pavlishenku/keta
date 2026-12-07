@@ -7,5 +7,5 @@
 0.8333    10.000     -500.00     160.00      -400.00          4.750         -7.250
 1.0000    12.000     -500.00     240.00         0.00         -1.250         -1.250
 contrainte généralisée C(x) : -124.99 -256.99 -336.19 -362.59 -336.19 -256.99 -124.99 (x 1000)
-efforts d'extrémité (repère local, 12 composantes) :
+efforts d'extrémité (repère local, origine puis extrémité) :
   500.0 0.0 240.0 0.0 0.0 0.0 -500.0 0.0 240.0 0.0 0.0 0.0

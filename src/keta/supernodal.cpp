@@ -1,4 +1,3 @@
-// Supernodal multifrontal LDL^t — see supernodal.h.
 #include "keta/supernodal.h"
 
 #include <algorithm>
@@ -15,8 +14,6 @@ namespace keta {
 
 namespace {
 std::atomic<int> g_threads{1};
-// run fn(0 .. nb - 1) on up to T threads (block b on thread b mod T); the
-// blocks are independent, so the result does not depend on T
 template <class Fn>
 void parallel_blocks(int nb, int T, const Fn& fn) {
   const int nt = std::min(T, nb);
@@ -31,7 +28,7 @@ void parallel_blocks(int nb, int T, const Fn& fn) {
     });
   for (std::thread& x : th) x.join();
 }
-}  // namespace
+}
 
 void set_solver_threads(int n) {
   require(n >= 0, "solver threads: n >= 0 (0 = all hardware threads)");
@@ -42,7 +39,6 @@ int solver_threads() { return g_threads; }
 void SupernodalLDLT::analyze(const SpMat& Ain) {
   n_ = Ain.rows();
   require(Ain.cols() == n_, "supernodal: a square matrix");
-  // the full symmetric pattern (from the lower triangle)
   SpMat L = Ain.triangularView<Eigen::Lower>();
   SpMat A = L.selfadjointView<Eigen::Lower>();
   A.makeCompressed();
@@ -51,7 +47,6 @@ void SupernodalLDLT::analyze(const SpMat& Ain) {
   perm_ = P.indices();
   iperm_.resize(n_);
   for (Eigen::Index k = 0; k < n_; ++k) iperm_(perm_(k)) = static_cast<int>(k);
-  // elimination tree and column counts of the permuted matrix (up-looking)
   std::vector<int> parent(static_cast<std::size_t>(n_), -1), tag(static_cast<std::size_t>(n_)), cnt(static_cast<std::size_t>(n_), 0);
   for (Eigen::Index k = 0; k < n_; ++k) {
     tag[static_cast<std::size_t>(k)] = static_cast<int>(k);
@@ -66,7 +61,6 @@ void SupernodalLDLT::analyze(const SpMat& Ain) {
       }
     }
   }
-  // fundamental supernodes: j + 1 = parent(j), j its only child, same structure below
   std::vector<int> nchild(static_cast<std::size_t>(n_), 0);
   for (Eigen::Index j = 0; j < n_; ++j)
     if (parent[static_cast<std::size_t>(j)] >= 0) ++nchild[static_cast<std::size_t>(parent[static_cast<std::size_t>(j)])];
@@ -79,9 +73,6 @@ void SupernodalLDLT::analyze(const SpMat& Ain) {
     if (!merge) sn_start_.push_back(static_cast<int>(j));
     sn_of[static_cast<std::size_t>(j)] = static_cast<int>(sn_start_.size()) - 1;
   }
-  // relaxed amalgamation: a supernode joins the next one when that one holds
-  // its parent column and the explicit zeros stay few (or both are small):
-  // larger dense blocks for the BLAS-3 kernels
   {
     sn_start_.push_back(static_cast<int>(n_));
     std::vector<int> merged{sn_start_[0]};
@@ -90,7 +81,6 @@ void SupernodalLDLT::analyze(const SpMat& Ain) {
       const bool parent_in = parent[static_cast<std::size_t>(b - 1)] == b;
       bool join = false;
       if (parent_in && e - f0 <= 256) {
-        // zeros added to the columns [f0, b): rows of the merged block below each
         double nz = 0, zeros = 0;
         const double below_e = cnt[static_cast<std::size_t>(e - 1)];
         for (int c = f0; c < e; ++c) {
@@ -116,7 +106,6 @@ void SupernodalLDLT::analyze(const SpMat& Ain) {
     const int p = parent[static_cast<std::size_t>(last)];
     if (p >= 0) sn_parent_[static_cast<std::size_t>(s)] = sn_of[static_cast<std::size_t>(p)];
   }
-  // the permuted lower entries per column, and their original positions
   origpos_.clear();
   colmap_.assign(static_cast<std::size_t>(n_), {});
   for (int c = 0; c < L.outerSize(); ++c)
@@ -127,7 +116,6 @@ void SupernodalLDLT::analyze(const SpMat& Ain) {
       colmap_[static_cast<std::size_t>(pc)].push_back({pr, static_cast<int>(origpos_.size())});
       origpos_.push_back({r, c});
     }
-  // row structures: own pattern below the pivots, plus the children's
   rows_.assign(static_cast<std::size_t>(ns), {});
   std::vector<std::vector<int>> kids(static_cast<std::size_t>(ns));
   for (int s = 0; s < ns; ++s)
@@ -165,7 +153,6 @@ void SupernodalLDLT::analyze(const SpMat& Ain) {
 
 bool SupernodalLDLT::factorize(const SpMat& Ain) {
   require(Ain.rows() == n_, "supernodal: factorize after analyze, same size");
-  // the original values by position (the analysed lower pattern)
   SpMat L = Ain.triangularView<Eigen::Lower>();
   std::vector<double> val(origpos_.size(), 0.0);
   {
@@ -178,23 +165,21 @@ bool SupernodalLDLT::factorize(const SpMat& Ain) {
       }
   }
   const int ns = static_cast<int>(sn_start_.size()) - 1;
-  std::vector<MatX> upd(static_cast<std::size_t>(ns));  // update matrices waiting for their parent
+  std::vector<MatX> upd(static_cast<std::size_t>(ns));
   std::vector<std::vector<int>> kids(static_cast<std::size_t>(ns));
   for (int s = 0; s < ns; ++s)
     if (sn_parent_[static_cast<std::size_t>(s)] >= 0) kids[static_cast<std::size_t>(sn_parent_[static_cast<std::size_t>(s)])].push_back(s);
   const int T = solver_threads();
-  // the work of one supernode (one thread; the blocks of a large front may
-  // fan out, on a FIXED partition: the arithmetic never depends on T)
   auto process = [&](int s, std::vector<int>& pos) {
     const int f = sn_start_[static_cast<std::size_t>(s)], w = sn_start_[static_cast<std::size_t>(s) + 1] - f;
     const std::vector<int>& R = rows_[static_cast<std::size_t>(s)];
     const int m = static_cast<int>(R.size());
     for (int i = 0; i < m; ++i) pos[static_cast<std::size_t>(R[static_cast<std::size_t>(i)])] = i;
-    MatX F = MatX::Zero(m, m);  // lower triangle used
+    MatX F = MatX::Zero(m, m);
     for (int c = f; c < f + w; ++c)
       for (const auto& [r, p] : colmap_[static_cast<std::size_t>(c)])
         F(pos[static_cast<std::size_t>(r)], c - f) += val[static_cast<std::size_t>(p)];
-    for (int k : kids[static_cast<std::size_t>(s)]) {  // extend-add, children in index order
+    for (int k : kids[static_cast<std::size_t>(s)]) {
       const std::vector<int>& Rk = rows_[static_cast<std::size_t>(k)];
       const int wk = sn_start_[static_cast<std::size_t>(k) + 1] - sn_start_[static_cast<std::size_t>(k)];
       const MatX& U = upd[static_cast<std::size_t>(k)];
@@ -207,10 +192,6 @@ bool SupernodalLDLT::factorize(const SpMat& Ain) {
       }
       upd[static_cast<std::size_t>(k)] = MatX();
     }
-    // unpivoted LDL^t of the pivot block, BLOCKED: panels of kPanel columns
-    // factored column by column (on the panel and the rows below it inside
-    // the block), then the trailing block updated by one GEMM, L21 D1 L21'
-    // (lower triangle) — a fixed partition, the same arithmetic always
     constexpr int kPanel = 48;
     for (int k0 = 0; k0 < w; k0 += kPanel) {
       const int kb = std::min(kPanel, w - k0), k1 = k0 + kb;
@@ -225,7 +206,7 @@ bool SupernodalLDLT::factorize(const SpMat& Ain) {
         }
         F(k, k) = 1.0;
       }
-      const int nt = w - k1;  // the trailing block
+      const int nt = w - k1;
       if (nt > 0) {
         MatX LD = F.block(k1, k0, nt, kb);
         for (int c = 0; c < kb; ++c) LD.col(c) *= Dp_(f + k0 + c);
@@ -235,8 +216,6 @@ bool SupernodalLDLT::factorize(const SpMat& Ain) {
     }
     const int mb = m - w;
     if (mb > 0) {
-      // W = F21 L11^-T (row blocks), L21 = W D^-1, U = F22 - W L21' (column
-      // panels, lower part): blocks of kBlock, independent of each other
       constexpr int kBlock = 256;
       const MatX L11 = F.topLeftCorner(w, w);
       MatX W = F.bottomLeftCorner(mb, w);
@@ -244,7 +223,7 @@ bool SupernodalLDLT::factorize(const SpMat& Ain) {
       parallel_blocks(nb, T, [&](int b) {
         const int r0 = b * kBlock, nr = std::min(kBlock, mb - r0);
         MatX Wb = W.middleRows(r0, nr);
-        L11.triangularView<Eigen::UnitLower>().transpose().solveInPlace<Eigen::OnTheRight>(Wb);  // Wb L11' = F21 rows
+        L11.triangularView<Eigen::UnitLower>().transpose().solveInPlace<Eigen::OnTheRight>(Wb);
         W.middleRows(r0, nr) = Wb;
       });
       MatX L21 = W;
@@ -267,9 +246,6 @@ bool SupernodalLDLT::factorize(const SpMat& Ain) {
       if (!process(s, pos)) return false;
     return true;
   }
-  // the supernodal tree in parallel: a supernode is ready once its children
-  // are done; each is computed whole by one worker (results independent of
-  // the schedule: the same operations on the same data)
   std::vector<int> pending(static_cast<std::size_t>(ns), 0);
   std::vector<int> ready;
   for (int s = 0; s < ns; ++s) {
@@ -319,7 +295,7 @@ MatX SupernodalLDLT::solve(const MatX& B) const {
   MatX Y(n_, B.cols());
   for (Eigen::Index k = 0; k < n_; ++k) Y.row(k) = B.row(perm_(k));
   const int ns = static_cast<int>(sn_start_.size()) - 1;
-  for (int s = 0; s < ns; ++s) {  // forward: L
+  for (int s = 0; s < ns; ++s) {
     const int f = sn_start_[static_cast<std::size_t>(s)], w = sn_start_[static_cast<std::size_t>(s) + 1] - f;
     const MatX& Ls = L_[static_cast<std::size_t>(s)];
     const std::vector<int>& R = rows_[static_cast<std::size_t>(s)];
@@ -333,7 +309,7 @@ MatX SupernodalLDLT::solve(const MatX& B) const {
     }
   }
   for (Eigen::Index k = 0; k < n_; ++k) Y.row(k) /= Dp_(k);
-  for (int s = ns - 1; s >= 0; --s) {  // backward: L'
+  for (int s = ns - 1; s >= 0; --s) {
     const int f = sn_start_[static_cast<std::size_t>(s)], w = sn_start_[static_cast<std::size_t>(s) + 1] - f;
     const MatX& Ls = L_[static_cast<std::size_t>(s)];
     const std::vector<int>& R = rows_[static_cast<std::size_t>(s)];
@@ -352,4 +328,4 @@ MatX SupernodalLDLT::solve(const MatX& B) const {
   return Xo;
 }
 
-}  // namespace keta
+}

@@ -1,5 +1,3 @@
-// Contour integrals of a uniaxial law over a polygonal section — see
-// contour_integrals.h.
 #include "keta/contour_integrals.h"
 
 #include <algorithm>
@@ -10,9 +8,6 @@ namespace keta::contour {
 
 namespace {
 
-// Gauss-Legendre on [0, 1] (Newton on P_n): exact to degree 2 n - 1 = 31. The
-// integrands of a polynomial law are of degree 4 at most along an edge, 14
-// after the change of variable of add_piece.
 constexpr int kGauss = 16;
 struct GaussRule {
   std::array<double, kGauss> x{}, w{};
@@ -42,16 +37,11 @@ const GaussRule& gauss_rule() {
   return rule;
 }
 
-// The contour integrals of a plane: int sigma {1, s, t} dA, then
-// int Et {1, s, t, s^2, s t, t^2} dA.
 using Moments = Eigen::Matrix<double, 9, 1>;
 
-// One piece of boundary, from the parameter a to b: `curve` gives (s, t,
-// ds / dparameter). `sign` is +1 on a ring, -1 round a displaced disc.
 template <class Curve>
 void add_piece(Moments& m, const Law& law, double e0, double gradient, const Curve& curve, double a, double b,
                double sign) {
-  // parameter a + (b - a) xi^2 (3 - 2 xi): its derivative vanishes at both ends
   const GaussRule& rule = gauss_rule();
   for (std::size_t q = 0; q < kGauss; ++q) {
     const double xi = rule.x[q];
@@ -62,7 +52,7 @@ void add_piece(Moments& m, const Law& law, double e0, double gradient, const Cur
     m(0) += sg * t;
     m(1) += sg * s * t;
     m(2) += sg * t * t / 2;
-    if (!law.tangent) continue;  // resultants alone
+    if (!law.tangent) continue;
     const double et = w * law.tangent(eps);
     m(3) += et * t;
     m(4) += et * s * t;
@@ -73,7 +63,6 @@ void add_piece(Moments& m, const Law& law, double e0, double gradient, const Cur
   }
 }
 
-// `cuts` sorted, each interval between two of them integrated on its own.
 template <class Curve>
 void add_curve(Moments& m, const Law& law, double e0, double gradient, const Curve& curve, std::vector<double>& cuts,
                double sign) {
@@ -82,12 +71,10 @@ void add_curve(Moments& m, const Law& law, double e0, double gradient, const Cur
     if (cuts[k + 1] > cuts[k]) add_piece(m, law, e0, gradient, curve, cuts[k], cuts[k + 1], sign);
 }
 
-}  // namespace
+}
 
 Response response(const std::vector<std::vector<Vec2>>& rings, const std::vector<Disc>& discs, const Law& law,
                   const Vec3& e) {
-  // gradient of eps in (y, z): (-kz, ky); a component at the round-off of the
-  // other is snapped to zero (an axis-parallel gradient stays axis-parallel)
   Vec2 grad(-e(2), e(1));
   const double raw = grad.norm();
   if (std::fabs(grad.x()) < 1e-14 * raw) grad.x() = 0;
@@ -101,7 +88,7 @@ Response response(const std::vector<std::vector<Vec2>>& rings, const std::vector
     for (std::size_t i = 0; i < ring.size(); ++i) {
       const Vec2 &p = ring[i], &q = ring[(i + 1) % ring.size()];
       const double sp = p.dot(u), tp = p.dot(v), sq = q.dot(u), tq = q.dot(v);
-      if (sp == sq) continue;  // ds = 0 along the edge
+      if (sp == sq) continue;
       cuts = {0.0, 1.0};
       const double ep = e0 + G * sp, eq = e0 + G * sq;
       if (ep != eq)
@@ -114,8 +101,6 @@ Response response(const std::vector<std::vector<Vec2>>& rings, const std::vector
           [&](double l) { return std::array<double, 3>{sp + l * (sq - sp), tp + l * (tq - tp), sq - sp}; }, cuts, 1.0);
     }
   for (const Disc& disc : discs) {
-    // the circle counter-clockwise from the point of largest s; the strain is
-    // monotonic on each half, a kink cuts each at most once
     const double r = std::sqrt(disc.area / kPi), sc = disc.centre.dot(u), tc = disc.centre.dot(v);
     cuts = {0.0, kPi / 2, kPi, 3 * kPi / 2, 2 * kPi};
     if (G > 0)
@@ -131,7 +116,6 @@ Response response(const std::vector<std::vector<Vec2>>& rings, const std::vector
         cuts, -1.0);
   }
 
-  // back to (y, z): p = s u + t v
   Response out;
   const double Sy = m(1) * u.x() + m(2) * v.x(), Sz = m(1) * u.y() + m(2) * v.y();
   out.R = Vec3(m(0), Sz, -Sy);
@@ -156,4 +140,4 @@ Law concrete_law(const UniaxialLaw& l, const std::string& who) {
   return {[l](double eps) { return l.sigma(eps); }, [l](double eps) { return l.tangent(eps); }, std::move(kinks)};
 }
 
-}  // namespace keta::contour
+}

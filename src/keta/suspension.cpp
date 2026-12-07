@@ -1,4 +1,5 @@
 #include "keta/suspension.h"
+#include "keta/errors.h"
 
 #include <algorithm>
 #include <cmath>
@@ -8,38 +9,27 @@ namespace keta {
 
 namespace {
 
-// ---------------------------------------------------------------------------
-// Cancellation-free elastic-catenary segment kinematics (see suspension.h (3)).
-// ---------------------------------------------------------------------------
-
-// asinh(a)/a, continuous at a = 0 (value 1). Used so the weightless limit of the
-// projection integrals is EXACT instead of a 0/0 built from two nearly equal
-// asinh's.
 double asinhc(double a) {
-  if (std::fabs(a) < 1e-8) return 1.0 - a * a / 6.0;  // series, |error| < 1e-33
+  if (std::fabs(a) < 1e-8) return 1.0 - a * a / 6.0;
   return std::asinh(a) / a;
 }
 
 struct SegState {
-  double H = 0;   // horizontal tension [N] (> 0)
-  double V1 = 0;  // vertical tension component at the segment start [N]
-  double w = 0;   // weight per unit unstressed length [N/m] (>= 0)
-  double EA = 0;  // axial rigidity [N] (> 0)
+  double H = 0;
+  double V1 = 0;
+  double w = 0;
+  double EA = 0;
 };
 
-// Horizontal / vertical projection of the first `s` of unstressed length.
 void seg_projections(const SegState& g, double s, double& lx, double& lz) {
   double V2 = g.V1 + g.w * s;
   double T1 = std::hypot(g.H, g.V1), T2 = std::hypot(g.H, V2);
-  double B = T1 - g.V1 * (g.V1 + V2) / (T1 + T2);  // = H^2/T1 when w = 0
+  double B = T1 - g.V1 * (g.V1 + V2) / (T1 + T2);
   double A = g.w * s * B / (g.H * g.H);
   lx = (s * B / g.H) * asinhc(A) + g.H * s / g.EA;
   lz = s * (g.V1 + V2) / (T1 + T2) + (s / g.EA) * (g.V1 + g.w * s / 2);
 }
 
-// Unstressed length whose horizontal projection is exactly `dx`.
-// lx(s) is strictly increasing (dlx/ds = H/T2 + H/EA > 0), so a bracket +
-// safeguarded Newton converges unconditionally. Deterministic iteration budget.
 double seg_length_for_dx(const SegState& g, double dx) {
   require(dx > 0, "suspension: segment with a non-positive horizontal span");
   auto f = [&](double s) {
@@ -67,24 +57,15 @@ double seg_length_for_dx(const SegState& g, double dx) {
   return s;
 }
 
-// ---------------------------------------------------------------------------
-// The forward march: given the first-segment state (H, V0) walk the funicular
-// from the left saddle, applying the vector node jumps (2) + (2').
-// ---------------------------------------------------------------------------
-
 struct MarchOut {
-  std::vector<double> dz;  // elevation gain per segment [m]
-  std::vector<double> l0;  // unstressed length per segment [m]
-  std::vector<double> h;   // horizontal tension per segment [N]
-  std::vector<double> v1;  // vertical tension component at each segment start [N]
-  double z_end = 0;        // elevation of the right saddle relative to the left
-  double v_end = 0;        // vertical tension component arriving at the right saddle
+  std::vector<double> dz;
+  std::vector<double> l0;
+  std::vector<double> h;
+  std::vector<double> v1;
+  double z_end = 0;
+  double v_end = 0;
 };
 
-// `deck_x` / `deck_z` are the hanger deck points RELATIVE to the left saddle
-// (x along the plan direction, z elevation difference); empty = every hanger
-// vertical, which reproduces the classical constant-H march bit for bit (the
-// jump (2') is then never evaluated).
 MarchOut march(double H0, double V0, double w, double EA, const std::vector<double>& dx,
                const std::vector<double>& hanger_load, const std::vector<double>& deck_x,
                const std::vector<double>& deck_z) {
@@ -107,13 +88,10 @@ MarchOut march(double H0, double V0, double w, double EA, const std::vector<doub
     m.dz[k] = lz;
     z += lz;
     x += dx[k];
-    V += w * s;  // segment weight
+    V += w * s;
     if (k + 1 < ns) {
       double P = hanger_load[k];
       if (inclined) {
-        // Vector jump (2'): the hanger force is aligned with the cable-node ->
-        // deck-point axis; its horizontal component P * ddx / (-ddz) transfers
-        // horizontal tension across the node.
         double ddx = deck_x[k] - x, ddz = deck_z[k] - z;
         require(ddz < 0, "suspension: hanger " + std::to_string(k) +
                              " would be in compression (its deck point is not below the cable)");
@@ -123,7 +101,7 @@ MarchOut march(double H0, double V0, double w, double EA, const std::vector<doub
                 "hanger " +
                     std::to_string(k) + ")");
       }
-      V += P;  // vertical jump (2)
+      V += P;
     }
   }
   m.z_end = z;
@@ -131,22 +109,13 @@ MarchOut march(double H0, double V0, double w, double EA, const std::vector<doub
   return m;
 }
 
-// ---------------------------------------------------------------------------
-// Back-stay catenary solves (Lot 3). End 1 of the 2-D frame is the SADDLE,
-// local +x pointing from the saddle toward the anchorage.
-// ---------------------------------------------------------------------------
-
-// Frictionless saddle: unstressed length such that the back-stay tension AT
-// THE SADDLE equals `T_target` (rope-on-pulley equilibrium). Bisection on L0
-// in the taut branch — T(saddle) decreases strictly with L0 there — to a
-// deterministic budget; every failure is typed.
 double backstay_l0_for_saddle_tension(double dx, double dz, double EA, double w,
                                       double T_target) {
   require(T_target > 0, "suspension: back-stay tension target must be positive");
   double chord = std::hypot(dx, dz);
   auto T_of = [&](double l0) {
     Catenary2D c = solve_catenary(dx, dz, l0, EA, w);
-    return std::hypot(c.H, c.V1);  // end 1 = saddle
+    return std::hypot(c.H, c.V1);
   };
   double l_lo = chord * 0.8, l_hi = chord * 1.2;
   for (int i = 0; i < 200 && T_of(l_lo) < T_target; ++i) l_lo *= 0.98;
@@ -164,14 +133,11 @@ double backstay_l0_for_saddle_tension(double dx, double dz, double EA, double w,
     else
       l_hi = l0;
   }
-  require(std::fabs(T_of(l0) - T_target) <= 1e-9 * T_target,
+  require_converged(std::fabs(T_of(l0) - T_target) <= 1e-9 * T_target,
           "suspension: frictionless-saddle tension equality did not converge");
   return l0;
 }
 
-// Solve one back stay. `uh_out` is the plan unit vector from the saddle AWAY
-// from the main span; `H_adjacent` the horizontal tension of the adjacent
-// main-cable segment; `T_main_saddle` the main-cable tension at the saddle.
 BackstayFound solve_backstay(const Vec3& saddle, const BackstaySpec& bs, const Vec3& uh_out,
                              double H_adjacent, double T_main_saddle, double EA, double w) {
   Vec3 rel = bs.anchor - saddle;
@@ -197,16 +163,12 @@ BackstayFound solve_backstay(const Vec3& saddle, const BackstaySpec& bs, const V
   bf.T_saddle = c.T1();
   bf.T_anchor = c.T2();
   Vec3 ez(0, 0, 1);
-  bf.saddle_force = c.H * uh_out + c.V1 * ez;         // force ON the saddle node
-  bf.anchor_force = -(c.H * uh_out + c.V2() * ez);    // force ON the anchorage
+  bf.saddle_force = c.H * uh_out + c.V1 * ez;
+  bf.anchor_force = -(c.H * uh_out + c.V2() * ez);
   return bf;
 }
 
-}  // namespace
-
-// ---------------------------------------------------------------------------
-// Form-finding
-// ---------------------------------------------------------------------------
+}
 
 FormFound form_find_cable(const FormFindSpec& spec) {
   require(finite(spec.left) && finite(spec.right), "suspension: non-finite saddle point");
@@ -241,7 +203,6 @@ FormFound form_find_cable(const FormFindSpec& spec) {
           "suspension: the funicular needs a downward load (all hanger loads and the cable "
           "weight are zero)");
 
-  // Inclined hangers: deck points relative to the left saddle. Empty = vertical.
   std::vector<double> deck_x, deck_z;
   if (!spec.hanger_deck.empty()) {
     require(spec.hanger_deck.size() == n,
@@ -264,18 +225,12 @@ FormFound form_find_cable(const FormFindSpec& spec) {
   }
   double x_mid = 0.5 * span;
 
-  // --- initial guess: the parabola of the equivalent UDL --------------------
   double w_total = p_total + spec.w * 1.05 * std::hypot(span, dz_chord);
   double H = spec.target_H ? *spec.target_H : w_total * span / (8.0 * *spec.target_sag);
   require(H > 0 && finite(H), "suspension: degenerate initial horizontal tension");
   double V0 = -0.5 * w_total + H * dz_chord / span;
 
-  // --- residuals ------------------------------------------------------------
-  // r1: the march must land on the right saddle.
-  // r2: the target (mid-span sag, or the first-segment horizontal tension).
   auto sag_of = [&](const MarchOut& m) {
-    // Locate the segment holding the horizontal midpoint and interpolate INSIDE
-    // it with the exact catenary (never a chord).
     double x0 = 0, z = 0;
     for (std::size_t k = 0; k <= n; ++k) {
       double x1 = x0 + dx[k];
@@ -306,8 +261,6 @@ FormFound form_find_cable(const FormFindSpec& spec) {
   residual(H, V0, r, m);
   for (; it < spec.max_iterations; ++it) {
     if (r.lpNorm<Eigen::Infinity>() <= spec.tol_rel) break;
-    // Central-difference Jacobian (the residual itself is exact, so the FD
-    // error only affects the convergence RATE, never the converged answer).
     double hH = 1e-7 * H, hV = 1e-7 * std::max(std::fabs(V0), H);
     Eigen::Matrix2d J;
     Eigen::Vector2d rp, rm;
@@ -322,7 +275,6 @@ FormFound form_find_cable(const FormFindSpec& spec) {
     require(std::fabs(det) > 1e-300, "suspension: singular form-finding Jacobian");
     Eigen::Vector2d step = J.fullPivLu().solve(-r);
     require(step.allFinite(), "suspension: non-finite form-finding step");
-    // Step limiting: H stays positive and never moves by more than 50 %.
     double scale = 1.0;
     if (std::fabs(step(0)) > 0.5 * H) scale = std::min(scale, 0.5 * H / std::fabs(step(0)));
     H += scale * step(0);
@@ -330,11 +282,10 @@ FormFound form_find_cable(const FormFindSpec& spec) {
     require(H > 0, "suspension: unstable funicular (the horizontal tension went non-positive)");
     residual(H, V0, r, m);
   }
-  require(r.lpNorm<Eigen::Infinity>() <= std::max(spec.tol_rel * 1e3, 1e-10),
+  require_converged(r.lpNorm<Eigen::Infinity>() <= std::max(spec.tol_rel * 1e3, 1e-10),
           "suspension: form-finding did not converge (the target sag or tension may be "
           "unreachable for this load set)");
 
-  // --- pack ----------------------------------------------------------------
   FormFound ff;
   ff.H = H;
   ff.EA = spec.EA;
@@ -355,12 +306,7 @@ FormFound form_find_cable(const FormFindSpec& spec) {
     ff.nodes.push_back(spec.left + uh * spec.hanger_x[k] + Vec3(0, 0, z));
   }
   ff.nodes.push_back(spec.right);
-  // The march's last elevation is r1-converged onto the right saddle; snap the
-  // stored node to the EXACT saddle so the assembled model is watertight.
 
-  // Hanger axial tensions and the force each exerts on its cable node. For a
-  // vertical hanger the axial force IS the carried load; an inclined one
-  // carries P as its vertical component, so its axial force is P |d| / (-dz).
   ff.hanger_tension.resize(n);
   ff.hanger_force.resize(n);
   z = 0;
@@ -414,16 +360,10 @@ double form_found_elevation(const FormFound& ff, double x) {
   return z;
 }
 
-// ---------------------------------------------------------------------------
-// Model assembly
-// ---------------------------------------------------------------------------
-
 double hanger_unstrained_length(double length, double EA, double tension, double w_axial) {
   const std::string who = "hanger_unstrained_length";
   require(finite(length) && length > 0 && finite(EA) && EA > 0, who + ": length and EA finite and > 0");
   require(finite(tension) && tension >= 0 && finite(w_axial), who + ": a finite tension >= 0 and a finite weight");
-  // length = L0 (1 + T / EA) + w L0^2 / (2 EA): the root that tends to
-  // length / (1 + T / EA) as w -> 0, written without cancellation
   const double a = 1.0 + tension / EA;
   const double disc = a * a + 2.0 * w_axial * length / EA;
   require(disc >= 0, who + ": the tension turns negative along the hanger");
@@ -445,27 +385,18 @@ SuspensionModel build_suspension(Model& model, const SuspensionSpec& spec) {
   require(spec.hanger_deck_nodes.size() == n,
           "suspension: one deck node is needed per hanger");
 
-  // Cable EA / w default to the section+material pair, EXACTLY as the cable
-  // driver derives them (cable.cpp resolve_cable_l0), so form-finding and
-  // solve_cable_static see the same cable.
   FormFindSpec fs = spec.form;
   const Material& cmat = model.material(spec.cable_material);
   const SectionProps& csec = model.section(spec.cable_section).props;
   if (fs.EA <= 0) fs.EA = cmat.E * csec.A;
   if (fs.w <= 0) fs.w = cmat.rho * csec.A * kGravity;
 
-  // The cable plane: vertical plane through the saddle chord.
   Vec3 d = fs.right - fs.left;
   double span = std::hypot(d.x(), d.y());
   require(span > 0, "suspension: the two saddles share the same plan position");
   Vec3 uh(d.x() / span, d.y() / span, 0.0);
-  Vec3 oop(-uh.y(), uh.x(), 0.0);  // out-of-plane unit vector
+  Vec3 oop(-uh.y(), uh.x(), 0.0);
 
-  // Deck attachment positions are read BEFORE any node/bar is appended (adding
-  // entities invalidates the lazy id maps; caching keeps the assembly linear).
-  // They drive the hanger DIRECTIONS: `form.hanger_deck` is derived from them,
-  // so a deck node vertically under its cable abscissa gives the classical
-  // vertical hanger (bit for bit) and an offset one gives an inclined hanger.
   std::vector<Vec3> deck_pos;
   deck_pos.reserve(n);
   for (Id nd : spec.hanger_deck_nodes) deck_pos.push_back(model.node(nd).x);
@@ -486,7 +417,6 @@ SuspensionModel build_suspension(Model& model, const SuspensionSpec& spec) {
   sm.deck_nodes = spec.hanger_deck_nodes;
   sm.deck_bars = spec.deck_bars;
 
-  // --- cable nodes ----------------------------------------------------------
   sm.cable_nodes.resize(n + 2, 0);
   auto place = [&](std::size_t k, Id existing) {
     const Vec3& p = sm.form.nodes[k];
@@ -506,7 +436,6 @@ SuspensionModel build_suspension(Model& model, const SuspensionSpec& spec) {
   for (std::size_t i = 1; i <= n; ++i) place(i, 0);
   place(n + 1, spec.right_node);
 
-  // --- main-cable segments --------------------------------------------------
   for (std::size_t k = 0; k <= n; ++k) {
     Id b = model.add_bar(sm.cable_nodes[k], sm.cable_nodes[k + 1], spec.cable_material,
                          spec.cable_section, BarKind::Cable);
@@ -514,7 +443,6 @@ SuspensionModel build_suspension(Model& model, const SuspensionSpec& spec) {
     sm.cable_bars.push_back(b);
   }
 
-  // --- hangers --------------------------------------------------------------
   require(finite(spec.hanger_weight) && spec.hanger_weight >= 0, "suspension: hanger_weight finite and >= 0");
   const double hanger_EA = model.material(spec.hanger_material).E * model.section(spec.hanger_section).props.A;
   require(hanger_EA > 0, "suspension: the hangers need E A > 0");
@@ -523,22 +451,15 @@ SuspensionModel build_suspension(Model& model, const SuspensionSpec& spec) {
     Id bot = spec.hanger_deck_nodes[i];
     Vec3 pt = sm.form.nodes[i + 1];
     Vec3 pb = deck_pos[i];
-    // The march already rejected a compression hanger; keep a defensive check
-    // so a hand-built FormFound cannot smuggle one in.
     require(pt.z() - pb.z() > 0, "suspension: hanger " + std::to_string(i) +
                                      " has a non-positive drop (the deck node is not below "
                                      "the cable)");
     sm.hanger_bars.push_back(
         model.add_bar(top, bot, spec.hanger_material, spec.hanger_section, spec.hanger_kind));
-    // Unstrained length: the form-found axial tension is the one at the cable
-    // node, and falls towards the foot by the axial part of the hanger weight.
     const double len = (pt - pb).norm();
     sm.hanger_l0.push_back(hanger_unstrained_length(len, hanger_EA, sm.form.hanger_tension[i],
                                                     -spec.hanger_weight * (pt.z() - pb.z()) / len));
   }
-  // Lack of fit: the bar of geometric length L is fabricated at L0, the
-  // imposed strain -(L - L0) / L0 gives it the mean tension EA (L - L0) / L0
-  // of the hanger while its ends stay on the form.
   if (spec.hanger_fit_case != 0) {
     LoadCase* fit = nullptr;
     for (LoadCase& c : model.cases)
@@ -551,8 +472,6 @@ SuspensionModel build_suspension(Model& model, const SuspensionSpec& spec) {
     }
   }
 
-  // --- back stays -----------------------------------------------------------
-  // Main-cable tensions at the saddles, for the frictionless equality.
   double T_left = std::hypot(sm.form.segment_h.front(), sm.form.segment_v1.front());
   double v_end = sm.form.segment_v1.back() + sm.form.w * sm.form.segment_l0.back();
   double T_right = std::hypot(sm.form.segment_h.back(), v_end);
@@ -591,10 +510,6 @@ SuspensionModel build_suspension(Model& model, const SuspensionSpec& spec) {
   return sm;
 }
 
-// ---------------------------------------------------------------------------
-// Tower-flexibility coupling
-// ---------------------------------------------------------------------------
-
 SuspensionFlexResult build_suspension_on_towers(Model& model, const SuspensionSpec& spec,
                                                 Id dead_case,
                                                 const SuspensionFlexOptions& opt) {
@@ -608,16 +523,8 @@ SuspensionFlexResult build_suspension_on_towers(Model& model, const SuspensionSp
   require((pL - spec.form.left).norm() <= 1e-6 * std::max(1.0, pL.norm()) &&
               (pR - spec.form.right).norm() <= 1e-6 * std::max(1.0, pR.norm()),
           "suspension: form.left / form.right must be the undeformed tower-top positions");
-  (void)model.load_case(dead_case);  // typed lookup: the permanent case must exist
+  (void)model.load_case(dead_case);
 
-  // Fixed point on the saddle displacements (see the header comment for the
-  // contraction argument). The trial saddle POINT is the displaced position
-  // while the saddle NODE stays at the undeformed one — loosen the position
-  // check accordingly, by exactly the displacement magnitude. The hanger
-  // cable-attachment abscissas are RE-EXPRESSED in the displaced chord frame
-  // so the attachment points stay put in space: a tower lean must not drag
-  // the cable clamps sideways off their deck nodes (that would tilt every
-  // hanger the same way and feed a spurious horizontal into the deck).
   Vec3 d0 = spec.form.right - spec.form.left;
   double span0 = std::hypot(d0.x(), d0.y());
   require(span0 > 0, "suspension: the two saddles share the same plan position");
@@ -631,7 +538,7 @@ SuspensionFlexResult build_suspension_on_towers(Model& model, const SuspensionSp
     require(span1 > 0, "suspension: the displaced saddles collapsed in plan");
     Vec3 uh1(d1.x() / span1, d1.y() / span1, 0.0);
     for (double& hx : s.form.hanger_x) {
-      Vec3 attach = spec.form.left + uh0 * hx;  // undeformed attachment point
+      Vec3 attach = spec.form.left + uh0 * hx;
       Vec3 rel = attach - s.form.left;
       hx = rel.x() * uh1.x() + rel.y() * uh1.y();
     }
@@ -642,13 +549,6 @@ SuspensionFlexResult build_suspension_on_towers(Model& model, const SuspensionSp
     return s;
   };
 
-  // The update is ACCELERATED by Aitken / Irons-Tuck dynamic relaxation
-  // (Irons & Tuck, IJNME 1969; the standard fixed-point accelerator of
-  // partitioned couplings): with back stays the trial model already ties the
-  // tower top elastically to ground through the taut back-stay, so the PLAIN
-  // iteration contracts only like k_cable/(k_cable + k_tower) (measured ~0.8);
-  // the one-parameter secant relaxation restores convergence in a handful of
-  // evaluations. Deterministic — theta is clamped and every failure is typed.
   Vec3 uL = Vec3::Zero(), uR = Vec3::Zero();
   Vec6 r_prev = Vec6::Zero();
   double theta = 1.0, gap = 0;
@@ -664,13 +564,11 @@ SuspensionFlexResult build_suspension_on_towers(Model& model, const SuspensionSp
     Vec3 nR =
         resp.raw.result.node_disp[static_cast<std::size_t>(trial.node_index(spec.right_node))]
             .head<3>();
-    // Fixed-point residual: solved top position minus the assumed one. Its
-    // norm IS the top-equilibrium gap (force gap = k_tower * |r|).
     Vec6 r;
     r << (nL - uL), (nR - uR);
     gap = std::max(r.head<3>().norm(), r.tail<3>().norm());
     if (gap <= opt.saddle_tol) {
-      uL = nL;  // finish on the plain update: u = F(u) at convergence
+      uL = nL;
       uR = nR;
       converged = true;
       break;
@@ -679,13 +577,13 @@ SuspensionFlexResult build_suspension_on_towers(Model& model, const SuspensionSp
       Vec6 dr = r - r_prev;
       double denom = dr.squaredNorm();
       if (denom > 0) theta = -theta * r_prev.dot(dr) / denom;
-      theta = std::clamp(theta, 0.05, 20.0);  // keep the secant sane
+      theta = std::clamp(theta, 0.05, 20.0);
     }
     r_prev = r;
     uL += theta * r.head<3>();
     uR += theta * r.tail<3>();
   }
-  require(converged,
+  require_converged(converged,
           "suspension: tower coupling did not converge (saddle update " + std::to_string(gap) +
               " m after " + std::to_string(it) + " iterations)");
 
@@ -697,10 +595,6 @@ SuspensionFlexResult build_suspension_on_towers(Model& model, const SuspensionSp
   out.iterations = it;
   return out;
 }
-
-// ---------------------------------------------------------------------------
-// Response
-// ---------------------------------------------------------------------------
 
 SuspensionResponse suspension_response(const Model& model, const SuspensionModel& sm, Id case_id,
                                        const CableStaticOptions& opt) {
@@ -727,8 +621,6 @@ SuspensionResponse suspension_response(const Model& model, const SuspensionModel
   out.hanger_tension.reserve(sm.hanger_bars.size());
   for (Id b : sm.hanger_bars) {
     std::size_t e = static_cast<std::size_t>(model.bar_index(b));
-    // Member end forces are local; N = -f(0) is tension-positive (the member
-    // pushes back on its own end i when it is stretched).
     out.hanger_tension.push_back(-r.result.bars[e].end_forces_local(0));
   }
 
@@ -755,9 +647,6 @@ SuspensionDelta suspension_live_response(const Model& model, const SuspensionMod
                                          Id dead_case, Id live_case,
                                          const CableStaticOptions& opt) {
   require(dead_case != live_case, "suspension: dead and live must be two different cases");
-  // A cable system is nonlinear: dead + live must be solved as ONE case, never
-  // superposed. Build the combined case in a private copy so the caller's model
-  // (and every id in `sm`) stays untouched.
   Model combined = model;
   const LoadCase& dead = model.load_case(dead_case);
   const LoadCase& live = model.load_case(live_case);
@@ -790,11 +679,10 @@ UelmResult solve_uelm(Model& model, const SuspensionSpec& spec, Id dead_case, co
   Model work = model;
   SuspensionSpec fitted = spec;
   if (fitted.hanger_fit_case == 0) fitted.hanger_fit_case = dead_case;
-  out.sm = build_suspension(work, fitted);  // stage 1
+  out.sm = build_suspension(work, fitted);
   const SuspensionModel& sm = out.sm;
   const std::size_t nn = sm.cable_nodes.size();
   require(nn >= 3, who + ": no hanger node on the main cable");
-  // the sag node: the hanger node farthest below the saddle chord
   const Vec3 a = sm.form.nodes.front(), b = sm.form.nodes.back();
   std::size_t sag = 1;
   double best = -1;
@@ -807,7 +695,6 @@ UelmResult solve_uelm(Model& model, const SuspensionSpec& spec, Id dead_case, co
       sag = i;
     }
   }
-  // the square target set: z at every hanger node (at its stage-1 place), x at the sag node
   std::vector<TuningTarget> targets;
   for (std::size_t i = 1; i + 1 < nn; ++i) {
     TuningTarget t;
@@ -823,7 +710,6 @@ UelmResult solve_uelm(Model& model, const SuspensionSpec& spec, Id dead_case, co
   targets.push_back(tx);
   std::vector<TuningUnknown> unknowns;
   for (Id bar : sm.cable_bars) unknowns.push_back(TuningUnknown{bar});
-  // stage 2 at the stage-1 lengths: the deviation the correction removes
   {
     const CableStaticResults r = solve_cable_static(work, dead_case, opt.tuning.statics);
     for (const TuningTarget& t : targets)
@@ -909,11 +795,11 @@ CamberResults solve_deck_camber(const Model& model, Id dead_case, const std::vec
     if (pass >= opt.max_iterations) {
       std::string tr;
       for (double d : out.trace) tr += (tr.empty() ? "" : ", ") + std::to_string(d);
-      fail(who + ": no convergence after " + std::to_string(pass) + " passes (max deviation trace [" + tr +
+      fail_convergence(who + ": no convergence after " + std::to_string(pass) + " passes (max deviation trace [" + tr +
            "] m; the hung-deck regime with stiff hangers contracts slowly)");
     }
     for (std::size_t i = 0; i < targets.size(); ++i) out.camber[i] -= out.deviation[i];
   }
 }
 
-}  // namespace keta
+}

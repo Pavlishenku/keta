@@ -12,10 +12,6 @@ namespace {
 
 using mesh2::Vec2;
 
-// ---------------------------------------------------------------------------
-// 2-D predicates (tolerance semantics live HERE; the mesher has its own).
-// ---------------------------------------------------------------------------
-
 double dist_seg2(const Vec2& p, const Vec2& a, const Vec2& b) {
   Vec2 d = b - a;
   double l2 = d.squaredNorm();
@@ -23,7 +19,6 @@ double dist_seg2(const Vec2& p, const Vec2& a, const Vec2& b) {
   return (p - (a + t * d)).norm();
 }
 
-// Crossing-parity interiority (open set of the ring).
 bool in_ring(const std::vector<Vec2>& ring, const Vec2& q) {
   bool in = false;
   const std::size_t n = ring.size();
@@ -46,7 +41,6 @@ double dist_ring(const std::vector<Vec2>& ring, const Vec2& q) {
   return best;
 }
 
-// The meshed domain: outline minus holes, with an `eps` boundary band.
 struct Domain2 {
   const std::vector<Vec2>& outline;
   const std::vector<std::vector<Vec2>>& holes;
@@ -74,9 +68,6 @@ struct Domain2 {
   }
 };
 
-// True when segments [a,b] and [c,d] touch anywhere but at a common endpoint
-// pair (endpoint of BOTH, within tol): a proper crossing, a T-junction onto an
-// interior, or a collinear overlap longer than tol.
 bool segments_conflict_tol(const Vec2& a, const Vec2& b, const Vec2& c, const Vec2& d,
                            double tol) {
   Vec2 d1 = b - a, d2 = d - c;
@@ -84,7 +75,6 @@ bool segments_conflict_tol(const Vec2& a, const Vec2& b, const Vec2& c, const Ve
   double denom = d1.x() * d2.y() - d1.y() * d2.x();
   Vec2 ca = c - a;
   if (std::fabs(denom) <= 1e-12 * l1 * l2) {
-    // Parallel: a conflict only when collinear AND overlapping by more than tol.
     double off_c = std::fabs(ca.x() * d1.y() - ca.y() * d1.x()) / l1;
     double off_d = std::fabs((d - a).x() * d1.y() - (d - a).y() * d1.x()) / l1;
     if (off_c > tol || off_d > tol) return false;
@@ -97,16 +87,12 @@ bool segments_conflict_tol(const Vec2& a, const Vec2& b, const Vec2& c, const Ve
   double t = (ca.x() * d2.y() - ca.y() * d2.x()) / denom;
   double u = (ca.x() * d1.y() - ca.y() * d1.x()) / denom;
   double e1 = tol / l1, e2 = tol / l2;
-  if (t < -e1 || t > 1 + e1 || u < -e2 || u > 1 + e2) return false;  // no contact
+  if (t < -e1 || t > 1 + e1 || u < -e2 || u > 1 + e2) return false;
   bool end1 = t <= e1 || t >= 1 - e1;
   bool end2 = u <= e2 || u >= 1 - e2;
   return !(end1 && end2);
 }
 
-// Mesh vertex indices lying on the axis [A, B], ordered by abscissa. The
-// mesher's contract makes every split point collinear with the input segment
-// (mesh2d.h), so a tight relative band suffices; candidates are read off the
-// constraint edges only.
 std::vector<int> axis_chain(const mesh2::TriMesh& m, const Vec2& A, const Vec2& B,
                             const std::string& at, Id bar) {
   Vec2 d = B - A;
@@ -136,11 +122,6 @@ std::vector<int> axis_chain(const mesh2::TriMesh& m, const Vec2& A, const Vec2& 
   return chain;
 }
 
-// Re-slice one bar load onto the sibling segments of a split bar. UDL / linear
-// loads become per-segment tranches (the tranche boundaries partition the
-// original range, so the resultant is preserved to round-off); a concentrated
-// load goes to the containing segment; thermal / prestrain fields are uniform
-// per length and are copied per segment.
 void slice_bar_load(const Load& l, const SplitBarRecord& sp, const std::string& case_name,
                     std::vector<Load>& out) {
   const double L = sp.s.back();
@@ -172,7 +153,7 @@ void slice_bar_load(const Load& l, const SplitBarRecord& sp, const std::string& 
           return;
         }
       }
-      return;  // unreachable
+      return;
     }
     case Load::Kind::BarUdl:
     case Load::Kind::BarLinear:
@@ -199,8 +180,6 @@ void slice_bar_load(const Load& l, const SplitBarRecord& sp, const std::string& 
           nl.F2 = l.F + (l.F2 - l.F) * fb;
         }
         if (l.kind == Load::Kind::BarParabolic && span > 0) {
-          // a parabola restricted to [c, d] is the parabola through its
-          // values at c, (c + d) / 2 and d
           const Vec3 qc = l.Fmid - 0.5 * (l.F + l.F2);
           auto q = [&](double x) {
             const double t = (x - a0) / span;
@@ -216,9 +195,6 @@ void slice_bar_load(const Load& l, const SplitBarRecord& sp, const std::string& 
     }
     case Load::Kind::PrestrainLinear:
     case Load::Kind::PrestrainParabolic: {
-      // an imposed field over the whole beam: each segment [c, d] takes the
-      // field restricted to it — a linear field through its values at c and
-      // d, a parabola through its values at c, (c + d) / 2 and d (exact)
       const bool para = l.kind == Load::Kind::PrestrainParabolic;
       require(L > 0, ctx + ": zero-length bar");
       auto field = [&](double fi, double fm, double fj, double x) {
@@ -248,28 +224,25 @@ void slice_bar_load(const Load& l, const SplitBarRecord& sp, const std::string& 
       return;
     }
     case Load::Kind::PrestrainPoint:
-      // Same policy as a tendon on a split beam: a concentrated dislocation
-      // authored on the WHOLE beam is refused by type, never silently
-      // re-sliced.
       fail(ctx + ": DEFOR CON on an auto-split beam is not supported — author the "
                  "dislocation on the mesh-conforming segment instead");
     default:
-      fail(ctx + ": unsupported load kind for re-slicing");  // defensive
+      fail(ctx + ": unsupported load kind for re-slicing");
   }
 }
 
-}  // namespace
+}
 
 SlabMeshResult mesh_slab(Model& model, Id slab_id, const SlabMeshOptions& opt) {
   require(finite(opt.weld_tol) && opt.weld_tol > 0,
           "mesh_slab: weld_tol must be finite and positive");
-  const Slab& s = model.slab(slab_id);  // typed lookup
+  const Slab& s = model.slab(slab_id);
   const std::string at = "slab " + std::to_string(slab_id);
   require(finite(s.t) && s.t > 0, at + ": thickness must be finite and positive");
   require(finite(s.mesh_size) && s.mesh_size > 0, at + ": mesh size must be finite and positive");
   require(opt.weld_tol < 0.5 * s.mesh_size,
           at + ": weld_tol must be well below the mesh size");
-  (void)model.material(s.material);  // typed dangling-reference check
+  (void)model.material(s.material);
   require(s.outline.size() >= 3, at + ": outline needs at least 3 points");
   for (const Vec3& p : s.outline) require(finite(p), at + ": non-finite outline point");
   for (const auto& h : s.holes) {
@@ -280,7 +253,6 @@ SlabMeshResult mesh_slab(Model& model, Id slab_id, const SlabMeshOptions& opt) {
     require(sh.slab != slab_id,
             at + ": already meshed (shell " + std::to_string(sh.id) + " carries its id)");
 
-  // ---- plane fit (Newell normal through outline[0]) ----
   const Vec3 origin = s.outline.front();
   Vec3 nrm = Vec3::Zero();
   Vec3 lo = origin, hi = origin;
@@ -296,10 +268,6 @@ SlabMeshResult mesh_slab(Model& model, Id slab_id, const SlabMeshOptions& opt) {
           at + ": degenerate (zero-area) outline");
   const Vec3 unit_n = nrm.normalized();
   auto plane_dev = [&](const Vec3& p) { return std::fabs((p - origin).dot(unit_n)); };
-  // Planarity gate = the WELDING tolerance (stricter than Model::validate's
-  // 1e-6*diag record gate): the raise step projects every ring vertex exactly
-  // into the plane, and a corner farther off-plane than weld_tol could no
-  // longer weld back onto its own pre-existing node.
   {
     double dev = 0;
     for (const Vec3& p : s.outline) dev = std::max(dev, plane_dev(p));
@@ -309,14 +277,11 @@ SlabMeshResult mesh_slab(Model& model, Id slab_id, const SlabMeshOptions& opt) {
             at + ": outline/hole ring is not planar within the welding tolerance (deviation " +
                 std::to_string(dev) + " m > weld_tol " + std::to_string(opt.weld_tol) + " m)");
   }
-  // The ONE shared frame definition (shell.h). The mesh frame deliberately
-  // ignores Slab::local_x: that override steers RESULT axes, not geometry.
   const Mat3 fr = plane_frame(unit_n);
   const Vec3 xh = fr.row(0), yh = fr.row(1);
   auto to2 = [&](const Vec3& p) { return Vec2((p - origin).dot(xh), (p - origin).dot(yh)); };
   auto to3 = [&](const Vec2& q) { return Vec3(origin + q.x() * xh + q.y() * yh); };
 
-  // Project the rings straight into the mesher input; `dom` references them.
   mesh2::MeshInput min2;
   min2.outline.reserve(s.outline.size());
   for (const Vec3& p : s.outline) min2.outline.push_back(to2(p));
@@ -328,12 +293,11 @@ SlabMeshResult mesh_slab(Model& model, Id slab_id, const SlabMeshOptions& opt) {
   }
   const Domain2 dom{min2.outline, min2.holes, opt.weld_tol};
 
-  // ---- in-plane bar detection (model.bars order) ----
   struct Det {
     Id id = 0;
     Id ni = 0, nj = 0;
     Vec2 a, b;
-    std::vector<int> chain;  // mesh vertex indices along the axis
+    std::vector<int> chain;
   };
   std::vector<Det> det;
   for (const Bar& b : model.bars) {
@@ -342,14 +306,12 @@ SlabMeshResult mesh_slab(Model& model, Id slab_id, const SlabMeshOptions& opt) {
     const Vec3& pb = model.node(b.nj).x;
     if (plane_dev(pa) > opt.weld_tol || plane_dev(pb) > opt.weld_tol) continue;
     Vec2 a2 = to2(pa), b2 = to2(pb);
-    if ((b2 - a2).norm() <= opt.weld_tol) continue;  // degenerate in-plane projection
+    if ((b2 - a2).norm() <= opt.weld_tol) continue;
     if (!dom.inside_or_boundary(a2) || !dom.inside_or_boundary(b2)) continue;
-    // A boundary-running bar (midpoint on a ring) is excluded from mixing.
     if (!dom.interior_strict(0.5 * (a2 + b2))) continue;
     det.push_back(Det{b.id, b.ni, b.nj, a2, b2, {}});
   }
 
-  // ---- conflict rejection (typed, actionable, BEFORE any mutation) ----
   for (std::size_t i = 0; i < det.size(); ++i)
     for (std::size_t j = i + 1; j < det.size(); ++j)
       if (segments_conflict_tol(det[i].a, det[i].b, det[j].a, det[j].b, opt.weld_tol))
@@ -357,8 +319,7 @@ SlabMeshResult mesh_slab(Model& model, Id slab_id, const SlabMeshOptions& opt) {
              " cross inside the slab without a shared node — split them at a common node or "
              "move one out of the slab plane");
 
-  // ---- imposed points: pre-existing in-plane interior nodes (nodes order) ----
-  std::vector<Vec2> verts;  // every already-collected input vertex, for dedup
+  std::vector<Vec2> verts;
   for (const Vec2& p : min2.outline) verts.push_back(p);
   for (const auto& h : min2.holes)
     for (const Vec2& p : h) verts.push_back(p);
@@ -382,7 +343,6 @@ SlabMeshResult mesh_slab(Model& model, Id slab_id, const SlabMeshOptions& opt) {
     extra.push_back(q);
   }
 
-  // ---- triangulate ----
   for (const Det& d : det) min2.segments.emplace_back(d.a, d.b);
   min2.points = std::move(extra);
   min2.target_h = s.mesh_size;
@@ -406,10 +366,9 @@ SlabMeshResult mesh_slab(Model& model, Id slab_id, const SlabMeshOptions& opt) {
              " deg quality policy within its size budget — the mesh is valid but partial "
              "(allow_partial was set)"});
 
-  // ---- 2-D axis chains + split blockers (still BEFORE any mutation) ----
   for (Det& d : det) {
     d.chain = axis_chain(res.mesh, d.a, d.b, at, d.id);
-    if (d.chain.size() < 3) continue;  // the bar will stay whole
+    if (d.chain.size() < 3) continue;
     const std::string who = at + ": bar " + std::to_string(d.id) +
                             " must be auto-split by the slab mesh but ";
     for (const Tendon& t : model.tendons)
@@ -424,7 +383,6 @@ SlabMeshResult mesh_slab(Model& model, Id slab_id, const SlabMeshOptions& opt) {
               who + "it carries a modal-mass entry, which cannot be sliced");
   }
 
-  // ---- raise + weld (mesher node order; candidates = pre-existing nodes) ----
   const std::size_t n_pre = model.nodes.size();
   std::vector<char> claimed(n_pre, 0);
   res.nodes.reserve(res.mesh.nodes.size());
@@ -434,7 +392,7 @@ SlabMeshResult mesh_slab(Model& model, Id slab_id, const SlabMeshOptions& opt) {
     double bestd = 1e300;
     for (std::size_t k = 0; k < n_pre; ++k) {
       double dd = (model.nodes[k].x - p3).norm();
-      if (dd < bestd) {  // strict: ties keep the lower index
+      if (dd < bestd) {
         bestd = dd;
         best = k;
       }
@@ -452,7 +410,6 @@ SlabMeshResult mesh_slab(Model& model, Id slab_id, const SlabMeshOptions& opt) {
     }
   }
 
-  // ---- shells (mesher triangle order) ----
   res.shells.reserve(res.mesh.tris.size());
   for (const auto& tr : res.mesh.tris)
     res.shells.push_back(model.add_shell({res.nodes[static_cast<std::size_t>(tr[0])],
@@ -460,7 +417,6 @@ SlabMeshResult mesh_slab(Model& model, Id slab_id, const SlabMeshOptions& opt) {
                                           res.nodes[static_cast<std::size_t>(tr[2])]},
                                          s.t, s.material, slab_id));
 
-  // ---- auto-split (in-place replacement) + load re-slicing ----
   Id next_bar_id = 0;
   for (const Bar& b : model.bars) next_bar_id = std::max(next_bar_id, b.id);
   ++next_bar_id;
@@ -483,7 +439,7 @@ SlabMeshResult mesh_slab(Model& model, Id slab_id, const SlabMeshOptions& opt) {
     }
 
     if (rec.chain_nodes.size() == 2) {
-      rec.segments = {d.id};  // untouched — the mesh put no vertex inside the axis
+      rec.segments = {d.id};
       res.split_bars.push_back(std::move(rec));
       continue;
     }
@@ -496,11 +452,10 @@ SlabMeshResult mesh_slab(Model& model, Id slab_id, const SlabMeshOptions& opt) {
     std::vector<Bar> segs;
     segs.reserve(rec.chain_nodes.size() - 1);
     for (std::size_t k = 0; k + 1 < rec.chain_nodes.size(); ++k) {
-      Bar sb = orig;  // material, section, kind, roll, soil copied
+      Bar sb = orig;
       sb.id = next_bar_id++;
       sb.ni = rec.chain_nodes[k];
       sb.nj = rec.chain_nodes[k + 1];
-      // End releases belong to the TRUE ends only.
       sb.releases = Releases{};
       if (k == 0)
         for (int c = 0; c < 6; ++c)
@@ -508,8 +463,6 @@ SlabMeshResult mesh_slab(Model& model, Id slab_id, const SlabMeshOptions& opt) {
       if (k + 2 == rec.chain_nodes.size())
         for (int c = 6; c < 12; ++c)
           sb.releases[static_cast<std::size_t>(c)] = orig.releases[static_cast<std::size_t>(c)];
-      // Rigid-arm eccentricity: linear interpolation along the axis (exact for
-      // the constant offsets of a composite girder).
       double t0 = rec.s[k] / L_tot, t1 = rec.s[k + 1] / L_tot;
       sb.ecc[0] = orig.ecc[0] * (1.0 - t0) + orig.ecc[1] * t0;
       sb.ecc[1] = orig.ecc[0] * (1.0 - t1) + orig.ecc[1] * t1;
@@ -522,8 +475,6 @@ SlabMeshResult mesh_slab(Model& model, Id slab_id, const SlabMeshOptions& opt) {
     res.split_bars.push_back(std::move(rec));
   }
 
-  // Re-slice the existing bar loads of every split bar (ordered map: lookups
-  // only, but determinism costs nothing).
   std::map<Id, const SplitBarRecord*> split_of;
   for (const SplitBarRecord& r : res.split_bars)
     if (r.segments.size() >= 2) split_of[r.original] = &r;
@@ -552,4 +503,4 @@ SlabMeshResult mesh_slab(Model& model, Id slab_id, const SlabMeshOptions& opt) {
   return res;
 }
 
-}  // namespace keta
+}

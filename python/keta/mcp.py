@@ -28,33 +28,31 @@ import unicodedata
 from collections import Counter
 from functools import lru_cache
 from importlib import resources
+from typing import Any
 
 __all__ = ["search_documentation", "read_section", "list_contents", "list_examples", "read_example",
            "describe_api", "main"]
 
 LANGUAGES = ("en", "fr")
 
-
 @lru_cache(maxsize=1)
-def _corpus() -> dict:
+def _corpus() -> dict[str, Any]:
     with resources.files("keta").joinpath("docs_corpus.json.gz").open("rb") as f:
-        return json.loads(gzip.decompress(f.read()).decode("utf-8"))
-
+        data: dict[str, Any] = json.loads(gzip.decompress(f.read()).decode("utf-8"))
+        return data
 
 def _words(text: str) -> list[str]:
     t = unicodedata.normalize("NFKD", text.lower())
     t = "".join(c for c in t if not unicodedata.combining(c))
     return re.findall(r"[a-z0-9_]+", t)
 
-
 @lru_cache(maxsize=2)
-def _index(lang: str):
+def _index(lang: str) -> tuple[list[dict[str, Any]], list[tuple[Counter[str], int]], Counter[str], float]:
     """BM25 index of the sections of one language: (sections, term frequencies, document frequencies, mean length)."""
     secs = [s for s in _corpus()["sections"] if s["lang"] == lang]
     tfs = []
-    df: Counter = Counter()
+    df: Counter[str] = Counter()
     for s in secs:
-        # the title and the chapter title weigh three times the body
         words = _words(s["text"]) + 3 * (_words(s["title"]) + _words(s["chapter_title"]))
         tf = Counter(words)
         tfs.append((tf, len(words)))
@@ -62,13 +60,11 @@ def _index(lang: str):
     mean = sum(n for _, n in tfs) / max(len(tfs), 1)
     return secs, tfs, df, mean
 
-
 def _check_lang(language: str) -> str:
     language = (language or "en").lower()
     if language not in LANGUAGES:
         raise ValueError(f"language must be one of {LANGUAGES}")
     return language
-
 
 def _excerpt(text: str, terms: set[str], width: int = 300) -> str:
     """A window of the text around the first occurrence of a query term."""
@@ -78,8 +74,7 @@ def _excerpt(text: str, terms: set[str], width: int = 300) -> str:
     out = flat[start:start + width].strip()
     return ("… " if start else "") + out + (" …" if start + width < len(flat) else "")
 
-
-def search_documentation(query: str, language: str = "en", limit: int = 8) -> list[dict]:
+def search_documentation(query: str, language: str = "en", limit: int = 8) -> list[dict[str, Any]]:
     """Search the user manual and the calculation principles.
 
     Returns the best matching sections (id, document, chapter, title, url, excerpt), most relevant
@@ -106,8 +101,7 @@ def search_documentation(query: str, language: str = "en", limit: int = 8) -> li
                  title=s["title"], url=s["url"], excerpt=_excerpt(s["text"], terms))
             for _, s in scores[:max(1, int(limit))]]
 
-
-def read_section(section_id: str) -> dict:
+def read_section(section_id: str) -> dict[str, Any]:
     """Full text (Markdown, formulas in LaTeX) of a section, e.g. ``en/manual/14.2``.
 
     A chapter number alone (``en/manual/14``) returns the chapter introduction followed by the list of
@@ -125,11 +119,10 @@ def read_section(section_id: str) -> dict:
                            if x["id"].startswith(prefix)]
     return out
 
-
-def list_contents(language: str = "en", document: str = "") -> list[dict]:
+def list_contents(language: str = "en", document: str = "") -> list[dict[str, Any]]:
     """Table of contents: chapters with their numbered sections (``document``: 'manual', 'principles' or both)."""
     lang = _check_lang(language)
-    out: list[dict] = []
+    out: list[dict[str, Any]] = []
     for s in _corpus()["sections"]:
         if s["lang"] != lang or (document and f"/{document}/" not in s["id"]):
             continue
@@ -140,8 +133,7 @@ def list_contents(language: str = "en", document: str = "") -> list[dict]:
             out[-1]["sections"].append(dict(id=s["id"], title=f'{s["number"]} {s["title"]}'))
     return out
 
-
-def list_examples(language: str = "en", query: str = "") -> list[dict]:
+def list_examples(language: str = "en", query: str = "") -> list[dict[str, Any]]:
     """The runnable examples of the user manual (name and first comment line), optionally filtered by words."""
     lang = _check_lang(language)
     terms = set(_words(query))
@@ -156,8 +148,7 @@ def list_examples(language: str = "en", query: str = "") -> list[dict]:
         out.append(dict(name=e["name"], summary=first))
     return out
 
-
-def read_example(name: str, language: str = "en") -> dict:
+def read_example(name: str, language: str = "en") -> dict[str, Any]:
     """Code of an example of the user manual and the output it produces."""
     lang = _check_lang(language)
     stem = name.strip().removesuffix(".py")
@@ -166,67 +157,110 @@ def read_example(name: str, language: str = "en") -> dict:
             return dict(name=e["name"], code=e["code"], output=e["output"])
     raise KeyError(f"unknown example {name!r}; use list_examples")
 
+def _api_objects() -> dict[str, Any]:
+    """Every documented object of the 2.0 package, by its name as a user writes it: ``Model``, the
+    families of a model (``m.dynamics``, written ``m.dynamics.modal``), the collections and entities
+    (``kinds.Bars``), the parameter objects and results, the domain submodules (``ec3.epsilon``)."""
+    import functools
 
-def describe_api(name: str) -> dict:
-    """Signature and docstring of a class, method or function of the installed module.
+    import keta
+    from keta import _analyses, _containers, _model
 
-    ``name`` may be ``Model``, ``Model.add_beam``, ``keta.modal_combination`` or a bare method name
-    (``add_beam``), which is looked up in every class. For a class, the list of its public members is
-    returned too.
+    out: dict[str, Any] = {"Model": keta.Model, "options": keta.options}
+    for name, attr in vars(_model.Model).items():
+        fn = attr.fget if isinstance(attr, property) else attr.func if isinstance(attr, functools.cached_property) \
+            else None
+        if fn is None or name.startswith("_"):
+            continue
+        ret = inspect.signature(fn).return_annotation
+        cls = (getattr(_analyses, ret, None) or getattr(_containers, ret, None)) if isinstance(ret, str) else ret
+        if inspect.isclass(cls) and (issubclass(cls, _analyses._Family) or issubclass(cls, _containers.Collection)):
+            out[f"m.{name}"] = cls
+    for mod_name in ("kinds", "params", "results", "errors", "files", "units", "ec2", "ec3", "ec4", "ec8", "road",
+                     "rail", "footbridge", "soil", "fire", "wind", "prestress", "sections", "rc", "dynamics"):
+        mod = getattr(keta, mod_name)
+        out[mod_name] = mod
+        for n in getattr(mod, "__all__", []):
+            out[f"{mod_name}.{n}"] = getattr(mod, n)
+    return out
+
+def describe_api(name: str) -> dict[str, Any]:
+    """Signature and docstring of a class, method or function of the installed package.
+
+    ``name`` may be ``Model``, ``m.dynamics.modal`` (a family of a model and its method),
+    ``kinds.Bars.add``, ``ec3.epsilon`` or a bare method name (``modal``), looked up in every class.
+    For a class, the list of its public members is returned too.
     """
     import keta
 
+    objs = _api_objects()
     path = name.strip().removeprefix("keta.")
     found = []
-    obj = keta
-    try:
-        for part in path.split("."):
-            obj = getattr(obj, part)
-        found.append((path, obj))
-    except AttributeError:
-        if "." not in path:
-            for cname, cls in inspect.getmembers(keta, inspect.isclass):
-                if hasattr(cls, path):
-                    found.append((f"{cname}.{path}", getattr(cls, path)))
+    if path in objs:
+        found.append((path, objs[path]))
+    else:
+        base = None
+        for key in sorted(objs, key=len, reverse=True):
+            if path.startswith(key + "."):
+                base = key
+                break
+        if base is not None:
+            obj = objs[base]
+            try:
+                for part in path[len(base) + 1:].split("."):
+                    obj = getattr(obj, part)
+                found.append((path, obj))
+            except AttributeError:
+                pass
+        if not found and "." not in path:
+            for key, o in objs.items():
+                if inspect.isclass(o) and any(path in vars(c) for c in o.__mro__ if c is not object):
+                    found.append((f"{key}.{path}", getattr(o, path)))
     if not found:
         raise KeyError(f"no attribute {name!r} in keta")
     out = []
     for qual, o in found[:10]:
-        item = dict(name=f"keta.{qual}", doc=inspect.getdoc(o) or "")
+        target = o.fget if isinstance(o, property) else o
+        try:
+            sig = f"{qual.rsplit('.', 1)[-1]}{inspect.signature(target)}" if callable(target) else ""
+        except (TypeError, ValueError):
+            sig = ""
+        item: dict[str, Any] = dict(name=f"keta.{qual}" if not qual.startswith("m.") else qual, signature=sig,
+                                    doc=inspect.getdoc(target) or "")
         if inspect.isclass(o):
             item["members"] = sorted(n for n in dir(o) if not n.startswith("_"))
         out.append(item)
     return dict(version=keta.__version__, matches=out)
 
-
 INSTRUCTIONS = (
     "keta is a finite-element kernel for bar structures and bridges, written in C++20 and driven from Python "
-    "(import keta). SI units (m, N, Pa, kg, rad), global Z axis upwards. Use search_documentation to find the "
+    "(import keta, Python API 2.0: m.nodes.add, m.cases.add, m.analyze, the families m.stability, "
+    "m.dynamics ...). SI units (m, N, Pa, kg, rad), global Z axis upwards. Use search_documentation to find the "
     "relevant sections of the user manual (every command, its parameters and an executed example) and of the "
     "calculation principles, read_section to read them, list_examples / read_example for complete scripts with "
     "their output, and describe_api for the exact signature of a method in the installed version. Documentation "
     "exists in English ('en') and French ('fr')."
 )
 
-
-def build_server():
+def build_server() -> Any:
     """The MCP server (mcp >= 2: MCPServer; mcp 1.x: FastMCP)."""
+    import importlib
+
+    Server: Any
     try:
-        from mcp.server.mcpserver import MCPServer as Server
-    except ImportError:
+        Server = importlib.import_module("mcp.server.mcpserver").MCPServer
+    except (ImportError, AttributeError):
         try:
-            from mcp.server.fastmcp import FastMCP as Server
-        except ImportError as e:
+            Server = importlib.import_module("mcp.server.fastmcp").FastMCP
+        except (ImportError, AttributeError) as e:
             raise SystemExit('the MCP server needs the "mcp" package: pip install "keta[mcp]"') from e
     server = Server("keta", instructions=INSTRUCTIONS)
     for f in (search_documentation, read_section, list_contents, list_examples, read_example, describe_api):
         server.tool()(f)
     return server
 
-
 def main() -> None:
     build_server().run("stdio")
-
 
 if __name__ == "__main__":
     main()

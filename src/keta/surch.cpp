@@ -19,15 +19,15 @@
 namespace keta {
 
 namespace {
-// Runs fn(i) for i in [0, n) on the hardware threads (the per-target SURCH
-// evaluations are independent and read-only on the shared core); the first
-// exception is rethrown on the caller's thread. Results are written by
-// index, so the outcome is identical to the sequential loop.
+void with_own_placement_caches(const std::function<void()>& body);
+
 void parallel_for_index(std::size_t n, const std::function<void(std::size_t)>& fn) {
   std::size_t nt = std::max<std::size_t>(1, std::thread::hardware_concurrency());
   nt = std::min(nt, n);
   if (nt <= 1) {
-    for (std::size_t i = 0; i < n; ++i) fn(i);
+    with_own_placement_caches([&] {
+      for (std::size_t i = 0; i < n; ++i) fn(i);
+    });
     return;
   }
   std::atomic<std::size_t> next{0};
@@ -37,34 +37,30 @@ void parallel_for_index(std::size_t n, const std::function<void(std::size_t)>& f
   std::vector<std::thread> pool;
   for (std::size_t t = 0; t < nt; ++t)
     pool.emplace_back([&] {
-      for (std::size_t i; !stop && (i = next++) < n;) {
-        try {
-          fn(i);
-        } catch (...) {
-          std::lock_guard<std::mutex> lk(mu);
-          if (!err) err = std::current_exception();
-          stop = true;
+      with_own_placement_caches([&] {
+        for (std::size_t i; !stop && (i = next++) < n;) {
+          try {
+            fn(i);
+          } catch (...) {
+            std::lock_guard<std::mutex> lk(mu);
+            if (!err) err = std::current_exception();
+            stop = true;
+          }
         }
-      }
+      });
     });
   for (std::thread& th : pool) th.join();
   if (err) std::rethrow_exception(err);
 }
-}  // namespace
+}
 
-// ===========================================================================
-// 1. TABLIER (manuel p.126-135)
-// ===========================================================================
-
-int st1_lane_count(double width, bool eurocode) {
+int legacy_lane_count(double width, bool eurocode) {
   require(width >= 0 && finite(width), "TABLIER: largeur de zone non finie ou negative");
   if (eurocode) {
-    // EN 1991-2 §4.2.3 tel que tabulé p.164.
     if (width < 5.40) return width > 0 ? 1 : 0;
     if (width < 6.00) return 2;
     return static_cast<int>(width / 3.0);
   }
-  // Fasc. 61 titre II art. 2, tel que tabulé p.126.
   if (width < 5.00) return width > 0 ? 1 : 0;
   if (width <= 6.00) return 2;
   return static_cast<int>(width / 3.0);
@@ -105,13 +101,11 @@ std::vector<DeckLane> Tablier::lanes(const std::vector<int>& ids) const {
 }
 
 std::vector<DeckLane> Tablier::lanes(const std::vector<int>& ids, bool eurocode) const {
-  const bool trafic_class = eurocode;  // the lane rules of the family asked for
+  const bool trafic_class = eurocode;
   std::vector<DeckLane> out;
   std::vector<int> zs = resolved_zones(ids);
   if (zs.empty()) return out;
   const double half = width() / 2.0;
-  // Abscisse transversale du bord gauche de chaque zone (le tablier est centré
-  // sur l'axe des barres, zone 1 à gauche — p.128).
   std::vector<double> left(zones.size(), 0.0);
   double acc = -half;
   for (std::size_t i = 0; i < zones.size(); ++i) {
@@ -120,11 +114,8 @@ std::vector<DeckLane> Tablier::lanes(const std::vector<int>& ids, bool eurocode)
   }
   for (int id : zs) {
     const TransZone& z = zones[static_cast<std::size_t>(id) - 1];
-    int n = z.nvoies > 0 ? z.nvoies : st1_lane_count(z.width, trafic_class);
+    int n = z.nvoies > 0 ? z.nvoies : legacy_lane_count(z.width, trafic_class);
     if (n <= 0) continue;
-    // Fasc.61 : la « largeur réelle de la voie » partage la zone (a2 = v0/v).
-    // Eurocode : voies de 3,00 m (ou L/2 entre 5,40 et 6,00), le reste est
-    // une aire résiduelle.
     double lw = z.width / n;
     if (trafic_class) lw = (z.width >= 5.40 && z.width < 6.00) ? z.width / 2 : 3.0;
     for (int j = 0; j < n; ++j) {
@@ -139,17 +130,16 @@ std::vector<DeckLane> Tablier::lanes(const std::vector<int>& ids, bool eurocode)
 }
 
 namespace {
-// Profile of one bar (nullptr = coefficient 1: not in any listekb, p.134).
 const RepTransBlock* rep_block_of(const Tablier& t, Id bar) {
   const RepTransBlock* blk = nullptr;
   for (const RepTransBlock& b : t.rep_trans)
     for (Id id : b.bars)
-      if (id == bar) blk = &b;  // a later KBARRE line redefines the bar
+      if (id == bar) blk = &b;
   return blk;
 }
 const std::vector<double> kUnitProfile = {1.0};
 const std::vector<double>& rep_profile(const RepTransBlock* b) { return b ? b->k : kUnitProfile; }
-}  // namespace
+}
 
 bool Tablier::rep_trans_uniform() const {
   if (rep_trans.empty() || bars.empty()) return true;
@@ -164,17 +154,17 @@ double Tablier::rep_coef(Id study_bar, double y, double half_width) const {
   const bool on_deck = std::find(bars.begin(), bars.end(), study_bar) != bars.end();
   const RepTransBlock* blk = nullptr;
   if (!bars.empty() && (!on_deck || rep_trans_uniform()))
-    blk = rep_block_of(*this, bars.front());  // the deck's (uniform) profile
+    blk = rep_block_of(*this, bars.front());
   else
     blk = rep_block_of(*this, study_bar);
-  if (blk == nullptr) return 1.0;  // p.134 : coefficient 1 hors de listekb
+  if (blk == nullptr) return 1.0;
   const std::vector<double>& k = blk->k;
   require(!k.empty(), "REP_TRANS: liste de coefficients vide");
   if (k.size() == 1) return k[0];
   const double half = width() / 2.0;
   require(half > 0, "REP_TRANS: ZONE_TRANS doit etre defini (p.130)");
   auto at = [&](double yy) {
-    double t = (std::clamp(yy, -half, half) + half) / (2 * half);  // 0..1
+    double t = (std::clamp(yy, -half, half) + half) / (2 * half);
     double u = t * static_cast<double>(k.size() - 1);
     std::size_t i = static_cast<std::size_t>(std::floor(u));
     if (i + 1 >= k.size()) return k.back();
@@ -182,8 +172,6 @@ double Tablier::rep_coef(Id study_bar, double y, double half_width) const {
     return k[i] + f * (k[i + 1] - k[i]);
   };
   if (half_width <= 0) return at(y);
-  // Impact diffusé : moyenne du coefficient sur l'empreinte, intégrale exacte
-  // de la ligne brisée (trapèzes entre ses nœuds, constante hors du tablier).
   double a = y - half_width, b = y + half_width;
   std::vector<double> cuts{a, b};
   for (std::size_t i = 0; i < k.size(); ++i) {
@@ -216,7 +204,6 @@ double Tablier::rep_extreme(Id study_bar, double lo, double hi, double half_widt
     }
   }
   std::sort(c.begin(), c.end());
-  // the vertex of each quadratic piece (3-point fit)
   const std::size_t m = c.size();
   for (std::size_t i = 0; i + 1 < m; ++i) {
     const double a = c[i], b = c[i + 1];
@@ -225,7 +212,7 @@ double Tablier::rep_extreme(Id study_bar, double lo, double hi, double half_widt
                  fb = rep_coef(study_bar, b, half_width);
     const double den = fa - 2 * fm + fb;
     if (std::fabs(den) > 1e-15 * (std::fabs(fa) + std::fabs(fb) + 1)) {
-      const double t = 0.5 * (fa - fb) / den + 0.5;  // vertex in [0, 1]
+      const double t = 0.25 * (fa - fb) / den + 0.5;
       if (t > 0 && t < 1) c.push_back(a + t * (b - a));
     }
   }
@@ -259,16 +246,11 @@ void Tablier::validate() const {
   }
 }
 
-// ===========================================================================
-// 2. TABLES ET DENSITÉS RÉGLEMENTAIRES (p.138-146)
-// ===========================================================================
-
 namespace {
-// Table [classe][nombre de voies chargées 1..5], 0 = combinaison interdite.
 constexpr double kA1[3][5] = {
-    {1.00, 1.00, 0.90, 0.75, 0.70},  // classe 1
-    {1.00, 0.90, 0.00, 0.00, 0.00},  // classe 2
-    {0.90, 0.80, 0.00, 0.00, 0.00},  // classe 3
+    {1.00, 1.00, 0.90, 0.75, 0.70},
+    {1.00, 0.90, 0.00, 0.00, 0.00},
+    {0.90, 0.80, 0.00, 0.00, 0.00},
 };
 constexpr double kBc[3][5] = {
     {1.20, 1.10, 0.95, 0.80, 0.70},
@@ -287,43 +269,78 @@ double table_lookup(const double* row, int n_cols, int n_lanes, const char* what
   int i = std::min(n_lanes, n_cols) - 1;
   return row[i];
 }
-}  // namespace
+}
 
-double st1_a1(int cls, int n_lanes) {
+double legacy_a1(int cls, int n_lanes) {
   require(cls >= 1 && cls <= 3, "a1: classe 1..3 (Fasc.61 art. 3)");
   return table_lookup(kA1[cls - 1], 5, n_lanes, "a1");
 }
-double st1_v0(int cls) {
+double legacy_v0(int cls) {
   require(cls >= 1 && cls <= 3, "v0: classe 1..3");
   return kV0[cls - 1];
 }
-double st1_bc(int cls, int n_lanes) {
+double legacy_bc(int cls, int n_lanes) {
   require(cls >= 1 && cls <= 3, "bc: classe 1..3");
   return table_lookup(kBc[cls - 1], 5, n_lanes, "bc");
 }
-double st1_bt(int cls, int n_lanes) {
+double legacy_bt(int cls, int n_lanes) {
   require(cls >= 1 && cls <= 3, "bt: classe 1..3");
   return table_lookup(kBt[cls - 1], 3, n_lanes, "bt");
 }
 
-double st1_al(double L) {
+double legacy_al(double L) {
   require(L >= 0 && finite(L), "A(l): longueur chargee non finie ou negative");
   return 0.23 + 36.0 / (12.0 + L);
 }
-double st1_al_frein(double L, double S) {
-  require(S >= 0 && finite(S), "A(l) FREIN: surface chargee non finie ou negative");
-  return st1_al(L) / (20.0 + 0.0035 * S);
+namespace {
+double calech_tabulated(double L, int n, double last, double (*law)(double)) {
+  double x0 = 0, x1 = 0.2;
+  for (int k = 1; k < n; ++k) {
+    if (k + 1 == n && last > 0) x1 = last;
+    if (L <= x1) {
+      const double f = (L - x0) / (x1 - x0);
+      return law(x0) + f * (law(x1) - law(x0));
+    }
+    if (k + 1 < n) {
+      x0 = x1;
+      x1 *= 1.2;
+    }
+  }
+  return law(x1);
 }
-double st1_al_plancher(double L) {
+double frein_law(double L) { return legacy_al(L) / (20.0 + 0.00035 * 3.5 * L); }
+double plancher_frein_law(double L) { return (0.4 - 0.0002 * L) / (20.0 + 0.00035 * 3.5 * L); }
+}
+double legacy_al_calech(double L) {
+  require(L >= 0 && finite(L), "A(l): longueur chargee non finie ou negative");
+  return calech_tabulated(L, 70, 0.0, legacy_al);
+}
+double legacy_al_frein_calech(double L) {
+  require(L >= 0 && finite(L), "A(l) FREIN: longueur chargee non finie ou negative");
+  return calech_tabulated(L, 70, 0.0, frein_law);
+}
+double legacy_al_plancher_frein_calech(double L) {
+  require(L >= 0 && finite(L), "A(l) PLANCHER FREIN: longueur chargee non finie");
+  return calech_tabulated(L, 53, 2000.0, plancher_frein_law);
+}
+double legacy_al_pieton_calech(double L) {
+  require(L >= 0 && finite(L), "A(l) PIETON: longueur chargee non finie");
+  return calech_tabulated(L, 70, 0.0, legacy_al_pieton);
+}
+double legacy_al_frein(double L, double S) {
+  require(S >= 0 && finite(S), "A(l) FREIN: surface chargee non finie ou negative");
+  return legacy_al(L) / (20.0 + 0.0035 * S);
+}
+double legacy_al_plancher(double L) {
   require(L >= 0 && finite(L), "A(l) PLANCHER: longueur chargee non finie");
   return std::max(0.0, 0.4 - 0.0002 * L);
 }
-double st1_al_plancher_frein(double L, double S) {
+double legacy_al_plancher_frein(double L, double S) {
   require(S >= 0 && finite(S), "A(l) PLANCHER FREIN: surface chargee non finie");
-  return st1_al_plancher(L) / (20.0 + 0.0035 * S);
+  return legacy_al_plancher(L) / (20.0 + 0.0035 * S);
 }
-double st1_trot() { return 0.150; }
-double st1_al_pieton(double L) {
+double legacy_trot() { return 0.150; }
+double legacy_al_pieton(double L) {
   require(L >= 0 && finite(L), "A(l) PIETON: longueur chargee non finie");
   return 0.2 + 15.0 / (50.0 + L);
 }
@@ -370,22 +387,16 @@ EurocodeParams EurocodeParams::scaled_forces(double f) const {
 EurocodeParams EurocodeParams::traffic_class(int cls) {
   EurocodeParams p;
   switch (cls) {
-    // p.164 : αQ1, αQi, αq1, αqi, αqr, QLM2 (= beta).
     case 1: p.aQ1 = 1.0;  p.aQi = 1.0;  p.aq1 = 1.00; p.aqi = 1.20; p.aqr = 1.20; p.beta_lm2 = 0.8; break;
     case 2: p.aQ1 = 0.9;  p.aQi = 0.8;  p.aq1 = 0.70; p.aqi = 1.00; p.aqr = 1.00; p.beta_lm2 = 0.8; break;
     case 4: p.aQ1 = 0.32; p.aQi = 0.48; p.aq1 = 0.58; p.aqi = 2.09; p.aqr = 2.09; p.beta_lm2 = 0.56; break;
     case 5: p.aQ1 = 0.20; p.aQi = 0.30; p.aq1 = 0.36; p.aqi = 1.30; p.aqr = 1.30; p.beta_lm2 = 0.36; break;
     case 6: p.aQ1 = 0.06; p.aQi = 0.09; p.aq1 = 0.21; p.aqi = 0.76; p.aqr = 0.76; p.beta_lm2 = 0.15; break;
-    // p.168 : la classe 3 est tabulée (0,8 ; 0,5 ; 0,5 ; 1 ; 1 ; 0,8)
     case 3: p.aQ1 = 0.8;  p.aQi = 0.5;  p.aq1 = 0.50; p.aqi = 1.00; p.aqr = 1.00; p.beta_lm2 = 0.8; break;
     default: fail("EUROCODE CLASSE TRAFIC: classe 1 a 6");
   }
   return p;
 }
-
-// ===========================================================================
-// 3. CATALOGUE DE CONVOIS (p.145-155)
-// ===========================================================================
 
 double ConvoyDef::total_t() const {
   double t = 0;
@@ -396,7 +407,8 @@ double ConvoyDef::total_t() const {
 ConvoyDef ConvoyDef::mirrored() const {
   ConvoyDef m = *this;
   m.name += "/SENS2";
-  for (ConvoyAxle& a : m.axles) a.xl = longueur - a.xl;
+  const double enc = longueur > 1e-6 * (1 + 1e-9) ? longueur : 0.0;
+  for (ConvoyAxle& a : m.axles) a.xl = enc - a.xl;
   std::reverse(m.axles.begin(), m.axles.end());
   return m;
 }
@@ -430,7 +442,6 @@ ConvoyAxle mk_axle(double xl, double w, double il = 0, double it = 0,
   return a;
 }
 
-// Train d'essieux régulier : n essieux de poids w, pas constant.
 void push_regular(ConvoyDef& c, int n, double w, double pitch, double x0, double il, double it,
                   const std::vector<double>& yl) {
   for (int i = 0; i < n; ++i)
@@ -444,27 +455,13 @@ std::string upper(const std::string& s) {
   return o;
 }
 
-// --- catalogue ---------------------------------------------------------
-//
-// Chaque convoi est cité avec la page du manuel ST1 v24 dont il est tiré et
-// le niveau de CONFIANCE de la reconstruction, l'OCR des figures du manuel
-// perdant la mise en page des cotes :
-//   HAUTE   — le manuel donne l'équivalent CONV complet (Bc p.162, Mc120 p.162)
-//             ou les cotes sont sans ambiguïté et bouclent arithmétiquement ;
-//   MOYENNE — les cotes bouclent (somme des entraxes = longueur totale, somme
-//             des poids = tonnage annoncé) mais l'ORDRE des essieux est déduit ;
-//   BASSE   — seul le tonnage total est certain (il est dans le mot-clé), le
-//             schéma d'entraxes est reconstruit et signalé comme tel.
 ConvoyDef build_convoy(const std::string& n) {
   ConvoyDef c;
   c.name = n;
-  const std::vector<double> w2 = {-1.0, 1.0};  // roues à +/- 1,00 m (voie de 2,00 m)
+  const std::vector<double> w2 = {-1.0, 1.0};
 
   if (n == "BC") {
-    // p.145 + équivalent CONV p.162 (CONFIANCE HAUTE) : deux camions de 30 t
-    // par file, essieux 6 t / 12 t / 12 t aux abscisses 2,25 / 6,75 / 8,25 m
-    // depuis l'avant, encombrement 10,50 x 2,50 m, roues à +/- 1,00 m.
-    c.source = "ST1 p.145 + CONV equivalent p.162; Fasc.61 II art. 5.2 (confiance HAUTE)";
+    c.source = "Fasc.61 II art. 5.2 (confiance HAUTE)";
     c.axles = {mk_axle(2.25, 6, 0.20, 0.20, w2), mk_axle(6.75, 12, 0.25, 0.25, w2),
                mk_axle(8.25, 12, 0.25, 0.25, w2)};
     c.longueur = 10.50;
@@ -472,9 +469,7 @@ ConvoyDef build_convoy(const std::string& n) {
     c.max_cam = 2;
     c.trans = TransLaw::Fasc61Bc;
   } else if (n == "BC_FREIN") {
-    // p.145 : « un groupe de trois forces dirigees suivant l'axe ox local » —
-    // un seul camion Bc, forces longitudinales (CONFIANCE HAUTE).
-    c.source = "ST1 p.145; Fasc.61 II art. 6 (confiance HAUTE)";
+    c.source = "Fasc.61 II art. 6 (confiance HAUTE)";
     c.axles = {mk_axle(2.25, 6, 0.20, 0.20, w2), mk_axle(6.75, 12, 0.25, 0.25, w2),
                mk_axle(8.25, 12, 0.25, 0.25, w2)};
     c.longueur = 10.50;
@@ -482,167 +477,131 @@ ConvoyDef build_convoy(const std::string& n) {
     c.max_cam = 1;
     c.max_file = 1;
     c.longitudinal = true;
-    // the braking of ONE truck, without the bc coefficient (Fasc.61 II
-    // art. 6; ST1 2.24: Fx = 30 t on a class-1 deck)
     c.trans = TransLaw::None;
   } else if (n == "BT") {
-    // p.146 : tandem de 2 essieux de 16 t a 1,35 m, roues a +/- 1,00 m,
-    // impact 0,25 x 0,60 m ; au plus 2 tandems (table bt) (CONFIANCE HAUTE).
-    c.source = "ST1 p.146; Fasc.61 II art. 5.4 (confiance HAUTE)";
+    c.source = "Fasc.61 II art. 5.4 (confiance HAUTE)";
     c.axles = {mk_axle(0.675, 16, 0.25, 0.60, w2), mk_axle(2.025, 16, 0.25, 0.60, w2)};
     c.longueur = 2.70;
-    c.largeur = 3.00;  // p.150 transverse schema: two tandems of 3,00 m
+    c.largeur = 3.00;
     c.max_cam = 1;
     c.max_file = 2;
     c.trans = TransLaw::Fasc61Bt;
   } else if (n == "MC80") {
-    // p.146 : char a 2 chenilles de 4,90 m, 72 t, largeur hors-tout 3,65 m,
-    // chenille de 0,85 m => entraxe 2,80 m ; « dix forces separees au minimum
-    // par 30,50 m » = au plus 10 chars par file, pas mini 4,90 + 30,50 m.
-    // Les deux chenilles etant identiques longitudinalement, l'empreinte est
-    // portee par un unique « essieu » reparti de 6,10/4,90 m (CONFIANCE MOYENNE).
-    c.source = "ST1 p.146; Fasc.61 II art. 9.21 (confiance MOYENNE)";
+    c.source = "Fasc.61 II art. 9.21 (confiance MOYENNE)";
     c.axles = {mk_axle(2.45, 72, 4.90, 0.85, {-1.40, 1.40})};
     c.longueur = 4.90 + 30.50;
     c.largeur = 3.65;
     c.max_cam = 10;
     c.max_file = 1;
   } else if (n == "MC120") {
-    // p.147 + equivalent CONV p.162 (CONFIANCE HAUTE) : 110 t sur deux
-    // chenilles de 6,10 x 1,00 m, entraxe 3,30 m, largeur 4,30 m,
-    // LONG 36,60 m (= 6,10 + 30,50), MAX_CAM 10, MAX_FILE 1.
-    c.source = "ST1 p.147 + CONV equivalent p.162; Fasc.61 II art. 9.21 (confiance HAUTE)";
+    c.source = "Fasc.61 II art. 9.21 (confiance HAUTE)";
     c.axles = {mk_axle(3.05, 110, 6.10, 1.00, {-1.65, 1.65})};
     c.longueur = 36.60;
     c.largeur = 4.30;
     c.max_cam = 10;
     c.max_file = 1;
   } else if (n == "ME80") {
-    // p.146 : deux essieux de 22 t a 1,50 m, impact long. 0,12 m, largeur
-    // hors-tout 3,50 m (CONFIANCE MOYENNE).
-    c.source = "ST1 p.146; Fasc.61 II art. 9.21 (confiance MOYENNE)";
-    c.axles = {mk_axle(0.06, 22, 0.12, 3.50, {0.0}), mk_axle(1.56, 22, 0.12, 3.50, {0.0})};
-    c.longueur = 1.62;
+    c.source = "Fasc.61 II art. 9.21 (confiance HAUTE)";
+    c.axles = {mk_axle(0.0, 22, 0.12, 3.50, {0.0}), mk_axle(1.50, 22, 0.12, 3.50, {0.0})};
+    c.longueur = 1.50;
     c.largeur = 3.50;
     c.max_cam = 1;
     c.max_file = 1;
   } else if (n == "ME120") {
-    // p.147 : deux essieux de 33 t a 1,80 m, impact long. 0,15 m, largeur
-    // hors-tout 4,00 m (CONFIANCE MOYENNE).
-    c.source = "ST1 p.147; Fasc.61 II art. 9.21 (confiance MOYENNE)";
-    c.axles = {mk_axle(0.075, 33, 0.15, 4.00, {0.0}), mk_axle(1.875, 33, 0.15, 4.00, {0.0})};
-    c.longueur = 1.95;
+    c.source = "Fasc.61 II art. 9.21 (confiance HAUTE)";
+    c.axles = {mk_axle(0.0, 33, 0.15, 4.00, {0.0}), mk_axle(1.80, 33, 0.15, 4.00, {0.0})};
+    c.longueur = 1.80;
     c.largeur = 4.00;
     c.max_cam = 1;
     c.max_file = 1;
   } else if (n == "VS_F61_D") {
-    // p.147 : convoi D, 280 t = 2 x 140 t repartis sur 11 m, entre-deux 8 m,
-    // largeur 3,30 m ; « circule seul sans autre ponderation » (p.143).
-    c.source = "ST1 p.143/p.147; Fasc.61 II convoi D (confiance HAUTE)";
+    c.source = "Fasc.61 II convoi D (confiance HAUTE)";
     c.axles = {mk_axle(5.5, 140, 11.0, 3.30, {0.0}), mk_axle(24.5, 140, 11.0, 3.30, {0.0})};
     c.longueur = 30.0;
     c.largeur = 3.30;
     c.max_cam = 1;
     c.max_file = 1;
   } else if (n == "VS_F61_E") {
-    // p.147 : convoi E, 400 t = 2 x 200 t sur 15 m, entre-deux 18 m, l. 3,30 m.
-    c.source = "ST1 p.143/p.147; Fasc.61 II convoi E (confiance HAUTE)";
+    c.source = "Fasc.61 II convoi E (confiance HAUTE)";
     c.axles = {mk_axle(7.5, 200, 15.0, 3.30, {0.0}), mk_axle(40.5, 200, 15.0, 3.30, {0.0})};
     c.longueur = 48.0;
     c.largeur = 3.30;
     c.max_cam = 1;
     c.max_file = 1;
   } else if (n == "VS_1946_3CL") {
-    // p.154 : camion de 3e classe 1946, 70 t = 2 empreintes de 35 t sur 1,00 m
-    // separees de 1,60 m ; 10 camions par file, entraxe 40 m (CONFIANCE MOYENNE
-    // sur les cotes transversales, HAUTE sur le tonnage et l'entraxe).
-    c.source = "ST1 p.143/p.154; Fasc.61 de 1946, 3e classe (confiance MOYENNE)";
-    c.axles = {mk_axle(0.5, 35, 1.0, 2.50, {0.0}), mk_axle(3.1, 35, 1.0, 2.50, {0.0})};
+    c.source = "Fasc.61 de 1946, 3e classe";
+    c.axles = {mk_axle(4.25, 70, 3.50, 3.60, {0.0})};
     c.longueur = 40.0;
-    c.largeur = 3.50;
+    c.largeur = 3.60;
     c.max_cam = 10;
     c.max_file = 1;
   } else if (n == "VS_1946_4CL") {
-    // p.154 : camion de 4e classe 1946, 100 t = 2 x 50 t sur 1,00 m separees
-    // de 1,80 m ; 10 camions par file, entraxe 60 m.
-    c.source = "ST1 p.143/p.154; Fasc.61 de 1946, 4e classe (confiance MOYENNE)";
-    c.axles = {mk_axle(0.5, 50, 1.0, 2.50, {0.0}), mk_axle(3.3, 50, 1.0, 2.50, {0.0})};
+    c.source = "Fasc.61 de 1946, 4e classe";
+    c.axles = {mk_axle(4.75, 100, 4.50, 3.80, {0.0})};
     c.longueur = 60.0;
-    c.largeur = 4.50;
+    c.largeur = 3.80;
     c.max_cam = 10;
     c.max_file = 1;
   } else if (n == "CV_C1") {
-    // Guide CEREMA 2022 annexe 3 fig. A3.2 (Setra 1982), modelisation
-    // simplifiee : 6 t, 12 t a 2,75 m, 12 t a 1,35 m, puis 64 t uniformement
-    // repartis sur 7,75 m a 4,225 m du dernier essieu (2,75 + 1,35 + 4,225 +
-    // 7,75 = 16,075 m), largeur 3,20 m.
-    c.source = "ST1 p.148; guide CEREMA 2022 fig. A3.2 (confiance HAUTE)";
-    c.axles = {mk_axle(0.0, 6, 0, 3.20, {0.0}), mk_axle(2.75, 12, 0, 3.20, {0.0}),
-               mk_axle(4.10, 12, 0, 3.20, {0.0}), mk_axle(12.20, 64.0, 7.75, 3.20, {0.0})};
+    c.source = "guide CEREMA 2022 fig. A3.2 (confiance HAUTE)";
+    c.axles = {mk_axle(0.0, 6, 0.37, 3.20, {0.0}), mk_axle(2.75, 12, 0.37, 3.20, {0.0}),
+               mk_axle(4.10, 12, 0.37, 3.20, {0.0}), mk_axle(12.20, 64.0, 7.75, 3.20, {0.0})};
     c.longueur = 16.075;
     c.largeur = 3.20;
     c.max_cam = 1;
     c.max_file = 1;
   } else if (n == "CV_C2") {
-    // fig. A3.3 : 7 t, 12,75 t a 2,75 m, 12,75 t a 1,35 m, puis 87,5 t sur
-    // 7,75 m a 2,725 m (2,75 + 1,35 + 2,725 + 7,75 = 14,575 m), l. 3,20 m.
-    c.source = "ST1 p.148; guide CEREMA 2022 fig. A3.3 (confiance HAUTE)";
-    c.axles = {mk_axle(0.0, 7, 0, 3.20, {0.0}), mk_axle(2.75, 12.75, 0, 3.20, {0.0}),
-               mk_axle(4.10, 12.75, 0, 3.20, {0.0}), mk_axle(10.70, 87.5, 7.75, 3.20, {0.0})};
+    c.source = "guide CEREMA 2022 fig. A3.3 (confiance HAUTE)";
+    c.axles = {mk_axle(0.0, 7, 0.37, 3.20, {0.0}), mk_axle(2.75, 12.75, 0.37, 3.20, {0.0}),
+               mk_axle(4.10, 12.75, 0.37, 3.20, {0.0}), mk_axle(10.70, 87.5, 7.75, 3.20, {0.0})};
     c.longueur = 14.575;
     c.largeur = 3.20;
     c.max_cam = 1;
     c.max_file = 1;
   } else if (n == "CV_D2F1") {
-    c.source = "ST1 p.149; R/EG.3 1983 convoi D2F1 (confiance HAUTE)";
+    c.source = "R/EG.3 1983 convoi D2F1 (confiance HAUTE)";
     c.axles = {mk_axle(10.85, 245, 21.70, 3.20, {0.0})};
     c.longueur = 21.70;
     c.largeur = 3.20;
     c.max_cam = 1;
     c.max_file = 1;
   } else if (n == "CV_D3F1") {
-    c.source = "ST1 p.149; R/EG.3 1983 convoi D3F1 (confiance HAUTE)";
+    c.source = "R/EG.3 1983 convoi D3F1 (confiance HAUTE)";
     c.axles = {mk_axle(8.525, 250, 17.05, 5.15, {0.0})};
     c.longueur = 17.05;
     c.largeur = 5.15;
     c.max_cam = 1;
     c.max_file = 1;
   } else if (n == "CV_D3F2") {
-    // p.149 : 2 x 125 t sur 9,30 m, entre-deux 14,70 m (9,30+14,70+9,30 = 33,30).
-    c.source = "ST1 p.149; R/EG.3 1983 convoi D3F2 (confiance HAUTE)";
+    c.source = "R/EG.3 1983 convoi D3F2 (confiance HAUTE)";
     c.axles = {mk_axle(4.65, 125, 9.30, 5.15, {0.0}), mk_axle(28.65, 125, 9.30, 5.15, {0.0})};
     c.longueur = 33.30;
     c.largeur = 5.15;
     c.max_cam = 1;
     c.max_file = 1;
   } else if (n == "CV_E2F1") {
-    c.source = "ST1 p.150; R/EG.3 1983 convoi E2F1 (confiance HAUTE)";
+    c.source = "R/EG.3 1983 convoi E2F1 (confiance HAUTE)";
     c.axles = {mk_axle(15.50, 350, 31.00, 3.20, {0.0})};
     c.longueur = 31.00;
     c.largeur = 3.20;
     c.max_cam = 1;
     c.max_file = 1;
   } else if (n == "CV_E3F1") {
-    c.source = "ST1 p.150; R/EG.3 1983 convoi E3F1 (confiance HAUTE)";
+    c.source = "R/EG.3 1983 convoi E3F1 (confiance HAUTE)";
     c.axles = {mk_axle(13.175, 400, 26.35, 5.15, {0.0})};
     c.longueur = 26.35;
     c.largeur = 5.15;
     c.max_cam = 1;
     c.max_file = 1;
   } else if (n == "CV_E3F2") {
-    // p.150 : 2 x 188 t sur 12,40 m, entre-deux 11,60 m (12,40+11,60+12,40 = 36,40).
-    c.source = "ST1 p.150; R/EG.3 1983 convoi E3F2 (confiance HAUTE)";
+    c.source = "R/EG.3 1983 convoi E3F2 (confiance HAUTE)";
     c.axles = {mk_axle(6.20, 188, 12.40, 5.15, {0.0}), mk_axle(30.20, 188, 12.40, 5.15, {0.0})};
     c.longueur = 36.40;
     c.largeur = 5.15;
     c.max_cam = 1;
     c.max_file = 1;
   } else if (n == "VS_72_OAN" || n == "VS_94_OAN" || n == "VS_120_OAN") {
-    // Guide CEREMA 2022 « Transports exceptionnels », fig. 13, 18 et 23
-    // (ouvrages a construire) : essieux de 12 t au pas de 1,35 m, le 94 t
-    // commencant par un essieu de 10 t ; impact 0,40 x 0,40 m, entraxe
-    // transversal des roues 2,25 m, encombrement 2,65 m.
-    c.source = "ST1 p.151-153; guide CEREMA 2022 fig. 13/18/23 (confiance HAUTE)";
+    c.source = "guide CEREMA 2022 fig. 13/18/23 (confiance HAUTE)";
     const std::vector<double> wr = {-1.125, 1.125};
     if (n == "VS_72_OAN") {
       push_regular(c, 6, 12, 1.35, 0.0, 0.40, 0.40, wr);
@@ -657,13 +616,7 @@ ConvoyDef build_convoy(const std::string& n) {
     c.max_cam = 1;
     c.max_file = 1;
   } else if (n == "VS_72_OAE" || n == "VS_94_OAE" || n == "VS_120_OAE") {
-    // Guide CEREMA 2022, fig. 14, 19 et 24 (ouvrages existants) : semi-remorque,
-    // essieu avant, deux essieux moteurs a 1,35 m, puis la remorque au pas de
-    // 1,35 m. 72 t : 6 / 9 9 / 4 x 12 (3,20 1,35 4,50) ; 94 t : 10 / 12 12 /
-    // 5 x 12 (3,20 1,35 5,05) ; 120 t : 12 / 12 12 / 7 x 12 (3,20 1,35 5,07).
-    // Entraxe transversal des roues 2,00 m (modelisation simplifiee du guide),
-    // encombrement 3,20 m, porte-a-faux 1,30 m avant et 2,50 m arriere.
-    c.source = "ST1 p.151-153; guide CEREMA 2022 fig. 14/19/24 (confiance HAUTE)";
+    c.source = "guide CEREMA 2022 fig. 14/19/24 (confiance HAUTE)";
     const std::vector<double> wr = {-1.0, 1.0};
     double front = 6, drive = 9, gap = 4.50;
     int trailer = 4;
@@ -672,23 +625,18 @@ ConvoyDef build_convoy(const std::string& n) {
     } else if (n == "VS_120_OAE") {
       front = 12, drive = 12, gap = 5.07, trailer = 7;
     }
-    c.axles.push_back(mk_axle(0.0, front, 0.40, 0.40, wr));
-    c.axles.push_back(mk_axle(3.20, drive, 0.40, 0.40, wr));
-    c.axles.push_back(mk_axle(4.55, drive, 0.40, 0.40, wr));
-    push_regular(c, trailer, 12, 1.35, 4.55 + gap, 0.40, 0.40, wr);
-    c.longueur = c.axles.back().xl + 0.40;
+    const double x0 = 1.30;
+    c.axles.push_back(mk_axle(x0, front, 0.40, 0.40, wr));
+    c.axles.push_back(mk_axle(x0 + 3.20, drive, 0.40, 0.40, wr));
+    c.axles.push_back(mk_axle(x0 + 4.55, drive, 0.40, 0.40, wr));
+    push_regular(c, trailer, 12, 1.35, x0 + 4.55 + gap, 0.40, 0.40, wr);
+    c.longueur = c.axles.back().xl + 2.50;
     c.largeur = 3.20;
     c.max_cam = 1;
     c.max_file = 1;
   } else if (n == "VS_48_GRUE" || n == "VS_72_GRUE" || n == "VS_94_GRUE" ||
              n == "VS_108_GRUE") {
-    // Guide CEREMA 2022, fig. 9, 14, 19 et 24 : grues automotrices, impact
-    // 0,40 x 0,40 m. 48 t : 4 x 12 (1,65 2,03 1,65), encombrement 2,75 m,
-    // roues a 2,35 m ; 72 t : 6 x 12 (1,75 2,20 1,75 2,20 1,75) ; 94 t :
-    // 8 x 11,75 (1,60 2,80 1,60 1,60 2,80 1,60 1,60) ; 108 t : 9 x 12
-    // (1,60 1,60 2,80 1,60 1,60 2,80 1,60 1,60) ; encombrement 3,00 m, roues
-    // a 2,55 m.
-    c.source = "ST1 p.150-153; guide CEREMA 2022 fig. 9/14/19/24 (confiance HAUTE)";
+    c.source = "guide CEREMA 2022 fig. 9/14/19/24 (confiance HAUTE)";
     std::vector<double> wr = {-1.275, 1.275};
     std::vector<double> gaps;
     double w = 12;
@@ -707,25 +655,25 @@ ConvoyDef build_convoy(const std::string& n) {
       gaps = {1.60, 1.60, 2.80, 1.60, 1.60, 2.80, 1.60, 1.60};
       c.largeur = 3.00;
     }
-    double x = 0;
+    double x = 4.50;
     c.axles.push_back(mk_axle(x, w, 0.40, 0.40, wr));
     for (double g : gaps) {
       x += g;
       c.axles.push_back(mk_axle(x, w, 0.40, 0.40, wr));
     }
-    c.longueur = x + 0.40;
+    c.longueur = x + (n == "VS_48_GRUE" ? 2.00 : n == "VS_72_GRUE" ? 2.50 : 3.00);
     c.max_cam = 1;
     c.max_file = 1;
   } else {
-    fail("SURCH: convoi inconnu '" + n + "' (voir st1_convoy_names())");
+    fail("SURCH: convoi inconnu '" + n + "' (voir legacy_convoy_names())");
   }
   c.validate();
   return c;
 }
 
-}  // namespace
+}
 
-std::vector<std::string> st1_convoy_names() {
+std::vector<std::string> legacy_convoy_names() {
   return {"BC",         "BC_FREIN",   "BT",          "MC80",       "ME80",
           "MC120",      "ME120",      "VS_F61_D",    "VS_F61_E",   "VS_1946_3CL",
           "VS_1946_4CL","CV_C1",      "CV_C2",       "CV_D2F1",    "CV_D3F1",
@@ -734,9 +682,10 @@ std::vector<std::string> st1_convoy_names() {
           "VS_94_OAE",  "VS_120_OAN", "VS_108_GRUE", "VS_120_OAE"};
 }
 
-ConvoyDef st1_convoy(const std::string& name) {
+ConvoyDef legacy_convoy(const std::string& name) {
   ConvoyDef c = build_convoy(upper(name));
-  if (c.name.rfind("CV_", 0) == 0) c.axis_ecc = 0.30;  // R/EG.3 : dans l'axe de la zone
+  const std::string& nm = c.name;
+  if (nm.rfind("CV_", 0) == 0 || nm.rfind("VS_", 0) == 0) c.axis_ecc = 0.30;
   return c;
 }
 
@@ -746,7 +695,7 @@ ConvoyPattern convoy_pattern(const ConvoyDef& c, double tonne_force, double ldif
   ConvoyPattern p;
   for (const ConvoyAxle& a : c.axles) {
     double P = a.weight_t * tonne_force;
-    double Le = a.impact_l + 2 * ldif;  // diffusion longitudinale (p.126)
+    double Le = a.impact_l + 2 * ldif;
     if (Le > 1e-9)
       p.segments.push_back({a.xl - Le / 2, Le, P});
     else
@@ -755,21 +704,15 @@ ConvoyPattern convoy_pattern(const ConvoyDef& c, double tonne_force, double ldif
   return p;
 }
 
-// ===========================================================================
-// 4. GÉOMÉTRIE DU CHEMIN : abscisse curviligne <-> (barre, abscisse locale)
-// ===========================================================================
-
 namespace {
 
 struct DeckSpan {
   Id bar = 0;
   double s0 = 0, L = 0;
-  bool flip = false;  // la barre est parcourue de j vers i
+  bool flip = false;
   double x_of(double s) const { return flip ? L - (s - s0) : (s - s0); }
 };
 
-// Même logique de chaînage que build_path (influence.cpp) : l'orientation de la
-// première barre est fixée par la seconde, puis on suit le nœud de tête.
 std::vector<DeckSpan> deck_spans(const Model& m, const std::vector<Id>& bars) {
   require(!bars.empty(), "TABLIER: liste de barres vide");
   std::vector<DeckSpan> out;
@@ -820,7 +763,6 @@ const DeckSpan* span_at(const std::vector<DeckSpan>& sp, double s) {
   return nullptr;
 }
 
-// Tangente unitaire (repère global) du chemin à l'abscisse s.
 Vec3 path_tangent(const Model& m, const DeckSpan& d) {
   const Bar& b = m.bar(d.bar);
   Vec3 t = m.node(b.nj).x - m.node(b.ni).x;
@@ -830,9 +772,6 @@ Vec3 path_tangent(const Model& m, const DeckSpan& d) {
   return d.flip ? Vec3(-t) : t;
 }
 
-// Couple unitaire de l'excentrement à la travée `d` : une charge P d à
-// l'abscisse transversale y (positive à gauche du parcours) vaut une force
-// P d sur l'axe plus le couple P y (n_gauche x d).
 Vec3 ecc_torque_dir(const Model& m, const DeckSpan& d, const Vec3& dir) {
   Vec3 t = path_tangent(m, d);
   Vec3 nl = (-dir).cross(t);
@@ -841,7 +780,6 @@ Vec3 ecc_torque_dir(const Model& m, const DeckSpan& d, const Vec3& dir) {
   return (nl / n).cross(dir);
 }
 
-// Charge ponctuelle à l'abscisse s.
 void add_point(const Model& m, const std::vector<DeckSpan>& sp, double s, double P,
                const Vec3& dir, bool local, std::vector<Load>& out) {
   const DeckSpan* d = span_at(sp, s);
@@ -855,7 +793,6 @@ void add_point(const Model& m, const std::vector<DeckSpan>& sp, double s, double
   (void)m;
 }
 
-// Charge uniforme de densité q [N/m] sur [s0, s1], découpée aux joints de barre.
 void add_udl(const Model& m, const std::vector<DeckSpan>& sp, double s0, double s1, double q,
              const Vec3& dir, bool local, std::vector<Load>& out) {
   if (s1 <= s0 || q == 0) return;
@@ -875,45 +812,10 @@ void add_udl(const Model& m, const std::vector<DeckSpan>& sp, double s0, double 
   (void)m;
 }
 
-}  // namespace
-
-// ===========================================================================
-// 5. LIGNES D'INFLUENCE GROUPÉES
-// ===========================================================================
-//
-// influence_line() (influence.h) assemble et factorise à CHAQUE appel et
-// n'extrait qu'une réponse. Une étude SURCH demande des dizaines de réponses
-// sur le MÊME modèle : on factorise donc une fois et on extrait toutes les
-// réponses de chaque colonne du balayage. L'extraction scalaire est celle de
-// influence.cpp, partagée telle quelle.
+}
 
 namespace {
 
-// L'extraction scalaire elle-même est PARTAGÉE avec la ligne d'influence
-// (`extract_response`, influence.h) : une seule définition, un seul jeu de
-// conventions de signe pour les deux voies.
-
-// Balayage unitaire groupé : une factorisation, `dirs.size()` balayages.
-// Chaque réponse est AFFINE en (déplacements, charge) : valeur = g.u + h(charge),
-// g creux (au plus les DDL que l'extracteur lit, `response_dofs`) obtenu une
-// fois par sondes unitaires, h non nul seulement quand la charge unitaire est
-// posée sur la barre étudiée (effort / déplacement de section) ou sur une
-// barre incidente au nœud (réaction). Une ordonnée coûte donc O(|g|) au lieu
-// d'une restitution complète : indispensable pour étudier toutes les
-// composantes de toutes les sections (édition ST1, p.137).
-// Lignes d'influence par Müller-Breslau / Maxwell-Betti. La ligne d'une
-// réponse R est la déformée de la structure sous la sollicitation duale de R :
-// le long d'une barre de portique prismatique (Euler-Bernoulli ou Timoshenko,
-// libérations et excentrements compris) c'est un polynôme de degré <= 3 de
-// l'abscisse de la charge — la partie globale (déplacements adjoints
-// interpolés par les fonctions de forme exactes) partout, plus, sur la barre
-// de la section étudiée, le terme local à extrémités bloquées, cubique de
-// part et d'autre de la section (saut ou coude du théorème). Chaque ligne est
-// donc EXACTEMENT une cubique d'Hermite par morceau de barre du tracé (coupé à
-// la section de la réponse), obtenue de 4 ordonnées intérieures par morceau :
-// quelques sondes par barre au lieu d'un échantillonnage fin. `ok` faux (et
-// rien calculé) quand une barre du tracé sort de ce cadre (CARA VAR, sol,
-// treillis, câble) ou quand le champ de directions varie dans une barre.
 std::vector<InfluenceLine> il_batch_exact(const Model& model, const LoadPath& path,
                                           const std::vector<Vec3>& station_dir,
                                           const std::vector<ResponseKind>& responses,
@@ -922,7 +824,6 @@ std::vector<InfluenceLine> il_batch_exact(const Model& model, const LoadPath& pa
   ok = false;
   const std::size_t ns = path.stations.size();
   if (ns < 2 || station_dir.size() != ns) return {};
-  // the runs: consecutive stations on one bar
   struct Run {
     Id bar;
     std::size_t k0, k1;
@@ -947,7 +848,6 @@ std::vector<InfluenceLine> il_batch_exact(const Model& model, const LoadPath& pa
       if (torque_dir && ((*torque_dir)[k] - (*torque_dir)[r.k0]).lpNorm<Eigen::Infinity>() > 1e-12) return {};
     }
   }
-  // runs joined at a node: same load direction(s) on both sides
   std::vector<char> run_join(runs.size(), 0);
   for (std::size_t r = 1; r < runs.size(); ++r) {
     const std::size_t a = runs[r - 1].k1, b = runs[r].k0;
@@ -975,9 +875,6 @@ std::vector<InfluenceLine> il_batch_exact(const Model& model, const LoadPath& pa
         if (gv != 0.0) grad[j].emplace_back(fi, gv);
       }
   }
-  // the responses whose ordinate has a local term when the load is on bar b
-  // node -> the bars ending on it, in model order (each bar once), built on
-  // the first reaction response: a scan of every bar per reaction was O(R x B)
   std::unordered_map<Id, std::vector<Id>> incident;
   bool incident_built = false;
   auto bars_at_node = [&](Id node) -> const std::vector<Id>& {
@@ -1005,10 +902,7 @@ std::vector<InfluenceLine> il_batch_exact(const Model& model, const LoadPath& pa
     }
   }
   const VecX zero = VecX::Zero(dm.n_free);
-  // 4 interior points of a piece (any 4 distinct points fix a cubic; inside,
-  // a load never sits on the section or a bar end)
   static const double tq[4] = {0.125, 0.375, 0.625, 0.875};
-  // Lagrange basis at tq: coefficients of the cubic through 4 values
   Eigen::Matrix4d Vinv;
   {
     Eigen::Matrix4d V;
@@ -1018,13 +912,12 @@ std::vector<InfluenceLine> il_batch_exact(const Model& model, const LoadPath& pa
   }
   auto fit = [&](const double v[4]) {
     Eigen::Vector4d y(v[0], v[1], v[2], v[3]);
-    return Eigen::Vector4d(Vinv * y);  // p(t) = c0 + c1 t + c2 t^2 + c3 t^3
+    return Eigen::Vector4d(Vinv * y);
   };
   auto peval = [](const Eigen::Vector4d& c, double t) { return c(0) + t * (c(1) + t * (c(2) + t * c(3))); };
   auto pder = [](const Eigen::Vector4d& c, double t) { return c(1) + t * (2 * c(2) + t * 3 * c(3)); };
 
   auto sweep = [&](const std::vector<Vec3>& field, bool moment) {
-    // the unit action at (bar, x) in direction d, lowered
     auto unit_case = [&](Id bar, double x, const Vec3& d) {
       LoadCase lc;
       lc.id = 1;
@@ -1033,7 +926,6 @@ std::vector<InfluenceLine> il_batch_exact(const Model& model, const LoadPath& pa
       return lower_case(model, asm_, lc);
     };
     const std::size_t nr = runs.size(), np = 4 * nr;
-    // global part at the shared probes: one multi-RHS solve
     MatX rhs(dm.n_free, static_cast<Eigen::Index>(np));
     std::vector<CaseLoads> pcl;
     pcl.reserve(np);
@@ -1046,7 +938,6 @@ std::vector<InfluenceLine> il_batch_exact(const Model& model, const LoadPath& pa
       }
     const MatX U = fac.solve(rhs);
     const MatX UT = U.transpose();
-    // the local term at sample points of a split piece: per (bar, abscissa)
     std::map<std::pair<Id, double>, CaseLoads> split_cl;
     auto split_case = [&](Id bar, double x, const Vec3& d) -> const CaseLoads& {
       auto it = split_cl.find({bar, x});
@@ -1062,26 +953,17 @@ std::vector<InfluenceLine> il_batch_exact(const Model& model, const LoadPath& pa
         for (std::size_t p = 0; p < np; ++p) g[p] += gv * col[p];
       }
       const ResponseKind& rk = responses[j];
-      // a section at a node: the line jumps there, no join with that run
       const bool sec_kind = rk.what == ResponseKind::What::BarForce || rk.what == ResponseKind::What::BarDisplacement;
       auto joins = [&](std::size_t r) {
         return r > 0 && run_join[r] && !(sec_kind && (runs[r].bar == rk.bar || runs[r - 1].bar == rk.bar));
       };
-      // pieces: (s_a, s_b, cubic in t over the piece)
-      // join: the piece continues the previous one at a shared station (the
-      // structure depends only on the runs and the section, never on values,
-      // so lines of one section and both sweeps stay index-aligned)
-      // A jump at the section spans delta = 1e-7 L on the far side of the
-      // section (refine_path: a load at a == x counts on the bar's origin
-      // side): the piece there starts (or ends) delta away, its cubic
-      // evaluated at u0 / u1 inside its own parameter range.
       struct Piece {
         double sa, sb;
         Eigen::Vector4d c;
         bool join;
         double u0 = 0, u1 = 1;
         Id bar = 0;
-        double xa = 0, xb = 0;  // local abscissae at sa, sb
+        double xa = 0, xb = 0;
       };
       std::vector<Piece> pieces;
       for (std::size_t r = 0; r < nr; ++r) {
@@ -1093,7 +975,6 @@ std::vector<InfluenceLine> il_batch_exact(const Model& model, const LoadPath& pa
                            std::find(lit->second.begin(), lit->second.end(), j) != lit->second.end();
         const bool sec = local && (rk.what == ResponseKind::What::BarForce ||
                                    rk.what == ResponseKind::What::BarDisplacement) && rk.bar == R.bar;
-        // the section on this run, strictly inside: a split
         double ts = -1;
         if (sec && std::fabs(R.x1 - R.x0) > 0) {
           const double t = (rk.x - R.x0) / (R.x1 - R.x0);
@@ -1119,7 +1000,7 @@ std::vector<InfluenceLine> il_batch_exact(const Model& model, const LoadPath& pa
           P.bar = R.bar;
           P.xa = R.x0;
           P.xb = R.x1;
-          if (sec && std::fabs(rk.x) <= 1e-9 * Lbar) {  // section at the bar origin
+          if (sec && std::fabs(rk.x) <= 1e-9 * Lbar) {
             const bool flip = R.x1 < R.x0;
             const double du = 1e-7 * Lbar / (R.s1 - R.s0);
             if (flip)
@@ -1130,8 +1011,6 @@ std::vector<InfluenceLine> il_batch_exact(const Model& model, const LoadPath& pa
           pieces.push_back(P);
           continue;
         }
-        // split at the section: the global cubic of the run, the local term
-        // sampled inside each side
         const Eigen::Vector4d gc = fit(gv4);
         for (int side = 0; side < 2; ++side) {
           const double ta = side == 0 ? 0.0 : ts, tb = side == 0 ? ts : 1.0;
@@ -1157,13 +1036,11 @@ std::vector<InfluenceLine> il_batch_exact(const Model& model, const LoadPath& pa
           P.xb = R.x0 + tb * (R.x1 - R.x0);
           const bool flip = R.x1 < R.x0;
           const double du = 1e-7 * Lbar / (P.sb - P.sa);
-          if (!flip && side == 1) P.u0 = du;   // x + delta: the increasing-x limit
+          if (!flip && side == 1) P.u0 = du;
           if (flip && side == 0) P.u1 = 1 - du;
           pieces.push_back(P);
         }
       }
-      // a section at the bar END x = L: the jump spans delta on the side of
-      // the next bar (the load at a == L counts on the origin side)
       if (sec_kind) {
         const double Ls = model.bar_chord_length(model.bar(rk.bar));
         if (std::fabs(rk.x - Ls) <= 1e-9 * Ls)
@@ -1176,7 +1053,6 @@ std::vector<InfluenceLine> il_batch_exact(const Model& model, const LoadPath& pa
               A.u1 = 1 - 1e-7 * Ls / (A.sb - A.sa);
           }
       }
-      // the Hermite line through the pieces (a jump: a double station)
       InfluenceLine& il = res[j];
       for (std::size_t q = 0; q < pieces.size(); ++q) {
         const Piece& P = pieces[q];
@@ -1185,8 +1061,6 @@ std::vector<InfluenceLine> il_batch_exact(const Model& model, const LoadPath& pa
         const double da = pder(P.c, P.u0) / h, db = pder(P.c, P.u1) / h;
         const double sa = P.sa + P.u0 * h, sb = P.sa + P.u1 * h;
         if (P.join && !il.s.empty()) {
-          // a node with one load direction on both sides: the line is
-          // continuous there, the two ends agree to round-off
           il.eta.back() = 0.5 * (il.eta.back() + va);
           il.dr.back() = da;
         } else {
@@ -1218,7 +1092,7 @@ std::vector<InfluenceLine> il_batch(const Model& model, const LoadPath& path,
   const std::size_t ns = path.stations.size();
   require(station_dir.size() == ns, "SURCH: champ de directions incoherent");
   require(!responses.empty(), "SURCH: aucune reponse demandee");
-  if (!std::getenv("KETA_IL_SAMPLED")) {  // Müller-Breslau: exact pieces
+  if (!std::getenv("KETA_IL_SAMPLED")) {
     bool ok = false;
     std::vector<InfluenceLine> ex =
         il_batch_exact(model, path, station_dir, responses, torque_dir, out_torque, ok);
@@ -1231,7 +1105,6 @@ std::vector<InfluenceLine> il_batch(const Model& model, const LoadPath& path,
   fac.factorize(K);
   const DofMap& dm = asm_.dofs;
 
-  // Gradients g (indices libres, coefficients) par sondes unitaires.
   const CaseLoads empty = empty_case_loads(asm_);
   std::vector<std::vector<std::pair<int, double>>> grad(responses.size());
   {
@@ -1246,9 +1119,6 @@ std::vector<InfluenceLine> il_batch(const Model& model, const LoadPath& path,
         if (gv != 0.0) grad[j].emplace_back(fi, gv);
       }
   }
-  // Réponses dont la charge posée sur la barre `b` porte un terme local.
-  // node -> the bars ending on it, in model order (each bar once), built on
-  // the first reaction response: a scan of every bar per reaction was O(R x B)
   std::unordered_map<Id, std::vector<Id>> incident;
   bool incident_built = false;
   auto bars_at_node = [&](Id node) -> const std::vector<Id>& {
@@ -1276,13 +1146,10 @@ std::vector<InfluenceLine> il_batch(const Model& model, const LoadPath& path,
     }
   }
 
-  // Probe points: the path stations, then 4 points inside each interval (at
-  // e and 2e from both ends, on the bar that carries it) whose ordinates give
-  // the exact slopes of the cubic line (influence.h, InfluenceLine::dl/dr).
   struct Probe {
     Id bar = 0;
     double x = 0;
-    std::size_t field_k = 0;  // the station whose load direction it takes
+    std::size_t field_k = 0;
   };
   std::vector<Probe> probes;
   for (std::size_t k = 0; k < ns; ++k) probes.push_back({path.stations[k].bar, path.stations[k].x_local, k});
@@ -1319,9 +1186,6 @@ std::vector<InfluenceLine> il_batch(const Model& model, const LoadPath& path,
   }
   const std::size_t np = probes.size();
 
-  // Un champ de charges unitaires (forces, ou couples pour l'excentrement)
-  // balayé le long du chemin. Direction constante -> un seul balayage ;
-  // sinon les 3 axes globaux (la réponse étant linéaire en la direction).
   const VecX zero = VecX::Zero(dm.n_free);
   auto sweep_field = [&](const std::vector<Vec3>& field, bool moment) {
     std::vector<std::vector<double>> val(responses.size(), std::vector<double>(np, 0.0));
@@ -1346,9 +1210,6 @@ std::vector<InfluenceLine> il_batch(const Model& model, const LoadPath& path,
       MatX rhs(dm.n_free, static_cast<Eigen::Index>(np));
       for (std::size_t p = 0; p < np; ++p) rhs.col(static_cast<Eigen::Index>(p)) = unit_case(p).rhs;
       MatX U = fac.solve(rhs);
-      // the global part, response by response over all the probes at once:
-      // U transposed so that one DOF across the probes is contiguous (the
-      // same sums in the same order as probe by probe)
       {
         const MatX UT = U.transpose();
         std::vector<double> wv(np);
@@ -1372,7 +1233,6 @@ std::vector<InfluenceLine> il_batch(const Model& model, const LoadPath& path,
         auto loc = local_of_bar.find(probes[p].bar);
         if (loc != local_of_bar.end()) {
           CaseLoads cl = unit_case(p);
-          // the bar displacements of the probe's bar from ONE recovery
           std::vector<const ResponseKind*> disp;
           std::vector<std::size_t> disp_j;
           for (std::size_t j : loc->second) {
@@ -1426,11 +1286,7 @@ std::vector<InfluenceLine> il_batch(const Model& model, const LoadPath& path,
   return out;
 }
 
-}  // namespace
-
-// ===========================================================================
-// 6. ZONES DE SIGNE ET LONGUEUR CHARGÉE
-// ===========================================================================
+}
 
 namespace {
 int cubic_roots01(double c0, double c1, double c2, double c3, double out[3]);
@@ -1441,30 +1297,14 @@ std::vector<SignZone> il_sign_zones(const InfluenceLine& il, double seuil) {
   std::vector<SignZone> zones;
   const std::size_t n = il.eta.size();
   if (n < 2) return zones;
-  // the extreme ordinates, the interior extrema of a cubic line included
   const auto [emax, emin] = il.point_extreme();
   double ymax = std::max(std::fabs(emax), std::fabs(emin));
   for (double e : il.eta) ymax = std::max(ymax, std::fabs(e));
   if (ymax <= 0) return zones;
   const double thr = ymax * seuil;
 
-  // p.140 : un point appartient à une zone positive si y > ymax·seuil, à une
-  // zone négative si y < -ymax·seuil. Une zone est donc une suite maximale
-  // de tels points, bornée aux franchissements (interpolés) du seuil : les
-  // extrémités en deçà du seuil ne sont pas chargées, et un creux sous le
-  // seuil sépare deux zones de même signe, chargeables séparément (Exemple3,
-  // tranchant au droit d'un hauban). Un point d'ordonnée nulle (appui, saut
-  // d'un effort tranchant à une jonction) n'appartient à aucune zone (p.141).
-  // Avec SEUIL 0 les bornes sont les zéros exacts.
-  // The line is walked interval by interval: inside each, the crossings of
-  // +thr and -thr (roots of the exact cubic, or of the chord) cut it into
-  // pieces of constant class (+1 above thr, -1 below -thr, 0 between); a
-  // zone is a maximal chain of pieces of one class, broken at any crossing
-  // and at any station whose ordinate (either side of a double station)
-  // falls back to the threshold. A sign zone may thus lie wholly between
-  // two stations — an exact line has a handful per bar.
   const bool cub = il.cubic();
-  int zs = 0;  // class of the open zone (0: none)
+  int zs = 0;
   double z0 = 0;
   auto close = [&](double at) {
     if (zs != 0 && at > z0) {
@@ -1478,8 +1318,6 @@ std::vector<SignZone> il_sign_zones(const InfluenceLine& il, double seuil) {
     zs = 0;
   };
   for (std::size_t i = 0; i + 1 < n; ++i) {
-    // the station itself: a zone does not run through an ordinate within the
-    // threshold (support, zero of a shear jump)
     if (zs != 0 && !(zs * il.eta[i] > thr)) close(il.s[i]);
     const double a = il.s[i], h = il.s[i + 1] - a;
     if (!(h > 0)) continue;
@@ -1509,7 +1347,7 @@ std::vector<SignZone> il_sign_zones(const InfluenceLine& il, double seuil) {
       const double v = p(0.5 * (ta + tb));
       const int cls = v > thr ? 1 : (v < -thr ? -1 : 0);
       const double sa = a + ta * h;
-      if (k > 0 || cls != zs) close(sa);  // a crossing always cuts
+      if (k > 0 || cls != zs) close(sa);
       if (cls != 0 && zs == 0) {
         zs = cls;
         z0 = sa;
@@ -1522,20 +1360,15 @@ std::vector<SignZone> il_sign_zones(const InfluenceLine& il, double seuil) {
 
 namespace {
 
-// Choix des zones favorables sous densité DÉPENDANT de la longueur chargée.
-// q étant décroissante, « tout charger » n'est pas toujours l'optimum : on
-// énumère les sous-ensembles (<= 2^12) et on retient le meilleur ; au-delà,
-// repli glouton par |contribution| / longueur décroissante.
 struct LoadedChoice {
   std::vector<SignZone> zones;
   double length = 0;
-  double integral = 0;  // somme signée des intégrales retenues
-  double value = 0;     // q(L) * integral (avant facteur transversal)
+  double integral = 0;
+  double value = 0;
 };
 
 LoadedChoice pick_zones(const std::vector<SignZone>& all, double gain,
                         const std::function<double(double)>& q, bool maximise) {
-  // contribution unitaire d'une zone = gain * integrale
   std::vector<SignZone> cand;
   for (const SignZone& z : all) {
     double c = gain * z.integral;
@@ -1591,18 +1424,10 @@ LoadedChoice pick_zones(const std::vector<SignZone>& all, double gain,
   return best;
 }
 
-}  // namespace
-
-// ===========================================================================
-// 7. PLACEMENT DES CONVOIS
-// ===========================================================================
+}
 
 namespace {
 
-// The distributed segments integrate through the line's prefix sums (O(log n)
-// per segment instead of a sweep of the whole line: the placement evaluates
-// this at thousands of candidate positions for every target — 4 min 40 s of
-// cable_et_phasage's 4 min 44 s went into that sweep).
 double pattern_effect(const InfluenceLine& il, const IlPrefix& pre, const ConvoyPattern& p, double r) {
   double E = 0;
   for (const auto& [a, P] : p.axles) E += P * il.at(r + a);
@@ -1611,17 +1436,9 @@ double pattern_effect(const InfluenceLine& il, const IlPrefix& pre, const Convoy
   return E;
 }
 
-// Positions candidates : grille de pas `step` UNION les points de rupture
-// exacts {s_k - offset}. La LI étant affine par morceaux, l'effet d'un train
-// d'essieux PONCTUELS est affine par morceaux de sommets exactement dans cet
-// ensemble : le balayage est donc exact.
-// `grid_only` (balayage de ST1, p.147) : la seule grille de pas `step`
-// EXACTEMENT, depuis l'entrée du convoi sur le chemin (dernier essieu à
-// l'origine) jusqu'à sa sortie — l'extrême trouvé est alors celui de la grille,
-// égal ou inférieur à l'extrême exact.
 std::vector<double> candidate_positions(const InfluenceLine& il, const ConvoyPattern& p,
                                         double step, bool grid_only = false, bool with_grid = true) {
-  double amin = 0, amax = 0;
+  double amin = std::numeric_limits<double>::infinity(), amax = -amin;
   std::vector<double> offs;
   for (const auto& [a, P] : p.axles) {
     (void)P;
@@ -1635,7 +1452,14 @@ std::vector<double> candidate_positions(const InfluenceLine& il, const ConvoyPat
     offs.push_back(seg[0]);
     offs.push_back(seg[0] + seg[1]);
   }
-  const double r0 = il.s.front() - amax, r1 = il.s.back() - amin;
+  if (amin > amax) amin = amax = 0;
+  const bool anchored = step < 0;
+  step = std::fabs(step);
+  double r0 = il.s.front() - amax, r1 = il.s.back() - amin;
+  if (anchored) {
+    r0 = il.s.front() - std::ceil(amax / step - 1e-9) * step;
+    r1 = il.s.back() - amin + step;
+  }
   std::vector<double> pos;
   require(step > 0 && finite(step), "SURCH PAS_CONV: le pas doit etre > 0");
   if (grid_only) {
@@ -1664,14 +1488,10 @@ std::vector<double> candidate_positions(const InfluenceLine& il, const ConvoyPat
   return pos;
 }
 
-// Real roots in (0, 1) of c0 + c1 t + c2 t^2 + c3 t^3: the monotone pieces
-// between the roots of its derivative, each bisected where it changes sign.
-// At most 3 roots, written to `out`; returns their count (no allocation).
 int cubic_roots01(double c0, double c1, double c2, double c3, double out[3]) {
   auto f = [&](double t) { return c0 + t * (c1 + t * (c2 + t * c3)); };
   double cut[4] = {0.0, 1.0, 0.0, 0.0};
   int nc = 2;
-  // f' = c1 + 2 c2 t + 3 c3 t^2
   const double A = 3 * c3, B = 2 * c2, C = c1;
   if (std::fabs(A) > 1e-300) {
     const double disc = B * B - 4 * A * C;
@@ -1705,8 +1525,6 @@ int cubic_roots01(double c0, double c1, double c2, double c3, double out[3]) {
   return n;
 }
 
-// The line as polynomials in d = x - s_i per interval: eta = sum a[k] d^k and
-// its antiderivative F = cum_i + sum A[k] d^k (the Hermite cubic exactly).
 struct IlPoly {
   std::vector<std::array<double, 4>> a;
   std::vector<std::array<double, 5>> A;
@@ -1747,16 +1565,12 @@ struct IlPoly {
   }
 };
 
-// The effect of a convoy at every SORTED position, exactly pattern_effect's
-// arithmetic (same terms, same order), each term read by a pointer that only
-// moves forward instead of a binary search per position.
 void effects_sorted(const InfluenceLine& il, const IlPrefix& pre, const ConvoyPattern& p,
-                    const std::vector<double>& pos, std::vector<double>& E) {
+                    const std::vector<double>& pos, std::vector<double>& E, bool left_jumps = false) {
   const std::size_t m = pos.size(), ns = il.s.size();
   E.assign(m, 0.0);
   if (ns == 0) return;
   const auto& sv = il.s;
-  // the interval of x (s[i] <= x < s[i+1]) moving forward from i
   auto advance = [&](std::size_t& i, double x) {
     while (i + 2 < ns && sv[i + 1] <= x) ++i;
   };
@@ -1770,6 +1584,14 @@ void effects_sorted(const InfluenceLine& il, const IlPrefix& pre, const ConvoyPa
       else {
         advance(i, x);
         v = il.on(i, x);
+        if (left_jumps) {
+          constexpr double tol = 5e-7;
+          for (std::size_t j = i > 0 ? i - 1 : 0; j <= i + 1 && j + 1 < ns; ++j)
+            if (sv[j + 1] - sv[j] < tol && x >= sv[j] - tol && x <= sv[j + 1] + tol) {
+              v = 0.5 * (il.eta[j] + il.eta[j + 1]);
+              break;
+            }
+        }
       }
       E[k] += P * v;
     }
@@ -1792,47 +1614,36 @@ void effects_sorted(const InfluenceLine& il, const IlPrefix& pre, const ConvoyPa
   }
 }
 
-// What a placement needs that does not depend on the sign sought: the
-// candidates (grid / breakpoints), their effects, and for a cubic line the
-// effect polynomial of every interval between breakpoints, for a single truck
-// and for files of c trucks at the minimum pitch (MAX_CAM). Kept per thread:
-// the max and the min of one line, and the same line met again, reuse it.
 struct PlacementPrep {
-  // key
   std::vector<double> s, eta, dl, dr;
   std::vector<std::pair<double, double>> axles;
   std::vector<std::array<double, 3>> segs;
   int max_cam = 0;
   double pitch = 0, step = 0;
   bool grid_only = false, valid = false;
-  // data
   std::vector<double> pos, E;
-  struct Region {  // one truck: the effect polynomial and its bounds
+  struct Region {
     double ra, H;
     double e[5];
-    double up, dn;  // upper bounds of +E and -E on the interval
-    double B;       // cheap bound of |E| on the interval
-    bool built;     // e / up / dn computed
+    double up, dn;
+    double B;
+    bool built;
   };
   std::vector<Region> regions;
-  double gmax = 0, gmin = 0;  // upper bounds of +E and -E over the whole line
-  std::vector<double> mabs, apre;  // max |eta| per interval, prefix of mabs h
+  double gmax = 0, gmin = 0;
+  std::vector<double> mabs, apre;
   bool ip_built = false;
-  bool lazy = false;              // effects at the candidates computed on demand
-  std::shared_ptr<struct PlacementGeom> geom;  // the geometry it was prepared on
-  std::vector<double> cub;        // per candidate: bound of |E| (its intervals)
-  std::vector<std::size_t> order; // candidates by decreasing bound
-  std::vector<char> have;         // E[k] computed
-  // scratch
+  bool lazy = false;
+  std::shared_ptr<struct PlacementGeom> geom;
+  std::vector<double> cub;
+  std::vector<std::size_t> order;
+  std::vector<char> have;
   IlPoly ip;
   std::vector<double> br, extra, Eextra, allpos, allE;
   std::vector<int> prev;
   std::vector<double> f;
   std::vector<int> take;
 };
-// a few preparations per thread: the max and the min of a target come in
-// separate sweeps over its lanes and directions
-thread_local std::list<PlacementPrep> tl_preps;  // stable addresses
 
 bool same_key(const PlacementPrep& k, const InfluenceLine& il, const ConvoyPattern& p, int max_cam,
               double pitch, double step, bool grid_only) {
@@ -1841,10 +1652,6 @@ bool same_key(const PlacementPrep& k, const InfluenceLine& il, const ConvoyPatte
          k.dr == il.dr && k.axles == p.axles && k.segs == p.segments;
 }
 
-// What depends only on the line's ABSCISSAE and the pattern — identical for
-// every target of one SURCH (one load path): the candidates and, per file of
-// c trucks, the intervals between breakpoints with, for each term, the
-// interval of the line it reads and its offset there. Kept per thread.
 struct PlacementGeom {
   std::vector<double> s;
   std::vector<std::pair<double, double>> axles;
@@ -1857,24 +1664,40 @@ struct PlacementGeom {
     double o, w;
     bool F;
   };
-  std::vector<std::vector<Term>> terms;  // per c - 1
+  std::vector<std::vector<Term>> terms;
   struct Region {
     double ra, H;
     int c;
-    std::size_t first;  // c = 1: into idx / sh (terms[0].size() entries);
-                        // c > 1: into r1 / off (c entries)
+    std::size_t first;
   };
-  std::vector<Region> regions;  // the single-truck ones first, by ra
-  std::size_t n1 = 0;           // their count
-  std::vector<int> idx;     // interval read (-1 before the line, -2 after it)
-  std::vector<double> sh;   // offset d = u + sh in that interval
-  // a file of c trucks: truck j reads single-truck region r1, at u + off
+  std::vector<Region> regions;
+  std::size_t n1 = 0;
+  std::vector<int> idx;
+  std::vector<double> sh;
   std::vector<std::size_t> r1;
   std::vector<double> off;
 };
-// a few geometries per thread: the patterns alternate (both directions,
-// several convoys) over the same line abscissae
-thread_local std::list<std::shared_ptr<PlacementGeom>> tl_geoms;
+struct PlacementCaches {
+  std::list<PlacementPrep> preps;
+  std::list<std::shared_ptr<PlacementGeom>> geoms;
+};
+thread_local PlacementCaches* tl_caches = nullptr;
+
+PlacementCaches& placement_caches() {
+  if (!tl_caches) tl_caches = new PlacementCaches;
+  return *tl_caches;
+}
+
+void with_own_placement_caches(const std::function<void()>& body) {
+  PlacementCaches own;
+  PlacementCaches* const saved = tl_caches;
+  tl_caches = &own;
+  struct Restore {
+    PlacementCaches* const& saved;
+    ~Restore() { tl_caches = saved; }
+  } restore{saved};
+  body();
+}
 
 void prepare_geom(PlacementGeom& Gm, const InfluenceLine& il, const ConvoyPattern& p, int max_cam,
                   double pitch, double step, bool grid_only) {
@@ -1887,10 +1710,7 @@ void prepare_geom(PlacementGeom& Gm, const InfluenceLine& il, const ConvoyPatter
   Gm.grid_only = grid_only;
   Gm.stationary = il.cubic() && !grid_only;
   Gm.valid = true;
-  // On a cubic line the effect between breakpoints is a polynomial whose
-  // extremes are its ends or its stationary points: the PAS_CONV grid adds
-  // nothing there (kept for an affine line, and for --pas-conv).
-  Gm.pos = candidate_positions(il, p, step, grid_only, /*with_grid=*/!Gm.stationary);
+  Gm.pos = candidate_positions(il, p, step, grid_only, !Gm.stationary);
   Gm.terms.clear();
   Gm.regions.clear();
   Gm.idx.clear();
@@ -1935,7 +1755,6 @@ void prepare_geom(PlacementGeom& Gm, const InfluenceLine& il, const ConvoyPatter
       if (H <= 1e-9) continue;
       const double rm = ra + 0.5 * H;
       if (c > 1) {
-        // the file's polynomial is the sum of its trucks' single-truck ones
         Gm.regions.push_back({ra, H, c, Gm.r1.size()});
         for (int j = 0; j < c; ++j) {
           std::size_t& k = rp[static_cast<std::size_t>(j)];
@@ -1957,7 +1776,7 @@ void prepare_geom(PlacementGeom& Gm, const InfluenceLine& il, const ConvoyPatter
           Gm.idx.push_back(-2);
           Gm.sh.push_back(0);
         } else {
-          std::size_t& i = ptr[ti];  // xm increases with q: forward only
+          std::size_t& i = ptr[ti];
           while (i + 2 < sv.size() && sv[i + 1] <= xm) ++i;
           Gm.idx.push_back(static_cast<int>(i));
           Gm.sh.push_back(ra + terms[ti].o - sv[i]);
@@ -1982,6 +1801,7 @@ void prepare(PlacementPrep& P, const InfluenceLine& il, const IlPrefix& pre, con
   P.grid_only = grid_only;
   P.valid = true;
   std::shared_ptr<PlacementGeom> found;
+  std::list<std::shared_ptr<PlacementGeom>>& tl_geoms = placement_caches().geoms;
   for (const auto& gp : tl_geoms) {
     const PlacementGeom& g = *gp;
     if (g.valid && g.max_cam == max_cam && g.pitch == pitch && g.step == step &&
@@ -1997,14 +1817,14 @@ void prepare(PlacementPrep& P, const InfluenceLine& il, const IlPrefix& pre, con
     prepare_geom(*found, il, p, max_cam, pitch, step, grid_only);
     tl_geoms.push_back(found);
   }
-  P.geom = found;  // held by the preparation: never evicted under it
+  P.geom = found;
   PlacementGeom& Gm = *found;
   P.pos = Gm.pos;
   P.regions.clear();
   P.gmax = P.gmin = 0;
   P.lazy = !Gm.regions.empty();
-  if (!P.lazy) {  // an affine line / the PAS_CONV grid: every candidate
-    effects_sorted(il, pre, p, P.pos, P.E);
+  if (!P.lazy) {
+    effects_sorted(il, pre, p, P.pos, P.E, grid_only);
     for (double e : P.E) {
       P.gmax = std::max(P.gmax, e);
       P.gmin = std::max(P.gmin, -e);
@@ -2012,8 +1832,6 @@ void prepare(PlacementPrep& P, const InfluenceLine& il, const IlPrefix& pre, con
     return;
   }
   P.ip_built = false;
-  // max |eta| on each interval (its ends and the interior extrema of the
-  // cubic) and the prefix of max |eta| h: the cheap bounds of the effect
   const std::size_t ns = il.s.size();
   P.mabs.assign(ns, 0.0);
   P.apre.assign(ns + 1, 0.0);
@@ -2054,8 +1872,6 @@ void prepare(PlacementPrep& P, const InfluenceLine& il, const IlPrefix& pre, con
         if (i >= 0) B += std::fabs(t.w) * P.mabs[static_cast<std::size_t>(i)];
         continue;
       }
-      // a segment: its end term (+q F) then its start term (-q F): q times
-      // the integral of |eta| over the intervals it can cover
       const int ie = i, is = Gm.idx[G.first + ti + 1];
       const std::size_t lo = is == -1 ? 0 : is == -2 ? ns : static_cast<std::size_t>(is);
       const std::size_t hi = ie == -1 ? 0 : ie == -2 ? ns : static_cast<std::size_t>(ie) + 1;
@@ -2071,7 +1887,6 @@ void prepare(PlacementPrep& P, const InfluenceLine& il, const IlPrefix& pre, con
   }
   P.gmax = std::max(P.gmax, gB);
   P.gmin = std::max(P.gmin, gB);
-  // each candidate's bound: the intervals it bounds (any covering one)
   const std::size_t m = P.pos.size();
   P.cub.assign(m, std::numeric_limits<double>::infinity());
   {
@@ -2089,7 +1904,6 @@ void prepare(PlacementPrep& P, const InfluenceLine& il, const IlPrefix& pre, con
   P.have.assign(m, 0);
 }
 
-// The effect polynomial of single-truck interval g, built on demand.
 void build_region(PlacementPrep& P, const PlacementGeom& Gm, const InfluenceLine& il, std::size_t g) {
   PlacementPrep::Region& R = P.regions[g];
   if (R.built) return;
@@ -2108,7 +1922,7 @@ void build_region(PlacementPrep& P, const PlacementGeom& Gm, const InfluenceLine
     const int i = Gm.idx[G.first + ti];
     double al[5] = {0, 0, 0, 0, 0};
     double sh = 0;
-    if (i == -1) continue;  // eta = 0, F = 0
+    if (i == -1) continue;
     if (i == -2) {
       if (!t.F) continue;
       al[0] = cum_end;
@@ -2131,13 +1945,11 @@ void build_region(PlacementPrep& P, const PlacementGeom& Gm, const InfluenceLine
     dn += std::max(-R.e[j] * hp, 0.0);
     mag += std::fabs(R.e[j] * hp);
   }
-  R.up = up + 1e-12 * mag;  // round-off of the coefficients themselves
+  R.up = up + 1e-12 * mag;
   R.dn = dn + 1e-12 * mag;
   R.built = true;
 }
 
-// The DP over candidate positions: at most K trucks, pairwise >= pitch apart,
-// maximising the sum of `val`. Returns the best total and the chosen indices.
 double best_trucks(const std::vector<double>& pos, const std::vector<double>& val, int K, double pitch,
                    PlacementPrep& P, std::vector<std::size_t>* chosen) {
   const std::size_t m = pos.size();
@@ -2155,12 +1967,15 @@ double best_trucks(const std::vector<double>& pos, const std::vector<double>& va
   P.take.assign((KK + 1) * W, -1);
   auto F = [&](std::size_t k, std::size_t i) -> double& { return P.f[k * W + i]; };
   auto T = [&](std::size_t k, std::size_t i) -> int& { return P.take[k * W + i]; };
+  double vmax = 0;
+  for (double v : val) vmax = std::max(vmax, std::fabs(v));
+  const double tie = 1e-9 * vmax * KK;
   for (std::size_t k = 1; k <= KK; ++k)
     for (std::size_t i = 0; i < m; ++i) {
       double skip = F(k, i);
       double base = (prev[i] >= 0) ? F(k - 1, static_cast<std::size_t>(prev[i]) + 1) : 0.0;
       double use = val[i] + base;
-      if (use > skip) {
+      if (use > skip + tie) {
         F(k, i + 1) = use;
         T(k, i + 1) = static_cast<int>(i);
       } else {
@@ -2186,7 +2001,7 @@ double best_trucks(const std::vector<double>& pos, const std::vector<double>& va
   return best;
 }
 
-}  // namespace
+}
 
 ConvoyPlacement convoy_placement(const InfluenceLine& il, const ConvoyPattern& pat, int max_cam,
                                  double pitch, double step, bool maximise, bool grid_only) {
@@ -2196,9 +2011,10 @@ ConvoyPlacement convoy_placement(const InfluenceLine& il, const ConvoyPattern& p
   if (il.s.size() < 2) return out;
   const IlPrefix pre(il);
   PlacementPrep* hit = nullptr;
+  std::list<PlacementPrep>& tl_preps = placement_caches().preps;
   for (auto it = tl_preps.begin(); it != tl_preps.end(); ++it)
     if (same_key(*it, il, pat, max_cam, pitch, step, grid_only)) {
-      tl_preps.splice(tl_preps.end(), tl_preps, it);  // most recent last
+      tl_preps.splice(tl_preps.end(), tl_preps, it);
       hit = &tl_preps.back();
       break;
     }
@@ -2212,11 +2028,7 @@ ConvoyPlacement convoy_placement(const InfluenceLine& il, const ConvoyPattern& p
   if (P.pos.empty()) return out;
   const double sg = maximise ? 1.0 : -1.0;
   const int K = max_cam;
-  const double G = std::max(maximise ? P.gmax : P.gmin, 0.0);  // no truck adds more
-  // The breakpoint candidates in use and the DP on them: a lower bound of the
-  // optimum. Lazily (cubic line): by decreasing bound, until no candidate
-  // left can take part in a better placement (its bound plus K - 1 trucks
-  // of at most G each).
+  const double G = std::max(maximise ? P.gmax : P.gmin, 0.0);
   std::vector<double>& cpos = P.allpos;
   std::vector<double>& val = P.Eextra;
   double best0 = 0;
@@ -2234,7 +2046,7 @@ ConvoyPlacement convoy_placement(const InfluenceLine& il, const ConvoyPattern& p
       }
       return sg * P.E[k];
     };
-    auto dp_on = [&](const std::vector<std::size_t>& ks) {  // ks ascending
+    auto dp_on = [&](const std::vector<std::size_t>& ks) {
       cpos.clear();
       val.clear();
       for (std::size_t k : ks) {
@@ -2243,8 +2055,6 @@ ConvoyPlacement convoy_placement(const InfluenceLine& il, const ConvoyPattern& p
       }
       return best_trucks(cpos, val, K, pitch, P, nullptr);
     };
-    // the best-bounded few give a first optimum, then one pass keeps every
-    // candidate whose bound can still beat it (an optimum only grows)
     std::vector<std::size_t> top(m);
     for (std::size_t k = 0; k < m; ++k) top[k] = k;
     const std::size_t nt = std::min<std::size_t>(m, 64);
@@ -2256,14 +2066,11 @@ ConvoyPlacement convoy_placement(const InfluenceLine& il, const ConvoyPattern& p
     std::vector<std::size_t> used;
     for (std::size_t k = 0; k < m; ++k)
       if (P.cub[k] + (K - 1) * G > best0) used.push_back(k);
-    // keep the first ones too (their effects are known; harmless)
     std::vector<std::size_t> all;
     std::merge(used.begin(), used.end(), top.begin(), top.end(), std::back_inserter(all));
     all.erase(std::unique(all.begin(), all.end()), all.end());
     best0 = dp_on(all);
   }
-  // the stationary points of the intervals that can still beat it (an exact
-  // upper bound of the polynomial on [0, H]: the positive parts of its terms)
   std::vector<double>& extra = P.extra;
   extra.clear();
   static const double binom[5][5] = {
@@ -2275,21 +2082,21 @@ ConvoyPlacement convoy_placement(const InfluenceLine& il, const ConvoyPattern& p
       for (int j = 0; j < c; ++j) extra.push_back(ra + t[q] * H + j * pitch);
   };
   const PlacementGeom& Gm = *P.geom;
-  for (std::size_t g = 0; g < P.regions.size(); ++g) {  // one truck
+  for (std::size_t g = 0; g < P.regions.size(); ++g) {
     PlacementPrep::Region& R = P.regions[g];
-    if (R.B <= 0 || R.B + (K - 1) * G <= best0) continue;  // cheap bound first
+    if (R.B <= 0 || R.B + (K - 1) * G <= best0) continue;
     build_region(P, Gm, il, g);
     const double up = maximise ? R.up : R.dn;
-    if (up <= 0) continue;                       // a truck there adds nothing
-    if (up + (K - 1) * G <= best0) continue;     // cannot beat the known optimum
+    if (up <= 0) continue;
+    if (up + (K - 1) * G <= best0) continue;
     roots_of(R.e, R.ra, R.H, 1);
   }
-  for (std::size_t g = Gm.n1; g < Gm.regions.size(); ++g) {  // files in contact
+  for (std::size_t g = Gm.n1; g < Gm.regions.size(); ++g) {
     const PlacementGeom::Region& F = Gm.regions[g];
-    double ub = 0;  // the sum of its trucks' cheap bounds
+    double ub = 0;
     for (int j = 0; j < F.c; ++j) ub += P.regions[Gm.r1[F.first + static_cast<std::size_t>(j)]].B;
     if (ub <= 0 || ub + (K - F.c) * G <= best0) continue;
-    double up = 0;  // the sum of its trucks' interval bounds
+    double up = 0;
     for (int j = 0; j < F.c; ++j) {
       const std::size_t g1 = Gm.r1[F.first + static_cast<std::size_t>(j)];
       build_region(P, Gm, il, g1);
@@ -2297,7 +2104,7 @@ ConvoyPlacement convoy_placement(const InfluenceLine& il, const ConvoyPattern& p
       up += maximise ? R.up : R.dn;
     }
     if (up <= 0 || up + (K - F.c) * G <= best0) continue;
-    double e[5] = {0, 0, 0, 0, 0};  // sum of the trucks' polynomials, shifted
+    double e[5] = {0, 0, 0, 0, 0};
     for (int j = 0; j < F.c; ++j) {
       const std::size_t k = F.first + static_cast<std::size_t>(j);
       const PlacementPrep::Region& R = P.regions[Gm.r1[k]];
@@ -2306,7 +2113,6 @@ ConvoyPlacement convoy_placement(const InfluenceLine& il, const ConvoyPattern& p
         for (int kk = jj; kk < 5; ++kk) e[jj] += R.e[kk] * binom[kk][jj] * op[kk - jj];
     }
     roots_of(e, F.ra, F.H, F.c);
-    // a file in contact may also rest on a breakpoint: its partners
     for (int j = 1; j < F.c; ++j) {
       extra.push_back(F.ra + j * pitch);
       extra.push_back(F.ra + F.H + j * pitch);
@@ -2316,7 +2122,6 @@ ConvoyPlacement convoy_placement(const InfluenceLine& il, const ConvoyPattern& p
   std::vector<double>* valv = &val;
   std::vector<double> mp, mv;
   if (!extra.empty()) {
-    // the candidates in use and the stationary points, merged in order
     std::sort(extra.begin(), extra.end());
     mp.reserve(cpos.size() + extra.size());
     mv.reserve(cpos.size() + extra.size());
@@ -2338,7 +2143,6 @@ ConvoyPlacement convoy_placement(const InfluenceLine& il, const ConvoyPattern& p
   out.value = maximise ? best : -best;
   for (std::size_t idx : chosen) out.positions.push_back((*posv)[idx]);
   std::sort(out.positions.begin(), out.positions.end());
-  // Un camion d'effet nul n'apporte rien : on ne conserve que les utiles.
   std::vector<double> keep;
   for (double r : out.positions)
     if (std::fabs(pattern_effect(il, pre, pat, r)) > 0) keep.push_back(r);
@@ -2346,21 +2150,14 @@ ConvoyPlacement convoy_placement(const InfluenceLine& il, const ConvoyPattern& p
   return out;
 }
 
-// ===========================================================================
-// 8. FACTEUR TRANSVERSAL (p.125 « cumul de l'effet de chaque file »)
-// ===========================================================================
-
 namespace {
 
 struct TransChoice {
-  double factor = 1.0;  // sans dimension (convois) ou en m (charges réparties)
+  double factor = 1.0;
   int n_lanes = 1;
-  double phys_width = 0;  // largeur physique chargée [m]
+  double phys_width = 0;
 };
 
-// Coefficients de répartition transversale des voies chargées, vus par la
-// section d'étude, triés par valeur décroissante (les voies les plus efficaces
-// sont chargées d'abord).
 std::vector<double> lane_coefs(const Tablier& t, const std::vector<DeckLane>& lanes,
                                Id study_bar, double impact_half, bool maximise) {
   std::vector<double> k;
@@ -2373,25 +2170,17 @@ std::vector<double> lane_coefs(const Tablier& t, const std::vector<DeckLane>& la
   return k;
 }
 
-// Convois : b(n) * somme des n meilleurs coefficients, n balayé de 1 à n_max.
 TransChoice convoy_trans(const Tablier& t, const ConvoyDef& c, const std::vector<int>& zone_ids,
                          Id study_bar, bool maximise) {
   TransChoice out;
   std::vector<DeckLane> lanes = t.lanes(zone_ids, false);
   if (lanes.empty()) {
-    // p.144 : sans ZONE_TRANS, ST1 se limite au positionnement longitudinal
-    // d'UNE file, sans pondération transversale.
     out.factor = 1.0;
     out.n_lanes = 1;
     out.phys_width = c.largeur;
     return out;
   }
   double impact_half = c.largeur > 0 ? c.largeur / 2 : 0;
-  // p.148 : « les charges roulantes, affectées à des zones spécifiques, sont
-  // placées sur toute la largeur des zones attribuées » — des files de la
-  // largeur du convoi, accolées depuis un bord de la zone (autant de files
-  // que de voies dans la zone). Avec REP_TRANS, le bord retenu est le plus
-  // défavorable ; sans, toutes les files ont le coefficient 1.
   auto file_coefs = [&](bool from_left) {
     std::vector<double> k;
     const double half = t.width() / 2;
@@ -2431,8 +2220,8 @@ TransChoice convoy_trans(const Tablier& t, const ConvoyDef& c, const std::vector
     sum += k[static_cast<std::size_t>(n) - 1];
     double b = 1.0;
     switch (c.trans) {
-      case TransLaw::Fasc61Bc: b = st1_bc(t.fasc61_class(), n); break;
-      case TransLaw::Fasc61Bt: b = st1_bt(t.fasc61_class(), n); break;
+      case TransLaw::Fasc61Bc: b = legacy_bc(t.fasc61_class(), n); break;
+      case TransLaw::Fasc61Bt: b = legacy_bt(t.fasc61_class(), n); break;
       case TransLaw::Table:
         b = c.coef_trans.empty()
                 ? 1.0
@@ -2440,7 +2229,7 @@ TransChoice convoy_trans(const Tablier& t, const ConvoyDef& c, const std::vector
         break;
       case TransLaw::None: b = 1.0; break;
     }
-    if (b == 0) continue;  // combinaison interdite par la table (0 dans le manuel)
+    if (b == 0) continue;
     double f = b * sum;
     if (first || (maximise ? f > out.factor : f < out.factor)) {
       out.factor = f;
@@ -2455,11 +2244,7 @@ TransChoice convoy_trans(const Tablier& t, const ConvoyDef& c, const std::vector
   return out;
 }
 
-}  // namespace
-
-// ===========================================================================
-// 9. ÉVALUATION D'UNE SURCHARGE SUR UNE LIGNE D'INFLUENCE
-// ===========================================================================
+}
 
 namespace {
 
@@ -2468,20 +2253,71 @@ struct Evaluated {
   SurchPlacement pl;
 };
 
-// --- convois --------------------------------------------------------------
+bool legacy_grid(const Tablier& t, const SurchDef& d) {
+  return (d.calech_grid && d.pas_conv < 0) ||
+         (d.pas_conv_grid_only && !(t.ldif > 0) && t.rep_trans.empty());
+}
+
+double legacy_grid_step(double longueur, double pas) {
+  if (!(longueur > 1e-6)) return pas;
+  return longueur / (std::floor(0.9999 * longueur / pas) + 1.0);
+}
+
+bool calech_on(const SurchDef& d) { return d.calech_grid && d.pas_conv < 0; }
+
+ConvoyPattern calech_sens(const ConvoyPattern& pat, const ConvoyDef& c, int sens) {
+  const double LONG = c.longueur > 1e-6 * (1 + 1e-9) ? c.longueur : 0.0;
+  double shift = 0;
+  if (!c.axles.empty() && std::fabs(c.axles.front().xl) <= 1e-12) {
+    double lo = std::numeric_limits<double>::infinity(), hi = -lo;
+    for (const ConvoyAxle& a : c.axles) {
+      lo = std::min(lo, a.xl - a.impact_l / 2);
+      hi = std::max(hi, a.xl + a.impact_l / 2);
+    }
+    shift = (LONG - (hi - lo) + c.axles.front().impact_l) / 2;
+  }
+  ConvoyPattern p = pat;
+  for (auto& [a, P] : p.axles) a += shift;
+  for (auto& sg : p.segments) sg[0] += shift;
+  if (sens == 1) return p.mirrored();
+  for (auto& [a, P] : p.axles) a -= LONG;
+  for (auto& sg : p.segments) sg[0] -= LONG;
+  return p;
+}
+
+void calech_footprints(const SurchDef& d, ConvoyPattern& p) {
+  if (!(d.calech_grid && d.pas_conv < 0)) return;
+  for (const auto& [a, P] : p.axles) p.segments.push_back({a - 0.5e-6, 1e-6, P});
+  p.axles.clear();
+}
+
+double grid_step_of(const SurchDef& d, double longueur) {
+  if (d.calech_grid && d.pas_conv < 0) return d.pas_conv;
+  return legacy_grid_step(longueur, d.pas_conv);
+}
+
+double calech_pitch(const SurchDef& d, double longueur) {
+  if (!(d.calech_grid && d.pas_conv < 0)) return longueur;
+  const double h = -d.pas_conv;
+  return std::max(1e-6, std::floor((longueur + h / 2) / h) * h);
+}
 
 Evaluated eval_convoy_dir(const InfluenceLine& il, const Tablier& t, const SurchDef& d,
                           const ConvoyDef& c, const Vec3& dir, Id study_bar, bool maximise,
-                          bool tmax) {
+                          bool tmax, int calech_dir = 0) {
   Evaluated ev;
   TransChoice tr = convoy_trans(t, c, d.zones, study_bar, tmax);
   double scale = tr.factor * d.pond;
-  // CONV DIR coefficients: the multiplier of the load along its direction
   if (c.longitudinal && c.dir_coef.x() != 0) scale *= c.dir_coef.x();
   else if (!c.longitudinal && c.dir_coef.norm() > 0) scale *= c.dir_coef.norm();
   ConvoyPattern pat = convoy_pattern(c, d.tonne_force, t.ldif);
-  ConvoyPlacement cp = convoy_placement(il, pat, c.max_cam, c.longueur, d.pas_conv,
-                                        maximise ? scale >= 0 : scale < 0, d.pas_conv_grid_only);
+  calech_footprints(d, pat);
+  if (calech_dir) pat = calech_sens(pat, c, calech_dir);
+  const bool grid = legacy_grid(t, d);
+  ConvoyPlacement cp =
+      convoy_placement(il, pat, c.max_cam, calech_pitch(d, c.longueur),
+                       grid ? grid_step_of(d, c.longueur) : d.pas_conv,
+                       maximise ? scale >= 0 : scale < 0, grid);
   ev.value = scale * cp.value;
   for (auto& [a, P] : pat.axles) P *= scale;
   for (auto& seg : pat.segments) seg[2] *= scale;
@@ -2500,26 +2336,34 @@ Evaluated eval_convoy(const InfluenceLine& il, const Tablier& t, const SurchDef&
                       const ConvoyDef& c, const Vec3& dir, Id study_bar, bool maximise,
                       bool tmax) {
   require(d.sens >= 1 && d.sens <= 3, "SURCH SENS: 1 (croissant), 2 (decroissant) ou 3");
-  // ST1 SENS (p.146): 1 croissant = the convoy MIRRORED from its definition
-  // order, 2 decroissant = as defined (with the opposite reading, ST1's
-  // SENS 1 and SENS 2 results would swap)
   Evaluated best;
   bool first = true;
-  if (d.sens == 2 || d.sens == 3) {
-    best = eval_convoy_dir(il, t, d, c, dir, study_bar, maximise, tmax);
-    first = false;
+  if (calech_on(d)) {
+    if (d.sens == 1 || d.sens == 3) {
+      best = eval_convoy_dir(il, t, d, c, dir, study_bar, maximise, tmax, 1);
+      best.pl.mirrored = true;
+      first = false;
+    }
+    if (d.sens == 2 || (d.sens == 3 && !c.symmetric)) {
+      Evaluated m = eval_convoy_dir(il, t, d, c, dir, study_bar, maximise, tmax, 2);
+      const double tol = 1e-9 * std::max(std::fabs(m.value), std::fabs(best.value));
+      if (first || (maximise ? m.value > best.value + tol : m.value < best.value - tol)) best = m;
+    }
+    return best;
   }
   if (d.sens == 1 || d.sens == 3) {
-    Evaluated m = eval_convoy_dir(il, t, d, c.mirrored(), dir, study_bar, maximise, tmax);
-    m.pl.mirrored = true;
-    if (first || (maximise ? m.value > best.value : m.value < best.value)) best = m;
+    best = eval_convoy_dir(il, t, d, c.mirrored(), dir, study_bar, maximise, tmax);
+    best.pl.mirrored = true;
+    first = false;
+  }
+  if (d.sens == 2 || d.sens == 3) {
+    Evaluated m = eval_convoy_dir(il, t, d, c, dir, study_bar, maximise, tmax);
+    const double tol = 1e-9 * std::max(std::fabs(m.value), std::fabs(best.value));
+    if (first || (maximise ? m.value > best.value + tol : m.value < best.value - tol)) best = m;
   }
   return best;
 }
 
-// --- charges réparties entre zéros ---------------------------------------
-
-// gain = facteur transversal en m (largeur pondérée) ; q(L) en N/m².
 Evaluated eval_distributed(const InfluenceLine& il, const SurchDef& d, double gain,
                            const std::function<double(double)>& q, bool maximise,
                            const Vec3& dir, bool local, int n_lanes, double phys_width) {
@@ -2541,11 +2385,7 @@ Evaluated eval_distributed(const InfluenceLine& il, const SurchDef& d, double ga
   return ev;
 }
 
-}  // namespace
-
-// ===========================================================================
-// 10. RECONSTRUCTION DU CAS DE CHARGE (concomitance, p.137)
-// ===========================================================================
+}
 
 namespace {
 
@@ -2554,9 +2394,6 @@ LoadCase placement_case(const Model& m, const std::vector<DeckSpan>& sp,
   LoadCase lc;
   lc.id = 1;
   lc.name = name;
-  // The couple of an eccentric load (GRILL / SPATIALE): point couples; a
-  // distributed load's couple is lumped on 10 points per segment (the
-  // concomitant replay of an eccentric UDL is thus discretized).
   auto add_couple = [&](double s, double Mt) {
     const DeckSpan* d = span_at(sp, s);
     if (d == nullptr || Mt == 0) return;
@@ -2592,11 +2429,7 @@ LoadCase placement_case(const Model& m, const std::vector<DeckSpan>& sp,
   return lc;
 }
 
-}  // namespace
-
-// ===========================================================================
-// 11. RUNNER
-// ===========================================================================
+}
 
 void SurchDef::validate() const {
   require(finite(pond), "SURCH POND: coefficient non fini");
@@ -2611,19 +2444,37 @@ void SurchDef::validate() const {
           "SURCH LM3: accompagnement 0 (NUL), 1 (FREQ), 2 (CARA) ou 3 (COMB)");
   if (load == SurchLoad::Alg) alg.validate();
   if ((load == SurchLoad::Convoy || load == SurchLoad::Lm3) && convoy.empty())
-    // LONG/LARG par défaut sont complétés par surch_convoy() avant validate().
     require(!conv.axles.empty(),
             "SURCH: convoi non defini (mot-cle du catalogue ou CONV generalise)");
 }
 
 namespace {
 
-// Convoi effectif d'une surcharge roulante : catalogue ou CONV généralisé.
+void calech_catalogue(ConvoyDef& c) {
+  const std::string& n = c.name;
+  if (n != "CV_C1" && n != "CV_C2" && n != "CV_D2F1" && n != "CV_E2F1") return;
+  const double w = 3.0, s = w / 3.2;
+  c.largeur = w;
+  for (std::size_t i = 0; i < c.axles.size(); ++i) {
+    ConvoyAxle& a = c.axles[i];
+    const bool wheel = (n == "CV_C1" || n == "CV_C2") && i < 3;
+    if (wheel) {
+      a.yl = {-s, s};
+      a.impact_t = (i == 0 ? 0.37 : 0.80) * s;
+    } else {
+      a.impact_t *= s;
+    }
+  }
+}
+
 ConvoyDef surch_convoy(const SurchDef& d) {
-  if (!d.convoy.empty()) return st1_convoy(d.convoy);
+  if (!d.convoy.empty()) {
+    ConvoyDef c = legacy_convoy(d.convoy);
+    if (calech_on(d)) calech_catalogue(c);
+    return c;
+  }
   ConvoyDef c = d.conv;
   if (c.longueur <= 0) {
-    // LONG par défaut = max(xl + impact/2) (p.160).
     double L = 0;
     for (const ConvoyAxle& a : c.axles) L = std::max(L, a.xl + a.impact_l / 2);
     c.longueur = std::max(L, 1e-6);
@@ -2636,11 +2487,9 @@ ConvoyDef surch_convoy(const SurchDef& d) {
 struct LaneRank {
   double k = 0;
   double width = 0;
-  double y = 0;  // lane axis (transverse abscissa, deck axis = 0)
+  double y = 0;
 };
 
-// Voies triées par |coefficient| décroissant : la numérotation Eurocode la plus
-// défavorable donne le rang 1 à la voie la plus efficace (EN 1991-2 §4.2.4).
 std::vector<LaneRank> ranked_lanes(const Tablier& t, const SurchDef& d, Id bar, bool maximise) {
   std::vector<DeckLane> lanes = t.lanes(d.zones, true);
   std::vector<LaneRank> out;
@@ -2653,7 +2502,6 @@ std::vector<LaneRank> ranked_lanes(const Tablier& t, const SurchDef& d, Id bar, 
   }
   for (const DeckLane& l : lanes) {
     LaneRank r;
-    // LM1 CENTRE : coefficient au centre de la voie ; LIBRE : meilleur point.
     if (d.lm1_libre) {
       r.k = t.rep_extreme(bar, l.y - l.width / 2, l.y + l.width / 2, 0.0, maximise);
     } else {
@@ -2669,18 +2517,27 @@ std::vector<LaneRank> ranked_lanes(const Tablier& t, const SurchDef& d, Id bar, 
   return out;
 }
 
-// LM1 : TS (2 essieux à 1,20 m) cumulés sur les voies + UDL par voie.
+ConvoyPattern ts_footprint(double P, double ldif, bool calech = false) {
+  ConvoyPattern p;
+  const double c = 0.40 + 2 * ldif;
+  if (calech)
+    p.segments = {{-1.4 - c / 2, c, P}, {-0.2 - c / 2, c, P}};
+  else
+    p.segments = {{-c / 2, c, P}, {1.2 - c / 2, c, P}};
+  return p;
+}
+ConvoyPattern lm2_footprint(double P, double ldif, bool calech = false) {
+  ConvoyPattern p;
+  const double c = 0.35 + 2 * ldif;
+  p.segments = {{(calech ? -0.175 : 0.0) - c / 2, c, P}};
+  return p;
+}
+
 struct Lm1Loads {
-  double ts_axle = 0;  // charge d'un essieu du tandem cumulé [N]
-  double udl = 0;      // densité linéique cumulée [N/m]
-  // UDL of the lanes / residual strips whose REP_TRANS coefficient has the
-  // OTHER sign: EN 1991-2 4.3.2(1)b loads the unfavourable parts of the
-  // influence SURFACE k(y) IL(x), so they go on the zones of opposite sign
-  // of the line (ranks continue after the main family's).
+  double ts_axle = 0;
+  double udl = 0;
   double udl_other = 0;
   int n_lanes = 0;
-  // Per loaded lane, in Eurocode rank order (LM3: the VS lanes are removed
-  // from the LM1 inside the exclusion window).
   std::vector<double> ts_rank, udl_rank;
   std::vector<LaneRank> lanes;
 };
@@ -2689,12 +2546,9 @@ Lm1Loads lm1_loads(const Tablier& t, const SurchDef& d, Id bar, bool maximise, d
                    double psi_udl) {
   Lm1Loads o;
   std::vector<LaneRank> lanes = ranked_lanes(t, d, bar, maximise);
-  std::vector<std::size_t> other;  // lanes of the opposite coefficient sign
+  std::vector<std::size_t> other;
   const EurocodeParams& e = d.ec;
   double res_width = t.loaded_width(d.zones);
-  // A lane (or residual strip) is loaded only where it is unfavourable
-  // (EN 1991-2 §4.2.4-4.3.2): with REP_TRANS coefficients of mixed signs, a
-  // lane of the wrong sign for the sought transverse extreme stays empty.
   auto useful = [&](double k) { return maximise ? k > 0 : k < 0; };
   int rank = 0;
   for (std::size_t i = 0; i < lanes.size(); ++i) {
@@ -2712,8 +2566,6 @@ Lm1Loads lm1_loads(const Tablier& t, const SurchDef& d, Id bar, bool maximise, d
     o.udl_rank.push_back(ud);
     o.lanes.push_back(lanes[i]);
   }
-  // Residual areas: the strip of each loaded zone left of its lanes, with
-  // ITS OWN transverse coefficient (it used to borrow lane 1's).
   if (res_width > 1e-9 && !t.zones.empty()) {
     const double half = t.width() / 2;
     std::vector<double> left(t.zones.size(), 0.0);
@@ -2748,44 +2600,24 @@ Lm1Loads lm1_loads(const Tablier& t, const SurchDef& d, Id bar, bool maximise, d
   return o;
 }
 
-}  // namespace
-
+}
 
 namespace {
 
-// Contexte partagé par les deux points d'entrée : chemin de roulement,
-// discrétisation de la ligne d'influence et champ de directions de charge.
 struct SurchCore {
   std::vector<DeckSpan> spans;
   LoadPath path;
-  std::vector<Vec3> dirs;     // direction unitaire (globale) station par station
-  Vec3 gdir = Vec3(0, 0, -1); // direction retenue (ou (+/-1,0,0) en repère local)
-  bool local = false;         // charges suivant ox local des barres
-  double dir_scale = 1.0;     // norme de la direction ALG, repliée dans la densité
-  // Excentrement des voies (GRILL / SPATIALE) : couple unitaire n_gauche x d
-  // par station, n_gauche = (-d) x tangente.
+  std::vector<Vec3> dirs;
+  Vec3 gdir = Vec3(0, 0, -1);
+  bool local = false;
+  double dir_scale = 1.0;
   bool ecc = false;
   std::vector<Vec3> tdirs;
 };
 
-
-// Chemin de roulement aux discontinuités exactes. Une ligne d'influence
-// d'effort SAUTE au droit de sa section (effort tranchant : +1/2 -> -1/2) et
-// une jonction de barres porte deux limites (fin de la barre amont, début de
-// la barre aval). Le chemin uniforme n'y garde qu'un point et lisse le saut
-// sur un pas, ce qui fausse les zones de signe et la longueur chargée. On
-// insère donc, à chaque jonction, le début de la barre aval, et à chaque
-// section d'étude intérieure à une barre du tablier, ses deux limites
-// (x et x + delta), en ordre de parcours.
 void refine_path(const Model& model, const std::vector<DeckSpan>& spans,
                  const std::vector<SurchSection>& sections, LoadPath& path) {
   (void)model;
-  // A bar's origin x = 0 lying at an end of the path is pulled delta inside
-  // the bar: a unit load at a == x counts on the origin side (influence.cpp),
-  // so a section at that origin would otherwise see an isolated spike — the
-  // load "before" a section that nothing precedes. ST1 likewise excludes a
-  // load sitting on the end node from the bar-end forces (free cantilever
-  // tip, abutment).
   auto pull_in = [&](PathStation& st, double sign) {
     for (const DeckSpan& d : spans)
       if (d.bar == st.bar && st.x_local == 0.0) {
@@ -2803,19 +2635,12 @@ void refine_path(const Model& model, const std::vector<DeckSpan>& spans,
     for (const DeckSpan& d : spans) {
       if (d.bar != sec.bar) continue;
       const double delta = 1e-7 * d.L;
-      // A section at the bar origin counts a load at a = 0 on its origin
-      // side; the other limit is a load just inside the bar, at x = delta —
-      // without that station the jump would be smeared over a grid step
-      // (stay anchorages, Exemple3). At x = L the jump sits between the bar
-      // end and the next bar's junction station, already on the path.
       if (sec.x <= 1e-9 * d.L) {
         add.push_back({d.bar, delta, d.flip ? d.s0 + d.L - delta : d.s0 + delta});
         continue;
       }
       if (sec.x >= d.L * (1 - 1e-9)) continue;
       double s = d.flip ? d.s0 + d.L - sec.x : d.s0 + sec.x;
-      // a <= x est compté du côté de l'origine de la barre : (b, x) est la
-      // limite côté x décroissant, (b, x + delta) la limite côté x croissant.
       if (d.flip) {
         add.push_back({d.bar, sec.x + delta, s - delta});
         add.push_back({d.bar, sec.x, s});
@@ -2830,8 +2655,6 @@ void refine_path(const Model& model, const std::vector<DeckSpan>& spans,
   }
   if (add.empty()) return;
   path.stations.insert(path.stations.end(), add.begin(), add.end());
-  // Ordre de parcours ; à abscisse égale, la barre amont d'abord (ordre des
-  // travées), puis l'abscisse locale dans le sens de parcours.
   std::map<Id, std::size_t> rank;
   std::map<Id, bool> flipped;
   for (std::size_t i = 0; i < spans.size(); ++i) {
@@ -2868,12 +2691,8 @@ SurchCore build_core(const Model& model, const Tablier& t, const SurchDef& d,
 
   c.local = (d.load == SurchLoad::AlFrein || d.load == SurchLoad::AlPlancherFrein);
   if (c.local) c.gdir = Vec3(1, 0, 0);
-  // ST1 2.24 applies AL PLANCHER FREIN against ox (e.g. a support reaction
-  // Fx of +5.84 where AL FREIN gives -12.86), although the
-  // manual (p.143) states both along ox: reproduced as ST1 runs it.
   if (d.load == SurchLoad::AlPlancherFrein) c.gdir = Vec3(-1, 0, 0);
   if (d.load == SurchLoad::Alg) {
-    // no DIR: along the self-weight (p.160), the opt.down set above
     double nrm = d.alg.dir.norm();
     require(finite(nrm), "ALG DIR: direction non finie");
     if (nrm > 0) {
@@ -2890,7 +2709,7 @@ SurchCore build_core(const Model& model, const Tablier& t, const SurchDef& d,
   }
   if (d.load == SurchLoad::Convoy && !surch_convoy(d).longitudinal &&
       surch_convoy(d).dir_coef.norm() > 0)
-    c.gdir = surch_convoy(d).dir_coef.normalized();  // CONV DIR GLO
+    c.gdir = surch_convoy(d).dir_coef.normalized();
   if (d.load == SurchLoad::Convoy && surch_convoy(d).longitudinal) {
     c.local = true;
     c.gdir = Vec3(1, 0, 0);
@@ -2916,39 +2735,81 @@ SurchCore build_core(const Model& model, const Tablier& t, const SurchDef& d,
   return c;
 }
 
-// Évalue les deux extrêmes d'une réponse.
-// `maximise` choisit la branche (max / min) ; `tmax` choisit le sens de la
-// sélection TRANSVERSALE (voies les plus / moins efficaces). Les deux sont
-// indépendants : avec des coefficients REP_TRANS de signes mêlés, le minimum
-// d'un effet peut être atteint avec le facteur transversal MAXIMAL. On évalue
-// donc les deux coins et on retient le meilleur (inutile sans REP_TRANS).
-// GRILL / SPATIALE — étude transversale voie par voie (p.128-129) : chaque
-// voie (charges réparties à a1/a2), zone (trottoirs) ou file de camions
-// (charges roulantes, accolées depuis un bord de zone, p.148) a sa propre
-// ligne d'influence eta_F + y eta_T, y étant son excentrement (positif à
-// gauche du parcours). Chaque élément est placé indépendamment au plus
-// défavorable, puis les éléments sont cumulés avec le coefficient
-// réglementaire du nombre d'éléments chargés (a1, bc, bt, COEF TRANS), les
-// plus défavorables d'abord ; les zones de trottoir se cumulent sans
-// coefficient. Renvoie false pour les charges non concernées (freinage,
-// Eurocode : étude scalaire inchangée).
+struct CalechBlocks {
+  double x0 = 0, h = 0;
+  std::vector<int> node;
+  struct Run {
+    double s0 = 0, s1 = 0;
+    Id bar = 0;
+  };
+  std::vector<Run> runs;
+  double coef(const Tablier& t, int bi, double y) const {
+    if (bi < 0) return 1.0;
+    const std::vector<double>& k = t.rep_trans[static_cast<std::size_t>(bi)].k;
+    if (k.size() == 1) return k[0];
+    const double half = t.width() / 2.0;
+    const double u = (std::clamp(y, -half, half) + half) / (2 * half) * static_cast<double>(k.size() - 1);
+    const std::size_t i = static_cast<std::size_t>(std::floor(u));
+    if (i + 1 >= k.size()) return k.back();
+    return k[i] + (u - static_cast<double>(i)) * (k[i + 1] - k[i]);
+  }
+  double beta(const Tablier& t, double s, double y, int shift, Id fallback_bar) const {
+    if (!node.empty()) {
+      const long k = static_cast<long>(std::floor((s - x0) / h + 1e-4)) + shift;
+      if (k > static_cast<long>(node.size()) - 1 && shift > 0) return 1.0;
+      return coef(t, node[static_cast<std::size_t>(std::clamp(k, 0L, static_cast<long>(node.size()) - 1))], y);
+    }
+    Id bar = runs.empty() ? fallback_bar : runs.back().bar;
+    for (const Run& r : runs)
+      if (s <= r.s1) {
+        bar = r.bar;
+        break;
+      }
+    return t.rep_coef(bar, y, 0.0);
+  }
+};
+CalechBlocks calech_blocks(const Tablier& t, const LoadPath& path, double h) {
+  CalechBlocks c;
+  for (std::size_t k = 0; k < path.stations.size(); ++k) {
+    const PathStation& st = path.stations[k];
+    if (k == 0 || path.stations[k - 1].bar != st.bar) c.runs.push_back({st.s, st.s, st.bar});
+    c.runs.back().s1 = st.s;
+  }
+  for (std::size_t r = 0; r + 1 < c.runs.size(); ++r) {
+    const double sj = 0.5 * (c.runs[r].s1 + c.runs[r + 1].s0);
+    c.runs[r].s1 = c.runs[r + 1].s0 = sj;
+  }
+  if (c.runs.empty() || !(h > 0)) return c;
+  c.h = h;
+  c.x0 = c.runs.front().s0;
+  const long n = static_cast<long>(std::llround((c.runs.back().s1 - c.x0) / h)) + 1;
+  c.node.assign(static_cast<std::size_t>(std::max(n, 1L)), -1);
+  auto node_of = [&](double x) {
+    const long k = static_cast<long>(std::floor((x - c.x0) / h + 1e-4));
+    return static_cast<std::size_t>(std::clamp(k, 0L, static_cast<long>(c.node.size()) - 1));
+  };
+  for (std::size_t bi = 0; bi < t.rep_trans.size(); ++bi)
+    for (Id b : t.rep_trans[bi].bars)
+      for (const CalechBlocks::Run& r : c.runs)
+        if (r.bar == b)
+          for (std::size_t k = node_of(r.s0); k <= node_of(r.s1); ++k) c.node[k] = static_cast<int>(bi);
+  return c;
+}
+
 bool eval_eccentric(const InfluenceLine& ilF, const InfluenceLine& ilT, const Tablier& t,
                     const SurchDef& d, const SurchCore& core, Id study_bar, bool maximise,
-                    Evaluated& out) {
-  // Also in PLANE with REP_TRANS (ilT = 0): each lane / file then carries its
-  // own coefficient and is placed on its own unfavourable zones — the
-  // influence SURFACE k(y) IL(x) of EN 1991-2 4.3.2(1)b / Fasc.61, with no
-  // torque couple (`ecc` 0 below).
+                    Evaluated& out, const InfluenceLine* ilFr = nullptr,
+                    const InfluenceLine* ilTr = nullptr) {
   if ((!core.ecc && t.rep_trans.empty()) || core.local) return false;
   const double ecc_on = core.ecc ? 1.0 : 0.0;
-  auto lane_il = [&](double y_left) {
-    InfluenceLine il = ilF;
-    require(ilT.s.size() == il.s.size(), "SURCH: lignes flexion / torsion non alignees");
-    for (std::size_t k = 0; k < il.eta.size(); ++k) il.eta[k] += y_left * ilT.eta[k];
-    if (il.cubic() && ilT.cubic())  // the slopes combine as the ordinates
+  auto lane_of = [](const InfluenceLine& F, const InfluenceLine& T, double y_left) {
+    InfluenceLine il = F;
+    require(T.s.size() == il.s.size(), "SURCH: lignes flexion / torsion non alignees");
+    for (std::size_t k = 0; k < il.eta.size(); ++k) il.eta[k] += y_left * T.eta[k];
+    if (il.cubic() && T.cubic())
       for (std::size_t k = 0; k < il.eta.size(); ++k) {
-        il.dl[k] += y_left * ilT.dl[k];
-        il.dr[k] += y_left * ilT.dr[k];
+        il.dl[k] += y_left * T.dl[k];
+        il.dr[k] += y_left * T.dr[k];
       }
     else {
       il.dl.clear();
@@ -2956,12 +2817,26 @@ bool eval_eccentric(const InfluenceLine& ilF, const InfluenceLine& ilT, const Ta
     }
     return il;
   };
+  auto lane_il = [&](double y_left) { return lane_of(ilF, ilT, y_left); };
+  auto lane_il_rep = [&](double y_left) {
+    return ilFr && ilTr ? lane_of(*ilFr, *ilTr, y_left) : lane_il(y_left);
+  };
+  std::size_t kmax = 0;
+  for (const RepTransBlock& b : t.rep_trans) kmax = std::max(kmax, b.k.size());
+  const bool gen2d = calech_on(d) && !core.ecc && t.rep_trans.size() >= 2 && kmax > 1;
+  const CalechBlocks cblk = gen2d ? calech_blocks(t, core.path, d.pas_conv < 0 ? -d.pas_conv : 0.0)
+                                  : CalechBlocks{};
+  auto beta_line = [&](const InfluenceLine& src, double y, int shift = 0) {
+    InfluenceLine o = src;
+    o.dl.clear();
+    o.dr.clear();
+    for (std::size_t j = 0; j < o.s.size(); ++j) o.eta[j] *= cblk.beta(t, o.s[j], y, shift, study_bar);
+    return o;
+  };
   auto better = [&](double a, double b) { return maximise ? a > b : a < b; };
   const int cls = t.fasc61_class();
   const double tf = d.tonne_force;
 
-  // Combine per-element results: `coef(n)` (0 = forbidden), elements sorted
-  // most unfavourable first; `scale_placement` rescales an element's loads.
   struct Elem {
     double value = 0;
     Evaluated ev;
@@ -3011,26 +2886,58 @@ bool eval_eccentric(const InfluenceLine& ilF, const InfluenceLine& ilT, const Ta
     case SurchLoad::Convoy: {
       ConvoyDef c = surch_convoy(d);
       if (c.longitudinal) return false;
+      if (calech_on(d)) c.axis_ecc = -1;
       std::vector<DeckLane> lanes = t.lanes(d.zones, false);
       if (lanes.empty()) return false;
       ConvoyPattern pat = convoy_pattern(c, tf, t.ldif);
-      // One file of width `fw` centred at `y`, placed longitudinally on its
-      // own lane line (files are independent longitudinally).
+      calech_footprints(d, pat);
+      const bool lin2d = calech_on(d) && core.ecc && c.axis_ecc < 0;
+      const bool gen2d_cam = gen2d && c.axis_ecc < 0;
+      const bool cam15 = calech_on(d) && !core.ecc && c.axis_ecc < 0 && t.rep_trans.size() == 1 &&
+                         t.rep_trans.front().k.size() > 1;
+      bool mono15 = false;
+      if (cam15) {
+        const std::vector<double>& kb = t.rep_trans.front().k;
+        bool up = true, down = true;
+        for (std::size_t i = 1; i < kb.size(); ++i) {
+          up = up && kb[i] >= kb[i - 1];
+          down = down && kb[i] <= kb[i - 1];
+        }
+        mono15 = up || down;
+      }
+      const bool gen15 = cam15 && !mono15;
+      auto cam_weight = [&](double y) {
+        if (t.rep_trans.front().k.size() == 2) return t.rep_coef(study_bar, y, 0.0);
+        double sw = 0, sp = 0;
+        for (const ConvoyAxle& a : c.axles) {
+          if (a.yl.empty()) continue;
+          const double pw = a.weight_t / static_cast<double>(a.yl.size());
+          for (double yl : a.yl) {
+            sw += pw * t.rep_coef(study_bar, y + yl, a.impact_t / 2);
+            sp += pw;
+          }
+        }
+        return sp > 0 ? sw / sp : t.rep_coef(study_bar, y, 0.0);
+      };
       auto file_elem = [&](double y, double fw) {
-        double k = t.rep_coef(study_bar, y, fw / 2);
+        double k = gen2d_cam ? 1.0 : (cam15 ? cam_weight(y) : t.rep_coef(study_bar, y, fw / 2));
         double scale = k * d.pond;
-        InfluenceLine il = lane_il(-y);
+        InfluenceLine il = gen2d_cam ? beta_line(ilF, y, 1) : lane_il(-y);
         Elem e;
         bool first = true;
         for (int dirn = 0; dirn < 2; ++dirn) {
-          if (dirn == 0 && d.sens == 1) continue;  // SENS: see eval_convoy
-          if (dirn == 1 && d.sens == 2) continue;
-          ConvoyPattern p = dirn == 0 ? pat : pat.mirrored();
-          ConvoyPlacement cp = convoy_placement(il, p, c.max_cam, c.longueur, d.pas_conv,
-                                                maximise ? scale >= 0 : scale < 0,
-                                                d.pas_conv_grid_only);
+          if (dirn == 1 && d.sens == 1) continue;
+          if (dirn == 0 && d.sens == 2) continue;
+          if (dirn == 1 && d.sens == 3 && calech_on(d) && c.symmetric) continue;
+          ConvoyPattern p = calech_on(d) ? calech_sens(pat, c, dirn == 0 ? 1 : 2)
+                                         : (dirn == 1 ? pat : pat.mirrored());
+          const bool grid = legacy_grid(t, d);
+          ConvoyPlacement cp =
+              convoy_placement(il, p, c.max_cam, calech_pitch(d, c.longueur),
+                               grid ? grid_step_of(d, c.longueur) : d.pas_conv,
+                               maximise ? scale >= 0 : scale < 0, grid);
           double v = scale * cp.value;
-          if (first || better(v, e.value)) {
+          if (first || better(v, e.value) || (lin2d && v == e.value)) {
             e.value = v;
             e.ev = Evaluated{};
             PlacedGroup g;
@@ -3045,20 +2952,137 @@ bool eval_eccentric(const InfluenceLine& ilF, const InfluenceLine& ilT, const Ta
         }
         return e;
       };
-      // Within a zone, the files only need to fit side by side without
-      // overlapping (p.148: "positionnés de la façon la plus défavorable"):
-      // the extreme arrangements pack `kl` files from the left edge and `kr`
-      // from the right edge, kl + kr <= files that fit. Two Bc files in a
-      // 7 m carriageway can thus run along opposite kerbs — the checkerboard
-      // ("damier") loading that governs torsion. Zones then combine by a
-      // knapsack on the file count; the transverse coefficient applies to
-      // the total.
+      auto coef_n = [&](int n) {
+        switch (c.trans) {
+          case TransLaw::Fasc61Bc: return legacy_bc(cls, n);
+          case TransLaw::Fasc61Bt: return legacy_bt(cls, n);
+          case TransLaw::Table:
+            return c.coef_trans.empty()
+                       ? 1.0
+                       : c.coef_trans[std::min(static_cast<std::size_t>(n), c.coef_trans.size()) - 1];
+          case TransLaw::None: return 1.0;
+        }
+        return 1.0;
+      };
+      if (lin2d || gen2d_cam || cam15) {
+        struct Cand {
+          double y = 0;
+          Elem e;
+        };
+        std::vector<Cand> cands;
+        struct GenZone {
+          std::vector<Elem> el;
+          std::vector<double> vals;
+        };
+        std::vector<GenZone> gen_zones;
+        int lanes_loaded = 0;
+        double z0 = -t.width() / 2;
+        const double w = c.largeur;
+        for (std::size_t z = 0; z < t.zones.size(); ++z) {
+          const double zw = t.zones[z].width, z1 = z0 + zw;
+          const int id = static_cast<int>(z) + 1;
+          int nl = 0;
+          for (const DeckLane& l : lanes)
+            if (l.zone == id) ++nl;
+          lanes_loaded += nl;
+          if (nl > 0) {
+            if (gen2d_cam || gen15) {
+              const std::vector<double> ys = calech_gen_grid(z0, z1, w);
+              std::vector<Elem> el;
+              std::vector<double> vals;
+              for (double y : ys) {
+                el.push_back(file_elem(y, w));
+                vals.push_back(el.back().value);
+              }
+              gen_zones.push_back({std::move(el), std::move(vals)});
+            } else {
+              for (double y : calech_file_candidates(z0, z1, w)) cands.push_back({y, file_elem(y, w)});
+            }
+          }
+          z0 = z1;
+        }
+        if (gen2d_cam || gen15) {
+          const int nmax = c.max_file > 0 ? c.max_file : lanes_loaded;
+          std::vector<double> comb(1, 0.0);
+          std::vector<std::vector<const Elem*>> comb_el(1);
+          for (const GenZone& z : gen_zones) {
+            std::vector<std::vector<std::size_t>> picks;
+            const std::vector<double> bs = calech_dp_best_sums(z.vals, 14, std::max(nmax, 0), maximise, &picks);
+            std::vector<double> nxt = comb;
+            std::vector<std::vector<const Elem*>> nxt_el = comb_el;
+            for (std::size_t a = 0; a < comb.size(); ++a)
+              for (std::size_t k = 1; k < bs.size() && a + k <= static_cast<std::size_t>(nmax); ++k) {
+                if (!std::isfinite(bs[k])) continue;
+                const double t = comb[a] + bs[k];
+                if (nxt.size() <= a + k) {
+                  nxt.resize(a + k + 1, std::numeric_limits<double>::quiet_NaN());
+                  nxt_el.resize(a + k + 1);
+                }
+                if (std::isnan(nxt[a + k]) || better(t, nxt[a + k])) {
+                  nxt[a + k] = t;
+                  nxt_el[a + k] = comb_el[a];
+                  for (std::size_t i : picks[k]) nxt_el[a + k].push_back(&z.el[i]);
+                }
+              }
+            comb = std::move(nxt);
+            comb_el = std::move(nxt_el);
+          }
+          int bn = 0;
+          double bestv = 0;
+          for (std::size_t k = 1; k < comb.size(); ++k) {
+            if (std::isnan(comb[k])) continue;
+            const double cn = coef_n(static_cast<int>(k));
+            if (cn == 0) continue;
+            const double tot = cn * comb[k];
+            if (bn == 0 ? better(tot, 0.0) : better(tot, bestv)) {
+              bn = static_cast<int>(k);
+              bestv = tot;
+            }
+          }
+          out = Evaluated{};
+          out.pl.dir = core.gdir;
+          if (bn == 0) return true;
+          out.value = bestv;
+          out.pl.n_lanes = bn;
+          const double cb = coef_n(bn);
+          for (const Elem* e : comb_el[static_cast<std::size_t>(bn)])
+            for (PlacedGroup g : e->ev.pl.groups) {
+              for (auto& [a, P] : g.pattern.axles) P *= cb;
+              for (auto& seg : g.pattern.segments) seg[2] *= cb;
+              out.pl.groups.push_back(g);
+            }
+          return true;
+        }
+        std::vector<double> ys, vals;
+        for (const Cand& cd : cands) {
+          ys.push_back(cd.y);
+          vals.push_back(cd.e.value);
+        }
+        const CalechFiles pick = calech_greedy_files(ys, vals, w, c.max_file > 0 ? c.max_file : lanes_loaded,
+                                                     coef_n, maximise);
+        const std::vector<std::size_t>& best_set = pick.files;
+        const int bn = static_cast<int>(best_set.size());
+        const double bestv = pick.value;
+        out = Evaluated{};
+        out.pl.dir = core.gdir;
+        if (bn == 0) return true;
+        out.value = bestv;
+        out.pl.n_lanes = bn;
+        const double cb = coef_n(bn);
+        for (std::size_t i : best_set)
+          for (PlacedGroup g : cands[i].e.ev.pl.groups) {
+            for (auto& [a, P] : g.pattern.axles) P *= cb;
+            for (auto& seg : g.pattern.segments) seg[2] *= cb;
+            out.pl.groups.push_back(g);
+          }
+        return true;
+      }
       struct Pick {
         bool ok = false;
         double sum = 0;
         std::vector<const Elem*> el;
       };
-      std::vector<std::vector<Elem>> store;  // per zone: left slots, then right slots
+      std::vector<std::vector<Elem>> store;
       std::vector<Pick> dp(1);
       dp[0].ok = true;
       double zl = -t.width() / 2;
@@ -3075,7 +3099,6 @@ bool eval_eccentric(const InfluenceLine& ilF, const InfluenceLine& ilT, const Ta
         store.emplace_back();
         std::vector<Elem>& slots = store.back();
         if (c.axis_ecc >= 0 && nfit > 0) {
-          // one file along the zone axis, +/- axis_ecc within the room left
           nfit = 1;
           const double e = std::min(c.axis_ecc, std::max(0.0, (zw - fw) / 2));
           slots.push_back(file_elem(zl + zw / 2 - e, fw));
@@ -3112,8 +3135,8 @@ bool eval_eccentric(const InfluenceLine& ilF, const InfluenceLine& ilT, const Ta
       }
       auto coef = [&](int n) {
         switch (c.trans) {
-          case TransLaw::Fasc61Bc: return st1_bc(cls, n);
-          case TransLaw::Fasc61Bt: return st1_bt(cls, n);
+          case TransLaw::Fasc61Bc: return legacy_bc(cls, n);
+          case TransLaw::Fasc61Bt: return legacy_bt(cls, n);
           case TransLaw::Table:
             return c.coef_trans.empty()
                        ? 1.0
@@ -3157,10 +3180,10 @@ bool eval_eccentric(const InfluenceLine& ilF, const InfluenceLine& ilT, const Ta
     case SurchLoad::Alg: {
       std::function<double(double)> q;
       switch (d.load) {
-        case SurchLoad::Al: q = [tf](double L) { return st1_al(L) * tf; }; break;
-        case SurchLoad::AlPlancher: q = [tf](double L) { return st1_al_plancher(L) * tf; }; break;
-        case SurchLoad::Trot: q = [tf](double) { return st1_trot() * tf; }; break;
-        case SurchLoad::AlPieton: q = [tf](double L) { return st1_al_pieton(L) * tf; }; break;
+        case SurchLoad::Al: q = [tf, cal = calech_on(d)](double L) { return (cal ? legacy_al_calech(L) : legacy_al(L)) * tf; }; break;
+        case SurchLoad::AlPlancher: q = [tf](double L) { return legacy_al_plancher(L) * tf; }; break;
+        case SurchLoad::Trot: q = [tf](double) { return legacy_trot() * tf; }; break;
+        case SurchLoad::AlPieton: q = [tf, cal = calech_on(d)](double L) { return (cal ? legacy_al_pieton_calech(L) : legacy_al_pieton(L)) * tf; }; break;
         default: {
           const AlgDef* a = &d.alg;
           q = [a, tf](double L) { return a->density(L) * tf; };
@@ -3172,12 +3195,13 @@ bool eval_eccentric(const InfluenceLine& ilF, const InfluenceLine& ilT, const Ta
       if (per_lane) {
         std::vector<DeckLane> lanes = t.lanes(d.zones, false);
         if (lanes.empty()) return false;
-        const double v0 = d.load == SurchLoad::Alg ? d.alg.larg_voie : st1_v0(cls);
+        const double v0 = d.load == SurchLoad::Alg ? d.alg.larg_voie : legacy_v0(cls);
         for (const DeckLane& l : lanes) {
-          double k = t.rep_coef(study_bar, l.y, l.width / 2);
+          double k = gen2d ? 1.0 : t.rep_coef(study_bar, l.y, l.width / 2);
           double gain = v0 * k * d.pond * core.dir_scale;
           Elem e;
-          e.ev = eval_distributed(lane_il(-l.y), d, gain, q, maximise, core.gdir, false, 1, l.width);
+          e.ev = eval_distributed(gen2d ? beta_line(ilFr ? *ilFr : ilF, l.y) : lane_il_rep(-l.y), d, gain, q,
+                                  maximise, core.gdir, false, 1, l.width);
           e.value = e.ev.value;
           e.ev.pl.udl_ecc.assign(e.ev.pl.udl.size(), -l.y * ecc_on);
           el.push_back(e);
@@ -3185,7 +3209,7 @@ bool eval_eccentric(const InfluenceLine& ilF, const InfluenceLine& ilT, const Ta
         const bool a1_law = d.load == SurchLoad::Al;
         combine(el, static_cast<int>(el.size()),
                 [&](int n) {
-                  if (a1_law) return st1_a1(cls, n);
+                  if (a1_law) return legacy_a1(cls, n);
                   if (d.load == SurchLoad::Alg && !d.alg.coef_trans.empty())
                     return d.alg.coef_trans[std::min(static_cast<std::size_t>(n), d.alg.coef_trans.size()) - 1];
                   return 1.0;
@@ -3193,8 +3217,6 @@ bool eval_eccentric(const InfluenceLine& ilF, const InfluenceLine& ilT, const Ta
                 true);
         return true;
       }
-      // Trottoirs, A(l) piétons, ALG sans LARG VOIE : chaque zone chargée
-      // seule si elle est défavorable, sans coefficient.
       std::vector<int> ids = t.resolved_zones(d.zones);
       if (ids.empty()) return false;
       out = Evaluated{};
@@ -3204,8 +3226,9 @@ bool eval_eccentric(const InfluenceLine& ilF, const InfluenceLine& ilT, const Ta
         for (int j = 1; j < id; ++j) zl += t.zones[static_cast<std::size_t>(j) - 1].width;
         const double w = t.zones[static_cast<std::size_t>(id) - 1].width;
         const double y = zl + w / 2;
-        double gain = w * t.rep_coef(study_bar, y, w / 2) * d.pond * core.dir_scale;
-        Evaluated e = eval_distributed(lane_il(-y), d, gain, q, maximise, core.gdir, false, 1, w);
+        double gain = w * (gen2d ? 1.0 : t.rep_coef(study_bar, y, w / 2)) * d.pond * core.dir_scale;
+        Evaluated e = eval_distributed(gen2d ? beta_line(ilFr ? *ilFr : ilF, y) : lane_il_rep(-y), d, gain, q,
+                                       maximise, core.gdir, false, 1, w);
         if (!better(e.value, 0.0)) continue;
         out.value += e.value;
         for (const auto& u : e.pl.udl) {
@@ -3217,14 +3240,6 @@ bool eval_eccentric(const InfluenceLine& ilF, const InfluenceLine& ilT, const Ta
       return true;
     }
     case SurchLoad::Lm1: {
-      // EN 1991-2 4.2.4 / 4.3.2 in SPATIALE / GRILL: the notional lanes of
-      // each loaded zone form one block of 3 m strips that sits against
-      // either edge of the zone (the residual area takes the rest); each
-      // strip has its own line eta_F + y eta_T and the lane numbers (TS and
-      // UDL of rank 1, 2, ...) go to the most unfavourable strips first. A
-      // strip that would relieve the effect stays empty. Without torsion
-      // (ilT = 0) every strip reads the same line and the scalar study is
-      // recovered.
       if (!core.ecc) return false;
       const double psi_ts = d.freq ? d.ec.psi_freq_ts : 1.0;
       const double psi_udl = d.freq ? d.ec.psi_freq_udl : 1.0;
@@ -3240,14 +3255,12 @@ bool eval_eccentric(const InfluenceLine& ilF, const InfluenceLine& ilT, const Ta
           acc += t.zones[z].width;
         }
       }
-      ConvoyPattern unit_ts;
-      unit_ts.axles = {{0.0, 1.0}, {1.2, 1.0}};
-      // per strip (centre y, width w): its unit TS placement and unit UDL zones
+      ConvoyPattern unit_ts = ts_footprint(1.0, t.ldif, calech_on(d));
       struct Strip {
         double y = 0, w = 0, k = 1;
         InfluenceLine il;
         ConvoyPlacement ts;
-        double udl = 0;  // effect of a unit density on the favourable zones
+        double udl = 0;
         std::vector<SignZone> zones;
       };
       auto make_strip = [&](double y, double w) {
@@ -3258,21 +3271,13 @@ bool eval_eccentric(const InfluenceLine& ilF, const InfluenceLine& ilT, const Ta
         st.il = lane_il(-y);
         const bool up = maximise ? st.k >= 0 : st.k < 0;
         st.ts = convoy_placement(st.il, unit_ts, 1, 1e-6, d.pas_conv, up, d.pas_conv_grid_only);
-        for (const SignZone& z : il_sign_zones(st.il, d.seuil))
+        for (const SignZone& z : il_sign_zones(lane_il_rep(-y), d.seuil))
           if (up ? z.integral > 0 : z.integral < 0) {
             st.udl += z.integral;
             st.zones.push_back(z);
           }
         return st;
       };
-      // arrangements: per loaded zone, kl of its notional lanes packed from
-      // the left edge and the other kr = n - kl from the right edge, the
-      // residual area between them. EN 1991-2 4.2.4(2): the location and the
-      // numbering of the lanes are free, so two lanes may run along opposite
-      // kerbs with the residual strip between them (as in ST1: the lane-2 TS
-      // and UDL then act at the kerb eccentricity) -- the same packing as
-      // the Bc files of the Convoy case above. Without residual width the
-      // splits coincide and only one is kept.
       struct ZoneLanes {
         double zl = 0, zw = 0, rw = 0;
         std::vector<double> ws;
@@ -3319,7 +3324,6 @@ bool eval_eccentric(const InfluenceLine& ilF, const InfluenceLine& ilT, const Ta
           if (z.rw > 1e-9) resid.push_back(make_strip((y0 + y1) / 2, z.rw));
         }
         {
-          // lane numbers to the strips, most unfavourable first
           Evaluated ev;
           ev.pl.dir = core.gdir;
           std::vector<bool> taken(lanes_s.size(), false);
@@ -3334,7 +3338,10 @@ bool eval_eccentric(const InfluenceLine& ilF, const InfluenceLine& ilT, const Ta
               const double v = st.k * d.pond *
                                (psi_ts * e.aQ(r) * e.Q(r) * st.ts.value +
                                 psi_udl * e.aq(r) * e.q(r) * st.w * st.udl);
-              if (bj < 0 || better(v, bv)) {
+              const bool tie_left = calech_on(d) && bj >= 0 &&
+                                    std::fabs(v - bv) <= 1e-12 * std::max(std::fabs(v), std::fabs(bv)) &&
+                                    st.y < lanes_s[static_cast<std::size_t>(bj)].y;
+              if (bj < 0 || better(v, bv) || tie_left) {
                 bj = static_cast<int>(j);
                 bv = v;
               }
@@ -3347,7 +3354,7 @@ bool eval_eccentric(const InfluenceLine& ilF, const InfluenceLine& ilT, const Ta
             const double P = st.k * d.pond * psi_ts * e.aQ(r) * e.Q(r);
             if (P != 0 && !st.ts.positions.empty()) {
               PlacedGroup g;
-              g.pattern.axles = {{0.0, P}, {1.2, P}};
+              g.pattern = ts_footprint(P, t.ldif, calech_on(d));
               g.positions = st.ts.positions;
               g.ecc = -st.y * ecc_on;
               ev.pl.groups.push_back(g);
@@ -3379,25 +3386,174 @@ bool eval_eccentric(const InfluenceLine& ilF, const InfluenceLine& ilT, const Ta
       out.pl.dir = core.gdir;
       return true;
     }
+    case SurchLoad::Lm2: {
+      std::vector<int> zids = t.resolved_zones(d.zones);
+      if (zids.empty()) return false;
+      std::sort(zids.begin(), zids.end());
+      zids.erase(std::unique(zids.begin(), zids.end()), zids.end());
+      std::vector<double> zleft(t.zones.size() + 1, -t.width() / 2);
+      for (std::size_t z = 0; z < t.zones.size(); ++z) zleft[z + 1] = zleft[z] + t.zones[z].width;
+      const double psi = d.freq ? d.ec.psi_freq_lm2 : 1.0;
+      const double P = psi * d.ec.beta_lm2 * 400e3 * d.ec.force_scale * d.pond;
+      constexpr double half_gauge = 1.0, wheel_hw = 0.30, half_width = half_gauge + wheel_hw;
+      const ConvoyPattern ax = lm2_footprint(1.0, t.ldif, calech_on(d));
+      const bool cal_lin = calech_on(d) && core.ecc && !gen2d;
+      const bool cal15 = calech_on(d) && !core.ecc && t.rep_trans.size() == 1 && t.rep_trans.front().k.size() > 1;
+      const bool beta_axis = cal15 && t.rep_trans.front().k.size() == 2;
+      auto axle_line = [&](double y, double& k1, double& k2) {
+        k1 = beta_axis ? t.rep_coef(study_bar, y, 0.0) : t.rep_coef(study_bar, y - half_gauge, wheel_hw);
+        k2 = beta_axis ? k1 : t.rep_coef(study_bar, y + half_gauge, wheel_hw);
+        InfluenceLine a = lane_il(-(y - half_gauge)), b = lane_il(-(y + half_gauge));
+        for (std::size_t j = 0; j < a.eta.size(); ++j) a.eta[j] = 0.5 * (k1 * a.eta[j] + k2 * b.eta[j]);
+        if (a.cubic() && b.cubic())
+          for (std::size_t j = 0; j < a.eta.size(); ++j) {
+            a.dl[j] = 0.5 * (k1 * a.dl[j] + k2 * b.dl[j]);
+            a.dr[j] = 0.5 * (k1 * a.dr[j] + k2 * b.dr[j]);
+          }
+        return a;
+      };
+      std::vector<double> ys;
+      for (std::size_t i = 0; i < zids.size();) {
+        std::size_t j = i;
+        while (j + 1 < zids.size() && zids[j + 1] == zids[j] + 1) ++j;
+        const double a = zleft[static_cast<std::size_t>(zids[i]) - 1];
+        const double b = zleft[static_cast<std::size_t>(zids[j])];
+        i = j + 1;
+        double lo = a + half_width, hi = b - half_width;
+        if (hi < lo) lo = hi = 0.5 * (a + b);
+        ys.push_back(lo);
+        ys.push_back(hi);
+        if (t.rep_trans.empty() || !(hi > lo)) continue;
+        std::vector<double> c{lo, hi};
+        const bool on_deck = std::find(t.bars.begin(), t.bars.end(), study_bar) != t.bars.end();
+        const RepTransBlock* blk = rep_block_of(t, (!on_deck || t.rep_trans_uniform()) ? t.bars.front() : study_bar);
+        if (blk && blk->k.size() > 1) {
+          const double W = t.width();
+          for (std::size_t n = 0; n < blk->k.size(); ++n) {
+            const double yn = -W / 2 + W * static_cast<double>(n) / static_cast<double>(blk->k.size() - 1);
+            for (double off : {-half_width, -half_gauge, -half_gauge + wheel_hw, half_gauge - wheel_hw, half_gauge,
+                               half_width})
+              if (yn - off > lo && yn - off < hi) c.push_back(yn - off);
+          }
+        }
+        std::sort(c.begin(), c.end());
+        auto wmean = [&](double y) {
+          return 0.5 * (t.rep_coef(study_bar, y - half_gauge, wheel_hw) + t.rep_coef(study_bar, y + half_gauge, wheel_hw));
+        };
+        for (std::size_t q = 0; q + 1 < c.size(); ++q) {
+          const double ya = c[q], yb = c[q + 1];
+          ys.push_back(ya);
+          if (yb - ya <= 1e-9) continue;
+          const double fa = wmean(ya), fm = wmean(0.5 * (ya + yb)), fb = wmean(yb);
+          const double den = fa - 2 * fm + fb;
+          if (std::fabs(den) > 1e-15 * (std::fabs(fa) + std::fabs(fb) + 1)) {
+            const double u = 0.25 * (fa - fb) / den + 0.5;
+            if (u > 0 && u < 1) ys.push_back(ya + u * (yb - ya));
+          }
+          if (core.ecc)
+            for (double y = ya + 0.05; y < yb - 1e-9; y += 0.05) ys.push_back(y);
+        }
+      }
+      if (cal_lin || cal15) {
+        ys.clear();
+        bool mono = true;
+        if (cal15) {
+          const std::vector<double>& kb = t.rep_trans.front().k;
+          bool up = true, down = true;
+          for (std::size_t q = 1; q < kb.size(); ++q) {
+            up = up && kb[q] >= kb[q - 1];
+            down = down && kb[q] <= kb[q - 1];
+          }
+          mono = up || down;
+        }
+        for (int id : zids) {
+          const double z0 = zleft[static_cast<std::size_t>(id) - 1], z1 = zleft[static_cast<std::size_t>(id)];
+          const double W = z1 - z0;
+          const double lw = W < 5.4 ? std::min(W, 3.0) : (W < 6.0 ? W / 2 : 3.0);
+          const int nl = W < 5.4 ? 1 : (W < 6.0 ? 2 : static_cast<int>(std::floor(W / 3.0 + 1e-9)));
+          if (lw < 2 * half_width - 0.001) {
+            ys.push_back(0.5 * (z0 + z1));
+            continue;
+          }
+          const double in = half_width - lw / 2;
+          if (cal15 && !mono) {
+            const double ws = lw / 14.0;
+            const long n = static_cast<long>(std::floor(W / ws + 1e-9));
+            const double r = W - static_cast<double>(n) * ws;
+            double c = z0 + lw / 2;
+            for (long q = 1; q <= n - 13; ++q) {
+              c = z0 + lw / 2 + static_cast<double>(q - 1) * ws;
+              ys.push_back(c + in);
+            }
+            if (r >= 0.001) ys.push_back(c + r + in);
+            continue;
+          }
+          int n = 0;
+          for (int q = 1; q <= nl && z0 + q * lw <= z1 + 0.001; ++q, ++n)
+            ys.push_back(z0 + (q - 0.5) * lw + (cal15 ? -in : in));
+          if (z1 - (z0 + n * lw) > 0.001)
+            for (int q = 1; q <= n; ++q) ys.push_back(z1 - (q - 0.5) * lw - in);
+        }
+      }
+      out = Evaluated{};
+      out.pl.dir = core.gdir;
+      out.pl.n_lanes = 1;
+      bool have = false;
+      for (double y : ys) {
+        double k1 = 1, k2 = 1;
+        const InfluenceLine il = axle_line(y, k1, k2);
+        const ConvoyPlacement cp = convoy_placement(il, ax, 1, 1e-6, d.pas_conv, maximise, d.pas_conv_grid_only);
+        const double v = P * cp.value;
+        if (have && !better(v, out.value)) continue;
+        have = true;
+        out.value = v;
+        out.pl.groups.clear();
+        out.pl.trans_factor = 0.5 * (k1 + k2);
+        if (cp.positions.empty()) continue;
+        for (int w = 0; w < 2; ++w) {
+          PlacedGroup g;
+          g.pattern = lm2_footprint(0.5 * P * (w == 0 ? k1 : k2), t.ldif, calech_on(d));
+          g.positions = cp.positions;
+          g.ecc = -(y + (w == 0 ? -half_gauge : half_gauge)) * ecc_on;
+          out.pl.groups.push_back(g);
+        }
+      }
+      if (!have || !better(out.value, 0.0)) {
+        out = Evaluated{};
+        out.pl.dir = core.gdir;
+      }
+      return true;
+    }
     default: return false;
   }
 }
 
-void evaluate_target(const Tablier& t, const SurchDef& d, const SurchCore& core,
-                     const InfluenceLine& il, Id study_bar, SurchTargetResult& out,
-                     const InfluenceLine* ilT = nullptr) {
-  InfluenceLine zero_t;
+void evaluate_target_body(const Tablier& t, const SurchDef& d, const SurchCore& core,
+                          const InfluenceLine& il, Id study_bar, SurchTargetResult& out,
+                          const InfluenceLine* ilT, const InfluenceLine* ilR,
+                          const InfluenceLine* ilTR) {
+  const InfluenceLine& ilr = ilR ? *ilR : il;
+  InfluenceLine zero_t, zero_tr;
   if (!ilT && !t.rep_trans.empty() && !t.zones.empty() && !core.local) {
-    zero_t = il;
-    std::fill(zero_t.eta.begin(), zero_t.eta.end(), 0.0);
-    std::fill(zero_t.dl.begin(), zero_t.dl.end(), 0.0);
-    std::fill(zero_t.dr.begin(), zero_t.dr.end(), 0.0);
-    ilT = &zero_t;  // PLANE + REP_TRANS: per-lane coefficients, no torque
+    auto zero_of = [](const InfluenceLine& src) {
+      InfluenceLine z = src;
+      std::fill(z.eta.begin(), z.eta.end(), 0.0);
+      std::fill(z.dl.begin(), z.dl.end(), 0.0);
+      std::fill(z.dr.begin(), z.dr.end(), 0.0);
+      return z;
+    };
+    zero_t = zero_of(il);
+    ilT = &zero_t;
+    if (ilR) {
+      zero_tr = zero_of(*ilR);
+      ilTR = &zero_tr;
+    }
   }
   auto eval_with = [&](bool maximise, bool tmax) -> Evaluated {
     if (ilT) {
       Evaluated e;
-      if (eval_eccentric(il, *ilT, t, d, core, study_bar, maximise, e)) return e;
+      if (eval_eccentric(il, *ilT, t, d, core, study_bar, maximise, e, ilR, ilR ? ilTR : nullptr))
+        return e;
     }
     switch (d.load) {
       case SurchLoad::Convoy: {
@@ -3416,21 +3572,16 @@ void evaluate_target(const Tablier& t, const SurchDef& d, const SurchCore& core,
         int cls = t.fasc61_class();
         double gain = 0;
         int n_used = static_cast<int>(lanes.size());
-        // Les charges dont la densité est pondérée VOIE PAR VOIE (a1/a2, ou
-        // ALG avec LARG VOIE) : la largeur pondérée vaut a1 * v0 * somme(k),
-        // puisque a2 * largeur réelle de voie = v0 (p.138).
         bool per_lane = (d.load == SurchLoad::Al || d.load == SurchLoad::AlFrein ||
                          d.load == SurchLoad::AlPlancher ||
                          d.load == SurchLoad::AlPlancherFrein ||
                          (d.load == SurchLoad::Alg && d.alg.larg_voie > 0));
         if (lanes.empty()) {
-          // p.127 : sans ZONE_TRANS, les charges réparties sont appliquées sur
-          // 1,00 m de largeur, sans pondération transversale.
           gain = 1.0;
           n_used = 1;
           phys = 1.0;
         } else if (per_lane) {
-          double v0 = (d.load == SurchLoad::Alg) ? d.alg.larg_voie : st1_v0(cls);
+          double v0 = (d.load == SurchLoad::Alg) ? d.alg.larg_voie : legacy_v0(cls);
           std::vector<double> k = lane_coefs(t, lanes, study_bar, 0, tmax);
           bool a1_law = (d.load == SurchLoad::Al || d.load == SurchLoad::AlFrein);
           double sum = 0, best = 0, bw = 0;
@@ -3439,12 +3590,12 @@ void evaluate_target(const Tablier& t, const SurchDef& d, const SurchCore& core,
             int n = static_cast<int>(i) + 1;
             sum += k[i];
             double a1 = 1.0;
-            if (a1_law) a1 = st1_a1(cls, n);
+            if (a1_law) a1 = legacy_a1(cls, n);
             if (d.load == SurchLoad::Alg && !d.alg.coef_trans.empty())
               a1 = d.alg.coef_trans[std::min(static_cast<std::size_t>(n),
                                              d.alg.coef_trans.size()) -
                                     1];
-            if (a1 == 0) continue;  // combinaison interdite (0 dans la table)
+            if (a1 == 0) continue;
             double f = a1 * v0 * sum;
             double w = 0;
             for (int j = 0; j < n; ++j) w += lanes[static_cast<std::size_t>(j)].width;
@@ -3459,7 +3610,6 @@ void evaluate_target(const Tablier& t, const SurchDef& d, const SurchCore& core,
           gain = best;
           phys = bw;
         } else {
-          // TROT / AL PIETON / ALG sans LARG VOIE : toute la largeur chargée.
           for (int id : t.resolved_zones(d.zones)) {
             const TransZone& z = t.zones[static_cast<std::size_t>(id) - 1];
             double acc = -t.width() / 2;
@@ -3471,20 +3621,20 @@ void evaluate_target(const Tablier& t, const SurchDef& d, const SurchCore& core,
         double tf = d.tonne_force;
         std::function<double(double)> q;
         switch (d.load) {
-          case SurchLoad::Al: q = [tf](double L) { return st1_al(L) * tf; }; break;
+          case SurchLoad::Al: q = [tf, cal = calech_on(d)](double L) { return (cal ? legacy_al_calech(L) : legacy_al(L)) * tf; }; break;
           case SurchLoad::AlPlancher:
-            q = [tf](double L) { return st1_al_plancher(L) * tf; };
+            q = [tf](double L) { return legacy_al_plancher(L) * tf; };
             break;
-          case SurchLoad::Trot: q = [tf](double) { return st1_trot() * tf; }; break;
-          case SurchLoad::AlPieton: q = [tf](double L) { return st1_al_pieton(L) * tf; }; break;
+          case SurchLoad::Trot: q = [tf](double) { return legacy_trot() * tf; }; break;
+          case SurchLoad::AlPieton: q = [tf, cal = calech_on(d)](double L) { return (cal ? legacy_al_pieton_calech(L) : legacy_al_pieton(L)) * tf; }; break;
           case SurchLoad::AlFrein: {
             double w = phys;
-            q = [tf, w](double L) { return st1_al_frein(L, L * w) * tf; };
+            q = [tf, w, cal = calech_on(d)](double L) { return (cal ? legacy_al_frein_calech(L) : legacy_al_frein(L, L * w)) * tf; };
             break;
           }
           case SurchLoad::AlPlancherFrein: {
             double w = phys;
-            q = [tf, w](double L) { return st1_al_plancher_frein(L, L * w) * tf; };
+            q = [tf, w, cal = calech_on(d)](double L) { return (cal ? legacy_al_plancher_frein_calech(L) : legacy_al_plancher_frein(L, L * w)) * tf; };
             break;
           }
           case SurchLoad::Alg: {
@@ -3494,7 +3644,7 @@ void evaluate_target(const Tablier& t, const SurchDef& d, const SurchCore& core,
           }
           default: fail("SURCH: loi de densite manquante");
         }
-        return eval_distributed(il, d, gain, q, maximise, core.gdir, core.local, n_used, phys);
+        return eval_distributed(ilr, d, gain, q, maximise, core.gdir, core.local, n_used, phys);
       }
       case SurchLoad::Lm4Cte:
       case SurchLoad::Lm4Var:
@@ -3515,17 +3665,16 @@ void evaluate_target(const Tablier& t, const SurchDef& d, const SurchCore& core,
         }
         gain *= d.pond;
         std::function<double(double)> q;
-        const double fs = d.ec.force_scale;  // N -> the deck's force unit
+        const double fs = d.ec.force_scale;
         if (d.load == SurchLoad::Lm4Cte)
-          q = [fs](double) { return 5.0e3 * fs; };  // p.166 : qfk = 5 kN/m2
+          q = [fs](double) { return 5.0e3 * fs; };
         else if (d.load == SurchLoad::Lm4Var)
-          // p.166 : qfk = 2 + 120/(L+30) kN/m2, borné à [2,5 ; 5,0]
           q = [fs](double L) { return std::clamp(2.0 + 120.0 / (L + 30.0), 2.5, 5.0) * 1e3 * fs; };
         else if (d.load == SurchLoad::TrotEc)
-          q = [fs](double) { return 5.0e3 * fs; };  // p.166 : trottoir Eurocode
+          q = [fs](double) { return 5.0e3 * fs; };
         else
-          q = [fs](double) { return 3.0e3 * fs; };  // p.166 : trottoir accompagnant le LM1
-        return eval_distributed(il, d, gain, q, maximise, core.gdir, false,
+          q = [fs](double) { return 3.0e3 * fs; };
+        return eval_distributed(ilr, d, gain, q, maximise, core.gdir, false,
                                 static_cast<int>(t.lanes(d.zones, true).size()), phys);
       }
       case SurchLoad::Lm1: {
@@ -3535,14 +3684,11 @@ void evaluate_target(const Tablier& t, const SurchDef& d, const SurchCore& core,
         Evaluated ev;
         ev.pl.dir = core.gdir;
         ev.pl.n_lanes = L.n_lanes;
-        ConvoyPattern ts;
-        ts.axles = {{0.0, L.ts_axle * d.pond}, {1.2, L.ts_axle * d.pond}};
+        ConvoyPattern ts = ts_footprint(L.ts_axle * d.pond, t.ldif, calech_on(d));
         ConvoyPlacement cp =
             convoy_placement(il, ts, 1, 1e-6, d.pas_conv, maximise, d.pas_conv_grid_only);
-        // UDL : densité constante, donc pas de point fixe sur la longueur.
-        // Each family of coefficient sign loads its own unfavourable zones.
         double line = L.udl * d.pond, line_o = L.udl_other * d.pond;
-        std::vector<SignZone> zones = il_sign_zones(il, d.seuil);
+        std::vector<SignZone> zones = il_sign_zones(ilr, d.seuil);
         double udl_val = 0, len = 0;
         for (const SignZone& z : zones)
           for (double ln : {line, line_o}) {
@@ -3566,15 +3712,14 @@ void evaluate_target(const Tablier& t, const SurchDef& d, const SurchCore& core,
       }
       case SurchLoad::Lm2: {
         double psi = d.freq ? d.ec.psi_freq_lm2 : 1.0;
-        // p.171 : le déplacement du LM2 est entièrement libre longitudinalement
-        // ET transversalement -> coefficient transversal le plus défavorable.
         double kbest = 1.0;
         if (!t.zones.empty()) {
           double half = t.width() / 2;
           kbest = t.rep_extreme(study_bar, -half, half, 0.0, tmax);
         }
-        ConvoyPattern ax;
-        ax.axles = {{0.0, psi * d.ec.beta_lm2 * 400e3 * d.ec.force_scale * kbest * d.pond}};
+        ConvoyPattern ax =
+            lm2_footprint(psi * d.ec.beta_lm2 * 400e3 * d.ec.force_scale * kbest * d.pond, t.ldif,
+                          calech_on(d));
         ConvoyPlacement cp =
             convoy_placement(il, ax, 1, 1e-6, d.pas_conv, maximise, d.pas_conv_grid_only);
         Evaluated ev;
@@ -3591,13 +3736,11 @@ void evaluate_target(const Tablier& t, const SurchDef& d, const SurchCore& core,
         return ev;
       }
       case SurchLoad::Lm3: {
-        // Un SEUL véhicule VS (p.167) + LM1 d'accompagnement. Transversalement
-        // (p.171) le VS roule dans la bande ZONEVS/YVS (ou sur la voie 1 du
-        // LM1, EXC / DEBORDVOIE) au point le plus défavorable des
-        // coefficients REP_TRANS ; le LM1 n'est exclu, sur l'emprise du VS
-        // prolongée de LGEXCLU, que dans les voies que le VS occupe (CORRELE,
-        // 1 ou 2 voies selon sa largeur — EN 1991-2 A.3) : les autres voies
-        // restent chargées.
+        if (d.lm3_null) {
+          Evaluated z;
+          z.pl.dir = core.gdir;
+          return z;
+        }
         ConvoyDef c = surch_convoy(d);
         double psi_ts = 0, psi_udl = 0;
         if (d.lm3_lm1 == 1) {
@@ -3614,7 +3757,6 @@ void evaluate_target(const Tablier& t, const SurchDef& d, const SurchCore& core,
         const int nvs = c.largeur > 3.0 + 1e-9 ? 2 : 1;
         std::vector<int> vs_ranks = {d.correle_j};
         if (nvs == 2) vs_ranks.push_back(d.correle_k);
-        // Coefficient transversal du VS.
         double k_vs = 1.0;
         if (!t.rep_trans.empty() && !t.zones.empty()) {
           const double w = c.largeur > 0 ? c.largeur : 3.0;
@@ -3627,8 +3769,7 @@ void evaluate_target(const Tablier& t, const SurchDef& d, const SurchCore& core,
             double y2 = d.yvs2 < 0 ? zw : (d.yvs_abs ? d.yvs2 : d.yvs2 * zw);
             double lo = zl + y1 + w / 2, hi = zl + y2 - w / 2;
             if (hi < lo) lo = hi = zl + 0.5 * (y1 + y2);
-            // the exact extreme over the band, through its abscissa
-            k_vs = t.rep_extreme(study_bar, lo, hi, w / 2, tmax);  // cands left empty
+            k_vs = t.rep_extreme(study_bar, lo, hi, w / 2, tmax);
           } else if (!L.lanes.empty()) {
             double left = 1e300, right = -1e300;
             for (int r : vs_ranks)
@@ -3654,21 +3795,19 @@ void evaluate_target(const Tablier& t, const SurchDef& d, const SurchCore& core,
         ConvoyPattern vs = convoy_pattern(c, d.tonne_force, t.ldif);
         for (auto& ax : vs.axles) ax.second *= d.pondvs * d.pond * k_vs;
         for (auto& seg : vs.segments) seg[2] *= d.pondvs * d.pond * k_vs;
-        // LM1 hors fenêtre (toutes les voies) / dans la fenêtre (sans les
-        // voies du VS).
         double ts_in = L.ts_axle, udl_in = L.udl;
         for (int r : vs_ranks)
           if (r >= 1 && r <= static_cast<int>(L.ts_rank.size())) {
             ts_in -= L.ts_rank[static_cast<std::size_t>(r) - 1];
             udl_in -= L.udl_rank[static_cast<std::size_t>(r) - 1];
           }
-        ConvoyPattern ts_all, ts_oth, ts_vsl;
-        ts_all.axles = {{0.0, L.ts_axle * d.pond}, {1.2, L.ts_axle * d.pond}};
-        ts_oth.axles = {{0.0, ts_in * d.pond}, {1.2, ts_in * d.pond}};
-        const double ts_vl = L.ts_axle - ts_in;  // the tandems of the VS's lanes
-        ts_vsl.axles = {{0.0, ts_vl * d.pond}, {1.2, ts_vl * d.pond}};
+        const double ts_vl = L.ts_axle - ts_in;
+        const ConvoyPattern ts_all = ts_footprint(L.ts_axle * d.pond, t.ldif, calech_on(d)),
+                            ts_oth = ts_footprint(ts_in * d.pond, t.ldif, calech_on(d)),
+                            ts_vsl = ts_footprint(ts_vl * d.pond, t.ldif, calech_on(d));
         const double line_out = L.udl * d.pond, line_in = udl_in * d.pond;
-        std::vector<SignZone> zones = il_sign_zones(il, d.seuil);
+        std::vector<SignZone> zones = il_sign_zones(ilr, d.seuil);
+        const IlPrefix pre_r(ilr);
         std::vector<double> vs_pos =
             candidate_positions(il, vs, d.pas_conv, d.pas_conv_grid_only);
         std::vector<double> ts_grid =
@@ -3690,7 +3829,7 @@ void evaluate_target(const Tablier& t, const SurchDef& d, const SurchCore& core,
             std::vector<std::array<double, 3>> zs;
             auto add = [&](double a, double b, double line) {
               if (b <= a || line == 0) return;
-              e_z += line * pre.integral(a, b);
+              e_z += line * pre_r.integral(a, b);
               zs.push_back({a, b, line});
             };
             add(z.s0, std::min(z.s1, w0), line_out);
@@ -3700,19 +3839,23 @@ void evaluate_target(const Tablier& t, const SurchDef& d, const SurchCore& core,
             e_udl += e_z;
             segs.insert(segs.end(), zs.begin(), zs.end());
           }
-          // Tandems (p.174 : « la position longitudinale de chacun est
-          // indépendante ») : ceux des voies du VS hors de la fenêtre, ceux
-          // des autres voies n'importe où, chacun à sa place la plus
-          // défavorable (R9 1498 / ST1 1494, 1467 avec un seul
-          // tandem commun).
           double e_ts = 0;
           std::vector<PlacedGroup> ts_groups;
           auto place_ts = [&](const ConvoyPattern& pat, double axle, bool outside) {
             if (ts_grid.empty() || axle == 0) return;
+            double t_lo = 0, t_hi = 1.2;
+            if (!pat.segments.empty()) {
+              t_lo = 1e300;
+              t_hi = -1e300;
+              for (const auto& sg : pat.segments) {
+                t_lo = std::min(t_lo, sg[0] + sg[1] / 2);
+                t_hi = std::max(t_hi, sg[0] + sg[1] / 2);
+              }
+            }
             bool tfirst = true;
             double bestts = 0, bestr = 0;
             for (double rt : ts_grid) {
-              if (outside && rt + 1.2 >= w0 && rt <= w1) continue;
+              if (outside && rt + t_hi >= w0 && rt + t_lo <= w1) continue;
               double e = pattern_effect(il, pre, pat, rt);
               if (tfirst || (maximise ? e > bestts : e < bestts)) {
                 bestts = e;
@@ -3744,9 +3887,6 @@ void evaluate_target(const Tablier& t, const SurchDef& d, const SurchCore& core,
             first = false;
           }
         }
-        // Without the VS (a VS and its exclusion longer than the
-        // bridge): the accompanying LM1 alone on every lane is a member of
-        // the family.
         {
           double e_udl = 0;
           std::vector<std::array<double, 3>> segs;
@@ -3796,7 +3936,7 @@ void evaluate_target(const Tablier& t, const SurchDef& d, const SurchCore& core,
 
   auto run = [&](bool maximise) -> Evaluated {
     Evaluated a = eval_with(maximise, true);
-    if (t.rep_trans.empty()) return a;  // sans REP_TRANS les deux coins coïncident
+    if (t.rep_trans.empty()) return a;
     Evaluated b = eval_with(maximise, false);
     return (maximise ? (a.value >= b.value) : (a.value <= b.value)) ? a : b;
   };
@@ -3807,7 +3947,377 @@ void evaluate_target(const Tablier& t, const SurchDef& d, const SurchCore& core,
   out.lo.placement = lo.pl;
 }
 
-// Corps commun : évaluation + concomitance sur une liste de réponses.
+void evaluate_target(const Tablier& t, const SurchDef& d, const SurchCore& core,
+                     const InfluenceLine& il, Id study_bar, SurchTargetResult& out,
+                     const InfluenceLine* ilT = nullptr, const InfluenceLine* ilR = nullptr,
+                     const InfluenceLine* ilTR = nullptr) {
+  bool type1 = calech_on(d) && !core.ecc && !core.local && t.rep_trans.size() >= 2 && d.pas_conv < 0;
+  for (const RepTransBlock& b : t.rep_trans) type1 = type1 && b.k.size() == 1;
+  if (!type1) {
+    evaluate_target_body(t, d, core, il, study_bar, out, ilT, ilR, ilTR);
+    return;
+  }
+  const CalechBlocks cb = calech_blocks(t, core.path, -d.pas_conv);
+  InfluenceLine il1 = il, ilr1 = ilR ? *ilR : il;
+  for (std::size_t j = 0; j < il1.s.size(); ++j) il1.eta[j] *= cb.beta(t, il1.s[j], 0.0, 1, study_bar);
+  for (std::size_t j = 0; j < ilr1.s.size(); ++j) ilr1.eta[j] *= cb.beta(t, ilr1.s[j], 0.0, 0, study_bar);
+  il1.dl.clear();
+  il1.dr.clear();
+  ilr1.dl.clear();
+  ilr1.dr.clear();
+  Tablier t1 = t;
+  t1.rep_trans.clear();
+  evaluate_target_body(t1, d, core, il1, study_bar, out, ilT, &ilr1, ilTR);
+}
+
+double calech_step(const SurchDef& d, const Tablier& t, const ResponseKind& r, double L) {
+  double p = std::min(t.pas_ligne, 0.25);
+  const bool fine = (r.what == ResponseKind::What::BarForce && (r.comp == 1 || r.comp == 2)) ||
+                    (r.what == ResponseKind::What::Reaction &&
+                     (r.comp == d.calech_fine_reac || r.comp == d.calech_fine_reac2));
+  if (fine) p = std::max(0.2 * p, 0.1);
+  if (!(L > 0)) return p;
+  const long nmax = static_cast<long>(std::floor(L / 0.1 + 1 + 1e-4));
+  if (p < L / static_cast<double>(nmax)) p = L / static_cast<double>(nmax);
+  long n = static_cast<long>(std::floor(L / p + 1 + 1e-4));
+  if (static_cast<double>(n - 1) * p < L - 1e-3) ++n;
+  n = std::min(std::max(n, 2L), std::max(nmax, 2L));
+  return L / static_cast<double>(n - 1);
+}
+
+}
+
+std::vector<double> calech_file_candidates(double z0, double z1, double w) {
+  std::vector<double> y;
+  if (!(w > 0) || w > z1 - z0 + 0.001) return y;
+  int n = 0;
+  for (int k = 1; z0 + k * w <= z1 + 0.001; ++k, ++n) y.push_back(z0 + (k - 0.5) * w);
+  if (z1 - (n * w + z0) > 0.001)
+    for (int k = 1; z1 - k * w >= z0 - 0.001; ++k) y.push_back(z1 - (k - 0.5) * w);
+  return y;
+}
+
+CalechFiles calech_greedy_files(const std::vector<double>& y, const std::vector<double>& v, double w,
+                                int nmax, const std::function<double(int)>& coef, bool maximise) {
+  auto better = [&](double a, double b) { return maximise ? a > b : a < b; };
+  std::vector<std::size_t> ord(v.size());
+  for (std::size_t i = 0; i < ord.size(); ++i) ord[i] = i;
+  std::stable_sort(ord.begin(), ord.end(), [&](std::size_t a, std::size_t b) { return v[a] < v[b]; });
+  if (maximise) std::reverse(ord.begin(), ord.end());
+  std::vector<double> taken(static_cast<std::size_t>(std::max(nmax, 0)) + 1, 0.0);
+  std::vector<std::size_t> chosen;
+  CalechFiles out;
+  int n = 0, bn = 0;
+  double sum = 0;
+  for (std::size_t i : ord) {
+    if (!better(v[i], 0.0)) break;
+    bool clash = false;
+    for (int j = 1; j <= n; ++j)
+      if (std::fabs(y[i] - taken[static_cast<std::size_t>(j)]) < w - 0.001) clash = true;
+    if (clash) continue;
+    if (n >= nmax) break;
+    ++n;
+    sum += v[i];
+    chosen.push_back(i);
+    const double cn = coef(n), tot = cn * sum;
+    if (cn != 0 && (bn == 0 ? better(tot, 0.0) : better(tot, out.value))) {
+      out.value = tot;
+      bn = n;
+      taken[static_cast<std::size_t>(n)] = y[i];
+      out.files = chosen;
+    }
+  }
+  return out;
+}
+
+std::vector<double> calech_gen_grid(double z0, double z1, double w) {
+  std::vector<double> y;
+  const double W = z1 - z0;
+  if (!(w > 0) || w > W + 0.001) return y;
+  const double st = w / 14.0, q = W / st;
+  long n = static_cast<long>(std::floor(q + 1e-9));
+  if (q - static_cast<double>(n) > 0.5) ++n;
+  const long nc = n - 13;
+  if (nc <= 1) {
+    y.push_back(z0 + W / 2);
+    return y;
+  }
+  for (long j = 0; j < nc; ++j)
+    y.push_back(z0 + w / 2 + static_cast<double>(j) * (W - w) / static_cast<double>(nc - 1));
+  return y;
+}
+
+std::vector<double> calech_dp_best_sums(const std::vector<double>& v, std::size_t gap, int kmax,
+                                        bool maximise, std::vector<std::vector<std::size_t>>* picks) {
+  const double sg = maximise ? 1.0 : -1.0;
+  const std::size_t n = v.size();
+  const double NEG = -std::numeric_limits<double>::infinity();
+  std::vector<std::vector<double>> f(static_cast<std::size_t>(kmax) + 1, std::vector<double>(n + 1, NEG));
+  std::vector<std::vector<char>> take(static_cast<std::size_t>(kmax) + 1, std::vector<char>(n + 1, 0));
+  for (std::size_t i = 0; i <= n; ++i) f[0][i] = 0.0;
+  for (int k = 1; k <= kmax; ++k)
+    for (std::size_t i = n; i-- > 0;) {
+      double best = f[static_cast<std::size_t>(k)][i + 1];
+      const std::size_t nx = i + gap;
+      const double rest = nx <= n ? f[static_cast<std::size_t>(k) - 1][nx] : (k == 1 ? 0.0 : NEG);
+      const double with = rest == NEG ? NEG : sg * v[i] + rest;
+      if (with > best) {
+        best = with;
+        take[static_cast<std::size_t>(k)][i] = 1;
+      }
+      f[static_cast<std::size_t>(k)][i] = best;
+    }
+  std::vector<double> out(static_cast<std::size_t>(kmax) + 1, NEG);
+  if (picks) picks->assign(static_cast<std::size_t>(kmax) + 1, {});
+  for (int k = 1; k <= kmax; ++k) {
+    out[static_cast<std::size_t>(k)] = f[static_cast<std::size_t>(k)][0] == NEG ? NEG
+                                                                                 : sg * f[static_cast<std::size_t>(k)][0];
+    if (picks && f[static_cast<std::size_t>(k)][0] != NEG) {
+      std::size_t i = 0;
+      int kk = k;
+      while (kk > 0 && i < n) {
+        if (take[static_cast<std::size_t>(kk)][i]) {
+          (*picks)[static_cast<std::size_t>(k)].push_back(i);
+          i += gap;
+          --kk;
+        } else {
+          ++i;
+        }
+      }
+    }
+  }
+  return out;
+}
+
+std::vector<double> calech_cell_means(const std::vector<double>& X, const std::vector<double>& F,
+                                      double x0, double h, long n) {
+  std::vector<double> out(static_cast<std::size_t>(std::max(n, 0L)), 0.0);
+  const std::size_t m = X.size();
+  if (m < 2 || !(h > 0)) return out;
+  const double t = 1e-4 * h;
+  std::size_t ia = 0, ib = 1;
+  double xa = X[0], fa = F[0], xb = X[1], fb = F[1];
+  double fl = fa;
+  const double base = x0 - h / 2;
+  for (long j = 0; j < n; ++j) {
+    double acc = 0;
+    const double R = static_cast<double>(j + 1) * h + base, Lf = R - h;
+    if (R < X[0]) continue;
+    if (!(X[0] <= Lf)) {
+      out[static_cast<std::size_t>(j)] = F[0];
+      continue;
+    }
+    double xs = Lf;
+    bool ended = false;
+    if (!(R + t <= xb)) {
+      double f_prev = fb, x_prev = xb;
+      while (true) {
+        if (Lf < xb) {
+          double xs2 = xa, fl2 = fa;
+          if (xa <= Lf - t) {
+            fl2 = fa + (fb - fa) * (Lf - xa) / (xb - xa);
+            xs2 = Lf;
+          }
+          acc += (fb + fl2) * (xb - xs2);
+          xs = xs2;
+          fl = fl2;
+        }
+        ia = ib;
+        ++ib;
+        f_prev = fb;
+        x_prev = xb;
+        if (ib >= m) {
+          acc = 0;
+          ended = true;
+          break;
+        }
+        xa = X[ia];
+        fa = F[ia];
+        xb = X[ib];
+        fb = F[ib];
+        if (xs < xa) {
+          xs = xa;
+          fl = fa;
+        }
+        if (!(xb < R + t)) break;
+      }
+      if (!ended && !(Lf <= xs)) {
+        fl = (Lf - xs) * (f_prev - fl) / (x_prev - xs) + fl;
+        xs = Lf;
+      }
+    }
+    if (ended) {
+      acc += (F[m - 1] + F[ia]) * (X[m - 1] - xs);
+      const double Rp = std::min(R, X[m - 1]);
+      out[static_cast<std::size_t>(j)] = acc / (2 * (Rp - Lf));
+      break;
+    }
+    const double fr = (fb - fa) * (R - xa) / (xb - xa) + fa;
+    acc += (fl + fr) * (R - xs);
+    fl = fr;
+    out[static_cast<std::size_t>(j)] = acc / (2 * (R - Lf));
+  }
+  return out;
+}
+
+namespace {
+
+void calech_line_points(const InfluenceLine& il, const Model& model, const LoadPath& path,
+                        const ResponseKind& r, double pas_ligne, std::vector<double>& X,
+                        std::vector<double>& F, bool distributed = false) {
+  X.clear();
+  F.clear();
+  struct Run {
+    Id bar;
+    double s0, s1, x0, x1;
+  };
+  std::vector<Run> runs;
+  const auto& st = path.stations;
+  for (std::size_t k = 0; k < st.size();) {
+    std::size_t j = k;
+    while (j + 1 < st.size() && st[j + 1].bar == st[k].bar) ++j;
+    if (st[j].s > st[k].s) runs.push_back({st[k].bar, st[k].s, st[j].s, st[k].x_local, st[j].x_local});
+    k = j + 1;
+  }
+  if (runs.empty() || il.s.size() < 2) return;
+  const double S0 = runs.front().s0, S1 = runs.back().s1;
+  const double lo = il.s.front(), hi = il.s.back();
+  auto ev = [&](double x) { return il.at(std::min(std::max(x, lo), hi)); };
+  std::vector<double> base{S0};
+  for (const Run& R : runs) {
+    const double Lb = R.s1 - R.s0;
+    const double p = pas_ligne > 0 ? pas_ligne : 0.5;
+    const long n = static_cast<long>(std::floor((Lb - Lb / 1000) / p)) + 1;
+    for (long k = 1; k <= n; ++k)
+      base.push_back(k == n ? R.s1 : R.s0 + Lb * static_cast<double>(k) / static_cast<double>(n));
+  }
+  auto node_at = [&](const Run& R, bool start) {
+    const Bar& b = model.bar(R.bar);
+    const bool fwd = R.x1 >= R.x0;
+    return start == fwd ? b.ni : b.nj;
+  };
+  auto plain = [&](bool clamp_first) {
+    for (double x : base) {
+      X.push_back(x);
+      F.push_back(ev(x));
+    }
+    if (clamp_first) F.front() = ev(S0 + 1e-6 * (runs.front().s1 - runs.front().s0));
+  };
+  auto with_pair = [&](double a, double fa_, double b, double fb_) {
+    const double tol = 1e-9 * std::max(1.0, S1 - S0);
+    bool done = false;
+    for (double x : base) {
+      if (x >= a - tol && x <= b + tol) continue;
+      if (!done && x > b) {
+        X.insert(X.end(), {a, b});
+        F.insert(F.end(), {fa_, fb_});
+        done = true;
+      }
+      X.push_back(x);
+      F.push_back(ev(x));
+    }
+    if (!done) {
+      X.insert(X.end(), {a, b});
+      F.insert(F.end(), {fa_, fb_});
+    }
+  };
+  switch (r.what) {
+    case ResponseKind::What::Reaction: {
+      if (r.node == node_at(runs.front(), true)) {
+        plain(true);
+      } else if (r.node == node_at(runs.back(), false) && !distributed) {
+        const double w = (runs.back().s1 - runs.back().s0) / 1000;
+        with_pair(S1 - w, ev(S1 - w), S1, 0.0);
+      } else {
+        plain(false);
+      }
+      return;
+    }
+    case ResponseKind::What::BarForce:
+    case ResponseKind::What::BarDisplacement: {
+      const Run* R = nullptr;
+      for (const Run& q : runs)
+        if (q.bar == r.bar) R = &q;
+      if (!R || R->x1 == R->x0) break;
+      const double Lb = R->s1 - R->s0;
+      const double s = R->s0 + (r.x - R->x0) / (R->x1 - R->x0) * Lb;
+      const double e = 1e-6 * Lb;
+      const double left = ev(s - e), right = ev(s + e);
+      const double w = Lb / 1000, tol = 1e-5 * Lb;
+      if (std::fabs(s - R->s0) <= tol) {
+        with_pair(R->s0, R->s0 <= S0 + tol ? 0.0 : ev(R->s0 - e), R->s0 + w, ev(R->s0 + w));
+      } else if (std::fabs(s - R->s1) <= tol) {
+        with_pair(R->s1 - w, ev(R->s1 - w), R->s1, R->s1 >= S1 - tol ? 0.0 : ev(R->s1 + e));
+      } else {
+        const double d = Lb / 2000;
+        with_pair(s - d, left, s + d, right);
+      }
+      return;
+    }
+    case ResponseKind::What::Displacement: break;
+  }
+  plain(false);
+}
+
+InfluenceLine calech_point_line(const InfluenceLine& il, const Model& model, const LoadPath& path,
+                                const ResponseKind& r, double pas_ligne, bool distributed = false) {
+  if (il.s.size() < 2 || path.stations.size() < 2) return il;
+  InfluenceLine o;
+  calech_line_points(il, model, path, r, pas_ligne, o.s, o.eta, distributed);
+  if (o.s.size() < 2) return il;
+  return o;
+}
+
+}
+
+InfluenceLine calech_si(const InfluenceLine& pts, double h) {
+  if (pts.s.size() < 2 || !(h > 0)) return pts;
+  const std::vector<double>& X = pts.s;
+  const std::vector<double>& F = pts.eta;
+  const double s0 = X.front(), s1 = X.back();
+  const long n = std::max(2L, static_cast<long>(std::llround((s1 - s0) / h)) + 1);
+  const double hh = (s1 - s0) / static_cast<double>(n - 1);
+  const std::vector<double> v = calech_cell_means(X, F, s0, hh, n);
+  InfluenceLine o;
+  o.s.push_back(s0 - hh);
+  o.eta.push_back(0.0);
+  for (long j = 0; j < n; ++j) {
+    o.s.push_back(j + 1 == n ? s1 : s0 + static_cast<double>(j) * hh);
+    o.eta.push_back(v[static_cast<std::size_t>(j)]);
+  }
+  o.s.push_back(s1 + hh);
+  o.eta.push_back(0.0);
+  return o;
+}
+
+namespace {
+
+void calech_lines(const Model& model, const LoadPath& path, const SurchDef& d, const Tablier& t,
+                  const std::vector<ResponseKind>& resp, std::vector<InfluenceLine>& ils,
+                  std::vector<InfluenceLine>* ilT, std::vector<SurchDef>& defs,
+                  std::vector<InfluenceLine>& reps, std::vector<InfluenceLine>& repsT) {
+  defs.assign(resp.size(), d);
+  reps.clear();
+  repsT.clear();
+  if (!d.calech_grid) return;
+  reps.resize(ils.size());
+  if (ilT) repsT.resize(ilT->size());
+  for (std::size_t i = 0; i < resp.size() && i < ils.size(); ++i) {
+    if (ils[i].s.size() < 2) continue;
+    const double L = path.stations.size() >= 2 ? path.stations.back().s - path.stations.front().s
+                                               : ils[i].s.back() - ils[i].s.front();
+    const double h = calech_step(d, t, resp[i], L);
+    reps[i] = calech_point_line(ils[i], model, path, resp[i], t.pas_ligne, true);
+    ils[i] = calech_si(calech_point_line(ils[i], model, path, resp[i], t.pas_ligne), h);
+    if (ilT && i < ilT->size() && (*ilT)[i].s.size() >= 2) {
+      repsT[i] = calech_point_line((*ilT)[i], model, path, resp[i], t.pas_ligne, true);
+      (*ilT)[i] = calech_si(calech_point_line((*ilT)[i], model, path, resp[i], t.pas_ligne), h);
+    }
+    defs[i].pas_conv = -h;
+    defs[i].pas_conv_grid_only = true;
+  }
+}
+
 void solve_targets(const Model& model, const Tablier& t, const SurchDef& d,
                    const SurchOptions& opt, const SurchCore& core,
                    const std::vector<SurchTarget>& targets, const std::vector<bool>& is_reac,
@@ -3819,6 +4329,9 @@ void solve_targets(const Model& model, const Tablier& t, const SurchDef& d,
   const auto tm0 = std::chrono::steady_clock::now();
   std::vector<InfluenceLine> ils =
       il_batch(model, core.path, core.dirs, responses, core.ecc ? &core.tdirs : nullptr, &ilT);
+  std::vector<SurchDef> defs;
+  std::vector<InfluenceLine> reps, repsT;
+  calech_lines(model, core.path, d, t, responses, ils, core.ecc ? &ilT : nullptr, defs, reps, repsT);
   const auto tm1 = std::chrono::steady_clock::now();
   struct TimingReport {
     std::chrono::steady_clock::time_point a, b;
@@ -3841,7 +4354,9 @@ void solve_targets(const Model& model, const Tablier& t, const SurchDef& d,
     SurchTargetResult& tr = evals[i];
     tr.target = targets[i];
     tr.il = ils[i];
-    evaluate_target(t, d, core, tr.il, targets[i].bar, tr, core.ecc ? &ilT[i] : nullptr);
+    evaluate_target(t, defs[i], core, tr.il, targets[i].bar, tr, core.ecc ? &ilT[i] : nullptr,
+                    i < reps.size() ? &reps[i] : nullptr,
+                    core.ecc && i < repsT.size() ? &repsT[i] : nullptr);
   });
   for (std::size_t i = 0; i < targets.size(); ++i) {
     SurchTargetResult tr = std::move(evals[i]);
@@ -3861,14 +4376,13 @@ void solve_targets(const Model& model, const Tablier& t, const SurchDef& d,
   }
 }
 
-}  // namespace
+}
 
 SurchTargetResult surch_response(const Model& model, const Tablier& tablier, const SurchDef& def,
                                  const ResponseKind& response, const SurchOptions& opt) {
   tablier.validate();
   def.validate();
   model.index();
-  // The studied section joins the path refinement (its jump stations).
   std::vector<SurchSection> secs = opt.sections;
   if (response.what == ResponseKind::What::BarForce ||
       response.what == ResponseKind::What::BarDisplacement) {
@@ -3889,6 +4403,17 @@ SurchTargetResult surch_response(const Model& model, const Tablier& tablier, con
   bool reac = response.what == ResponseKind::What::BarForce ? false : true;
   solve_targets(model, tablier, def, opt, core, {tg}, {reac}, out);
   return reac ? out.reactions.front() : out.sections.front();
+}
+
+namespace {
+double legacy_section_x(const Model& model, Id bar, double x, bool legacy) {
+  if (!legacy) return x;
+  const double L = model.bar_chord_length(model.bar(bar));
+  const double d = (1.0 - static_cast<double>(0.999999f)) * L;
+  if (x <= 1e-9 * L) return d;
+  if (x >= L * (1 - 1e-9)) return L - d;
+  return x;
+}
 }
 
 SurchResults run_surch(const Model& model, const Tablier& tablier, const SurchDef& def,
@@ -3914,20 +4439,16 @@ SurchResults run_surch(const Model& model, const Tablier& tablier, const SurchDe
     SurchTarget tg;
     switch (def.priv) {
       case SurchPriv::Effort:
-        tg.response = ResponseKind::bar_force(s.bar, s.x, def.priv_comp);
+        tg.response = ResponseKind::bar_force(
+            s.bar, legacy_section_x(model, s.bar, s.x, def.pas_conv_grid_only), def.priv_comp);
         tg.bar = s.bar;
         tg.x = s.x;
         break;
       case SurchPriv::Depla: {
-        // Divergence documentée : le manuel (p.137) n'autorise l'enveloppe des
-        // déplacements qu'aux sections d'étude de barre ; keta la porte sur le
-        // NŒUD le plus proche de la section (le moteur de lignes d'influence
-        // n'extrait pas la flèche à une station).
         const Bar& b = model.bar(s.bar);
         Id nd = (s.x <= model.bar_chord_length(b) / 2) ? b.ni : b.nj;
         tg.response = ResponseKind::displacement(nd, def.priv_comp);
         tg.node = nd;
-        // le coefficient REP_TRANS reste celui de la barre d'étude
         tg.bar = s.bar;
         break;
       }
@@ -3977,10 +4498,8 @@ SurchEnvelope run_surch_envelope(const Model& model, const Tablier& tablier, con
   for (const SurchSection& s : spec.depla_sections) env.deplas.push_back({s.bar, s.x, {}, {}});
   for (Id n : spec.support_nodes) env.reactions.push_back({n, 0.0, {}, {}});
 
-  // Cibles : (famille, ligne, composante) ; une famille privilégiée n'étudie
-  // que sa composante privilégiée.
   struct Target {
-    int fam;  // 0 efforts, 1 déplacements, 2 réactions
+    int fam;
     std::size_t row;
     int comp;
   };
@@ -3993,21 +4512,22 @@ SurchEnvelope run_surch_envelope(const Model& model, const Tablier& tablier, con
       for (int c : cs) {
         targets.push_back({fam, r, c});
         const SurchEnvRow& row = rows[r];
-        responses.push_back(fam == 0   ? ResponseKind::bar_force(row.id, row.x, c)
+        responses.push_back(fam == 0   ? ResponseKind::bar_force(
+                                           row.id,
+                                           legacy_section_x(model, row.id, row.x,
+                                                         def.pas_conv_grid_only),
+                                           c)
                             : fam == 1 ? ResponseKind::bar_displacement(row.id, row.x, c)
                                        : ResponseKind::reaction(row.id, c));
       }
   };
   bool fibre_priv = false;
   for (int k : spec.effort_priv_fibre) fibre_priv = fibre_priv || k >= 0;
-  // a privileged fibre carries the whole effort family (its concomitants)
   if (!fibre_priv) family(0, env.efforts, spec.effort_comps, spec.effort_priv);
   bool depla_fibre_priv = false;
   for (int k : spec.depla_priv_fibre) depla_fibre_priv = depla_fibre_priv || k >= 0;
   if (!depla_fibre_priv) family(1, env.deplas, spec.depla_comps, spec.depla_priv);
   family(2, env.reactions, spec.reac_comps, spec.reac_priv);
-  // Concomitance : état statique rejoué au placement gouvernant, restitué aux
-  // sections d'étude exactes.
   const bool any_priv =
       spec.effort_priv >= 0 || spec.depla_priv >= 0 || spec.reac_priv >= 0 || fibre_priv ||
       depla_fibre_priv;
@@ -4049,8 +4569,6 @@ SurchEnvelope run_surch_envelope(const Model& model, const Tablier& tablier, con
     return v;
   };
 
-  // Fibres : les lignes d'influence des composantes qu'elles combinent
-  // (famille 0 : efforts de section ; 1 : déplacements globaux, PRESS).
   auto fibre_family = [&](int fam) {
     std::vector<SurchEnvRow>& rows = fam == 0 ? env.efforts : env.deplas;
     const auto& coefs = fam == 0 ? spec.effort_fibres : spec.depla_fibres;
@@ -4060,7 +4578,7 @@ SurchEnvelope run_surch_envelope(const Model& model, const Tablier& tablier, con
     };
     std::vector<Fibre> fibres;
     std::vector<ResponseKind> fresp;
-    std::map<std::pair<std::size_t, int>, std::size_t> fidx;  // (ligne, composante) -> fresp
+    std::map<std::pair<std::size_t, int>, std::size_t> fidx;
     for (std::size_t r = 0; r < rows.size() && r < coefs.size(); ++r) {
       const auto& fs = coefs[r];
       rows[r].fibre_lo.assign(fs.size(), 0.0);
@@ -4070,7 +4588,11 @@ SurchEnvelope run_surch_envelope(const Model& model, const Tablier& tablier, con
         for (int c = 0; c < 6; ++c)
           if (fs[k][static_cast<std::size_t>(c)] != 0.0 && !fidx.count({r, c})) {
             fidx[{r, c}] = fresp.size();
-            fresp.push_back(fam == 0 ? ResponseKind::bar_force(rows[r].id, rows[r].x, c)
+            fresp.push_back(fam == 0 ? ResponseKind::bar_force(
+                                           rows[r].id,
+                                           legacy_section_x(model, rows[r].id, rows[r].x,
+                                                         def.pas_conv_grid_only),
+                                           c)
                                      : ResponseKind::bar_displacement(rows[r].id, rows[r].x, c));
           }
       }
@@ -4083,13 +4605,12 @@ SurchEnvelope run_surch_envelope(const Model& model, const Tablier& tablier, con
     parallel_for_index(fibres.size(), [&](std::size_t i) {
       const Fibre& f = fibres[i];
       const std::array<double, 6>& coef = coefs[f.row][f.k];
-      InfluenceLine il, ilt;
+      InfluenceLine il, ilt, ilr, iltr;
       bool first = true;
       for (int c = 0; c < 6; ++c) {
         const double a = coef[static_cast<std::size_t>(c)];
         if (a == 0.0) continue;
         const std::size_t j = fidx.at({f.row, c});
-        // a linear combination of lines: the ordinates and the slopes alike
         auto start = [](InfluenceLine& o, const InfluenceLine& src) {
           o.s = src.s;
           o.eta.assign(src.eta.size(), 0.0);
@@ -4115,17 +4636,34 @@ SurchEnvelope run_surch_envelope(const Model& model, const Tablier& tablier, con
         add(il, fils[j], a);
         if (core.ecc) add(ilt, filT[j], a);
       }
-      if (first) return;  // fibre sans composante : 0
+      if (first) return;
+      SurchDef fd = def;
+      if (def.calech_grid && il.s.size() >= 2) {
+        const double L = core.path.stations.size() >= 2
+                             ? core.path.stations.back().s - core.path.stations.front().s
+                             : il.s.back() - il.s.front();
+        const double h = calech_step(def, tablier, ResponseKind::bar_force(rows[f.row].id, 0.0, 0), L);
+        const ResponseKind sec = ResponseKind::bar_force(
+            rows[f.row].id, legacy_section_x(model, rows[f.row].id, rows[f.row].x, def.pas_conv_grid_only), 0);
+        ilr = calech_point_line(il, model, core.path, sec, tablier.pas_ligne);
+        il = calech_si(ilr, h);
+        if (core.ecc) {
+          iltr = calech_point_line(ilt, model, core.path, sec, tablier.pas_ligne);
+          ilt = calech_si(iltr, h);
+        }
+        fd.pas_conv = -h;
+        fd.pas_conv_grid_only = true;
+      }
       SurchTargetResult& tr = fev[i];
       tr.il = il;
-      evaluate_target(tablier, def, core, tr.il, rows[f.row].id, tr, core.ecc ? &ilt : nullptr);
+      evaluate_target(tablier, fd, core, tr.il, rows[f.row].id, tr, core.ecc ? &ilt : nullptr,
+                      ilr.s.empty() ? nullptr : &ilr, iltr.s.empty() ? nullptr : &iltr);
     });
     for (std::size_t i = 0; i < fibres.size(); ++i) {
       SurchEnvRow& row = rows[fibres[i].row];
       row.fibre_lo[fibres[i].k] = fev[i].lo.value;
       row.fibre_hi[fibres[i].k] = fev[i].hi.value;
     }
-    // The privileged fibre: the concomitant state at each of its extremes.
     for (std::size_t i = 0; i < fibres.size(); ++i) {
       const Fibre& f = fibres[i];
       if (f.row >= privs.size() || privs[f.row] != static_cast<int>(f.k)) continue;
@@ -4145,8 +4683,6 @@ SurchEnvelope run_surch_envelope(const Model& model, const Tablier& tablier, con
           for (int c = 0; c < 6; ++c)
             fo[k] += fs[k][static_cast<std::size_t>(c)] * out[static_cast<std::size_t>(c)];
       }
-      // the privileged fibre keeps its own extremes (the same values, without
-      // the replay's round-off); the others take their concomitant values
       for (std::size_t k = 0; k < fs.size(); ++k)
         if (k != f.k) {
           row.fibre_lo[k] = lo_f[k];
@@ -4168,6 +4704,10 @@ SurchEnvelope run_surch_envelope(const Model& model, const Tablier& tablier, con
   const auto tm0 = std::chrono::steady_clock::now();
   std::vector<InfluenceLine> ils =
       il_batch(model, core.path, core.dirs, responses, core.ecc ? &core.tdirs : nullptr, &ilT);
+  std::vector<SurchDef> defs;
+  std::vector<InfluenceLine> reps, repsT;
+  calech_lines(model, core.path, def, tablier, responses, ils, core.ecc ? &ilT : nullptr, defs, reps,
+               repsT);
   const auto tm1 = std::chrono::steady_clock::now();
   struct TimingReport {
     std::chrono::steady_clock::time_point a, b;
@@ -4188,8 +4728,6 @@ SurchEnvelope run_surch_envelope(const Model& model, const Tablier& tablier, con
     const SurchEnvRow& row = rows[tg.row];
     SurchTargetResult& tr = evals[i];
     tr.il = ils[i];
-    // REP_TRANS of a support: that of a deck bar incident to it (the
-    // coefficients are attached to bars, p.130).
     Id study = row.id;
     if (tg.fam == 2) {
       study = 0;
@@ -4201,7 +4739,9 @@ SurchEnvelope run_surch_envelope(const Model& model, const Tablier& tablier, con
         }
       }
     }
-    evaluate_target(tablier, def, core, tr.il, study, tr, core.ecc ? &ilT[i] : nullptr);
+    evaluate_target(tablier, defs[i], core, tr.il, study, tr, core.ecc ? &ilT[i] : nullptr,
+                    i < reps.size() ? &reps[i] : nullptr,
+                    core.ecc && i < repsT.size() ? &repsT[i] : nullptr);
   });
   for (std::size_t i = 0; i < targets.size(); ++i) {
     const Target& tg = targets[i];
@@ -4214,11 +4754,9 @@ SurchEnvelope run_surch_envelope(const Model& model, const Tablier& tablier, con
       row.hi[static_cast<std::size_t>(tg.comp)] = tr.hi.value;
       continue;
     }
-    // a privileged component identically null (the Mz of a pinned
-    // support): ST1 places nothing, the concomitants are null
     double il_peak = 0;
     for (double e : tr.il.eta) il_peak = std::max(il_peak, std::fabs(e));
-    if (core.ecc)  // the lanes' eccentric torque line (the torsion of a deck)
+    if (core.ecc)
       for (double e : ilT[i].eta) il_peak = std::max(il_peak, std::fabs(e));
     for (int side = 0; side < 2; ++side) {
       const SurchExtreme& ex = side == 0 ? tr.lo : tr.hi;
@@ -4233,9 +4771,10 @@ SurchEnvelope run_surch_envelope(const Model& model, const Tablier& tablier, con
         continue;
       }
       out = read_state(tg.fam, row, ctx->solve_case(lc, so));
+      out[static_cast<std::size_t>(tg.comp)] = ex.value;
     }
   }
   return env;
 }
 
-}  // namespace keta
+}

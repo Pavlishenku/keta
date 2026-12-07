@@ -20,7 +20,7 @@ Tree map_items(const std::vector<std::pair<std::string, const Tree*>>& inputs,
   }
   std::size_t n_branches = 0, principal = 0;
   for (std::size_t i = 0; i < views.size(); ++i) {
-    if (views[i].size() > n_branches) {  // strict: ties keep the earliest input
+    if (views[i].size() > n_branches) {
       n_branches = views[i].size();
       principal = i;
     }
@@ -126,10 +126,6 @@ void wrong_type(const std::string& pin, const std::string& expected, const Value
   throw ComponentError(pin + " must be a " + expected + ", got " + got.type_tag());
 }
 
-// ---------------------------------------------------------------------------
-// NodeMerger
-// ---------------------------------------------------------------------------
-
 NodeMerger::Cell NodeMerger::cell_of(const Vec3& p) const {
   auto cell = [&](double v) -> std::int64_t {
     double c = std::floor(v / tol_);
@@ -152,13 +148,13 @@ std::vector<std::uint32_t> NodeMerger::candidates(const Vec3& p) const {
 }
 
 Id NodeMerger::id_for(const Vec3& p) {
-  if (!(tol_ > 0.0)) {  // exact linear scan fallback
+  if (!(tol_ > 0.0)) {
     for (std::size_t i = 0; i < pos_.size(); ++i)
       if ((pos_[i] - p).norm() <= tol_) return static_cast<Id>(i + 1);
     pos_.push_back(p);
     return static_cast<Id>(pos_.size());
   }
-  for (std::uint32_t idx : candidates(p))  // ascending: first match = smallest index
+  for (std::uint32_t idx : candidates(p))
     if ((pos_[idx] - p).norm() <= tol_) return static_cast<Id>(idx) + 1;
   auto idx = static_cast<std::uint32_t>(pos_.size());
   pos_.push_back(p);
@@ -191,4 +187,4 @@ std::optional<BarMatch> find_bar(const Model& m, const Line& l, double tol) {
   return std::nullopt;
 }
 
-}  // namespace keta::param
+}

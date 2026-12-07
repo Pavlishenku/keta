@@ -2,31 +2,34 @@
 # section décroissante, comprimée par une force verticale en tête.
 import math
 import keta
+from keta.kinds import CaseKind
+from keta.units import GPa, kN
 
-E = 206e9
+E = 206 * GPa
 TRONCONS = [  # (longueur [m], aire [m2], inertie 1 [m4], inertie 2 [m4]), du pied vers la tête
     (15.3, 0.0906, 0.04326, 0.03466), (15.5, 0.0645, 0.02609, 0.02281),
     (15.4, 0.0529, 0.01906, 0.01703), (15.6, 0.0478, 0.01441, 0.01335),
     (15.4, 0.0415, 0.01039, 0.01043), (15.3, 0.0346, 0.00749, 0.00756),
     (15.1, 0.0296, 0.00541, 0.00560), (14.8, 0.0302, 0.00463, 0.00489)]
 
-def keta_pcr(n, decoupage=4):
+def keta_pcr(n: int, decoupage: int = 4) -> float:
     m = keta.Model()
-    acier = m.add_material(e=E, nu=0.3)
-    pied = m.add_node(0, 0, 0)
-    m.fix(pied)
+    acier = m.materials.add(E=E, nu=0.3)
+    pied = m.nodes.add(0, 0, 0)
+    m.supports.fix(pied)
     z, prec = 0.0, pied
     for L, A, I1, I2 in TRONCONS[:n]:
-        sec = m.add_section_props(sx=A, iy=I1, iz=I2, ix=I1 + I2)
+        sec = m.sections.props(A=A, Iy=I1, Iz=I2, J=I1 + I2)
         for _ in range(decoupage):                  # 4 barres par tronçon
             z += L / decoupage
-            nn = m.add_node(0, 0, z)
-            m.add_beam(prec, nn, sec, acier)
+            nn = m.nodes.add(0, 0, z)
+            m.bars.add(prec, nn, section=sec, material=acier)
             prec = nn
-    m.add_point_load(prec, fz=-1e3)                 # 1 kN : le facteur critique est Pcr en kN
-    return m.buckling(n_modes=1).factors[0]
+    P = m.cases.add("compression", kind=CaseKind.VARIABLE)
+    P.point(prec, fz=-1 * kN)                       # 1 kN : le facteur critique est Pcr en kN
+    return float(m.stability.buckling(P, n_modes=1).factors[0])
 
-def residu(P, n, plan):
+def residu(P: float, n: int, plan: int) -> float:
     # u = déport de la tête - flèche : u'' + (P / EI) u = 0 dans chaque tronçon,
     # u = 1 et u' = 0 au pied (encastrement), u = 0 en tête (point d'application de P)
     u, du = 1.0, 0.0
@@ -36,7 +39,7 @@ def residu(P, n, plan):
         u, du = u * c + du / k * s, -u * k * s + du * c
     return u
 
-def pcr_exacte(n):
+def pcr_exacte(n: int) -> float:
     valeurs = []
     for plan in (0, 1):                             # chacun des deux plans principaux
         P = 1e3

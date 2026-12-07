@@ -1,5 +1,5 @@
-// Non-linear Newmark integration with hysteretic springs — see nldyn.h.
 #include "keta/nldyn.h"
+#include "keta/errors.h"
 
 #include <cmath>
 
@@ -10,17 +10,13 @@ ElastoPlastic::ElastoPlastic(double k, double fy, double alpha) : k_(k), fy_(fy)
 }
 
 void ElastoPlastic::state(double d, double& f, double& kt, double& dp, double& back) const {
-  // elastic predictor on the elastic part k (1 - alpha) in parallel with alpha k
   const double ke = k_ * (1 - alpha_), kh = alpha_ * k_;
   dp = dp_;
   back = back_;
-  double fe = ke * (d - dp);  // elasto-plastic branch force
+  double fe = ke * (d - dp);
   const double xi = fe - back;
   const double fyb = fy_ * (1 - alpha_);
   if (std::fabs(xi) > fyb) {
-    // return mapping of the EPP branch with kinematic hardening of the back
-    // force carried by the parallel spring: the parallel spring alpha k is
-    // the hardening, the EPP branch keeps |fe| <= fy (1 - alpha)
     const double s = xi > 0 ? 1.0 : -1.0;
     fe = back + s * fyb;
     dp = d - fe / ke;
@@ -61,7 +57,6 @@ double Takeda::skeleton(double d, double& kt) const {
   return s * (My_ + kh_ * (a - phiy_));
 }
 
-// Walk the state s from (s.d, s.f) to the deformation d along the rules.
 void Takeda::walk(State& s, double d, double& f, double& kt) const {
   if (d == s.d) {
     f = s.f;
@@ -74,15 +69,13 @@ void Takeda::walk(State& s, double d, double& f, double& kt) const {
   const int dir = d > s.d ? 1 : -1;
   const int side = dir > 0 ? 0 : 1;
   const double sg = dir;
-  // reversal: the departure point becomes an inner apex if off the skeleton
   if (s.last_dir != 0 && dir != s.last_dir && !s.on_skeleton && s.f * (-sg) > 0)
     s.apex[1 - side].push_back({s.d, s.f});
   s.last_dir = dir;
   for (int guard = 0; guard < 64; ++guard) {
-    // 1. unloading toward zero force
     if (s.f * sg < 0) {
       const double ku = k0_ * std::pow(phiy_ / std::max(s.dmax, phiy_), alpha_);
-      const double d0 = s.d - s.f / ku;  // zero-force deformation
+      const double d0 = s.d - s.f / ku;
       s.on_skeleton = false;
       if ((d - d0) * sg <= 0) {
         f = s.f + ku * (d - s.d);
@@ -95,7 +88,6 @@ void Takeda::walk(State& s, double d, double& f, double& kt) const {
       s.f = 0;
       continue;
     }
-    // 2. on the skeleton beyond the peak: follow it
     if (s.on_skeleton) {
       double k;
       const double fs = skeleton(d, k);
@@ -110,9 +102,8 @@ void Takeda::walk(State& s, double d, double& f, double& kt) const {
       }
       return;
     }
-    // 3. reloading toward the next target: inner apex, then outer peak / yield
     std::vector<Pt>& ap = s.apex[side];
-    while (!ap.empty() && (ap.back().d - s.d) * sg <= 0) ap.pop_back();  // already passed
+    while (!ap.empty() && (ap.back().d - s.d) * sg <= 0) ap.pop_back();
     Pt tgt;
     bool to_skeleton = false;
     if (!ap.empty()) {
@@ -191,7 +182,7 @@ TfpbBackbone tfpb_backbone(const TfpbParams& p) {
   b.F[3] = p.mu2 + p.d2 / p.Re2;
   b.F[4] = p.mu3 + p.d3 / p.Re3;
   b.F[5] = p.mu1 + p.d1 / p.Re1 + p.d3 / p.Re3;
-  const double flex[5] = {2 * p.Re1, p.Re1 + p.Re2, p.Re2 + p.Re3, p.Re1 + p.Re3, 2 * p.Re1};  // 1/k
+  const double flex[5] = {2 * p.Re1, p.Re1 + p.Re2, p.Re2 + p.Re3, p.Re1 + p.Re3, 2 * p.Re1};
   b.u[0] = 0;
   for (int i = 1; i < 6; ++i) b.u[i] = b.u[i - 1] + (b.F[i] - b.F[i - 1]) * flex[i - 1];
   return b;
@@ -244,7 +235,6 @@ NlHistory newmark_nonlinear(const NlSystem& sys, const std::function<VecX(double
   VecX u = u0.size() ? u0 : VecX::Zero(n), v = v0.size() ? v0 : VecX::Zero(n);
   VecX fs;
   spring_forces(u, fs, nullptr, nullptr);
-  // initial acceleration from equilibrium
   VecX a = sys.M.ldlt().solve(p(0.0) - sys.C * v - sys.K * u - fs);
   std::vector<double> fsp;
   spring_forces(u, fs, nullptr, &fsp);
@@ -257,7 +247,7 @@ NlHistory newmark_nonlinear(const NlSystem& sys, const std::function<VecX(double
   for (int step = 1; step <= opt.steps; ++step) {
     const double t = step * dt;
     const VecX pt = p(t);
-    VecX un = u + dt * v + dt * dt * (0.5 - b) * a;  // predictor (a(n+1) = 0)
+    VecX un = u + dt * v + dt * dt * (0.5 - b) * a;
     auto kin = [&](const VecX& x, VecX& an, VecX& vn) {
       an = (x - u - dt * v - dt * dt * (0.5 - b) * a) / (b * dt * dt);
       vn = v + dt * ((1 - g) * a + g * an);
@@ -265,10 +255,12 @@ NlHistory newmark_nonlinear(const NlSystem& sys, const std::function<VecX(double
     VecX an, vn;
     MatX kt;
     bool done = false;
+    double rn = 0;
     for (int it = 0; it < opt.max_iterations; ++it) {
       kin(un, an, vn);
       spring_forces(un, fs, &kt, nullptr);
       const VecX r = pt - sys.M * an - sys.C * vn - sys.K * un - fs;
+      rn = r.lpNorm<Eigen::Infinity>();
       const double scale = pt.lpNorm<Eigen::Infinity>() + (sys.M * an).lpNorm<Eigen::Infinity>() +
                            (sys.K * un + fs).lpNorm<Eigen::Infinity>() + 1e-300;
       ++h.newton_iterations;
@@ -279,7 +271,13 @@ NlHistory newmark_nonlinear(const NlSystem& sys, const std::function<VecX(double
       const MatX J = sys.M / (b * dt * dt) + sys.C * (g / (b * dt)) + sys.K + kt;
       un += J.fullPivLu().solve(r);
     }
-    require(done, "newmark_nonlinear: Newton did not converge at t = " + std::to_string(t));
+    if (!done) {
+      kin(un, an, vn);
+      spring_forces(un, fs, nullptr, nullptr);
+      rn = (pt - sys.M * an - sys.C * vn - sys.K * un - fs).lpNorm<Eigen::Infinity>();
+    }
+    require_converged(done, "newmark_nonlinear: Newton did not converge at t = " + std::to_string(t),
+                      opt.max_iterations, rn);
     kin(un, an, vn);
     spring_forces(un, fs, nullptr, &fsp);
     for (std::size_t k = 0; k < sys.springs.size(); ++k) {
@@ -298,4 +296,4 @@ NlHistory newmark_nonlinear(const NlSystem& sys, const std::function<VecX(double
   return h;
 }
 
-}  // namespace keta
+}

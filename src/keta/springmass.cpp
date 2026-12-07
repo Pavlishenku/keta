@@ -6,15 +6,8 @@ namespace keta {
 
 namespace {
 
-// PLANE DOF order (dx, dy, rz) -> keta DOF indices (ux uy uz rx ry rz).
-// ST1 manual v24 p. 47 ("Option PLANE  dx, dy, rz") and p. 51 (the plane
-// effort/displacement vectors).
 constexpr int kPlaneDof[3] = {0, 1, 5};
 
-// 5-point Gauss-Legendre on [0, 1] — exact through degree 9. The line-mass
-// integrand mu(xi) * N_a(xi) * N_b(xi) peaks at degree 2 + 3 + 3 = 8
-// (parabolic law x two cubic Hermite functions), so the quadrature is EXACT
-// for every law of the vocabulary. Same nodes/weights as element.cpp.
 constexpr int kGauss = 5;
 constexpr double kGx[kGauss] = {0.046910077030668, 0.230765344947158, 0.5,
                                 0.769234655052842, 0.953089922969332};
@@ -27,23 +20,20 @@ Mat3 skew(const Vec3& v) {
   return s;
 }
 
-}  // namespace
-
-// ---------------- ST1 lower-triangle / diagonal readers ----------------
+}
 
 Mat6 sym_from_lower_triangle(const std::vector<double>& values, bool plane) {
   const int n = plane ? 3 : 6;
   const std::size_t need = static_cast<std::size_t>(n * (n + 1) / 2);
   require(values.size() == need,
-          "ST1 lower triangle: expected " + std::to_string(need) + " terms (" +
+          "lower triangle: expected " + std::to_string(need) + " terms (" +
               (plane ? "PLANE" : "SPATIALE") + "), got " + std::to_string(values.size()));
   Mat6 k = Mat6::Zero();
   std::size_t t = 0;
-  // Row by row: m1 | m2 m3 | m4 m5 m6 | ... (manual p. 50 worked example).
   for (int i = 0; i < n; ++i) {
     for (int j = 0; j <= i; ++j) {
       double v = values[t++];
-      require(finite(v), "ST1 lower triangle: non-finite term " + std::to_string(t));
+      require(finite(v), "lower triangle: non-finite term " + std::to_string(t));
       int a = plane ? kPlaneDof[i] : i;
       int b = plane ? kPlaneDof[j] : j;
       k(a, b) = v;
@@ -56,12 +46,12 @@ Mat6 sym_from_lower_triangle(const std::vector<double>& values, bool plane) {
 Mat6 sym_from_diagonal(const std::vector<double>& values, bool plane) {
   const int n = plane ? 3 : 6;
   require(values.size() == static_cast<std::size_t>(n),
-          "ST1 DI: expected " + std::to_string(n) + " terms (" + (plane ? "PLANE" : "SPATIALE") +
+          "DI: expected " + std::to_string(n) + " terms (" + (plane ? "PLANE" : "SPATIALE") +
               "), got " + std::to_string(values.size()));
   Mat6 k = Mat6::Zero();
   for (int i = 0; i < n; ++i) {
     require(finite(values[static_cast<std::size_t>(i)]),
-            "ST1 DI: non-finite term " + std::to_string(i + 1));
+            "DI: non-finite term " + std::to_string(i + 1));
     int a = plane ? kPlaneDof[i] : i;
     k(a, a) = values[static_cast<std::size_t>(i)];
   }
@@ -76,7 +66,7 @@ Mat6 check_psd_diagonal(Mat6 k, const char* what) {
   return k;
 }
 
-}  // namespace
+}
 
 Mat6 spring_from_lower_triangle(const std::vector<double>& values, bool plane) {
   return check_psd_diagonal(sym_from_lower_triangle(values, plane), "APPUI EL");
@@ -91,12 +81,9 @@ Mat6 mass_from_diagonal(const std::vector<double>& values, bool plane) {
   return check_psd_diagonal(sym_from_diagonal(values, plane), "MASSE DI");
 }
 
-// ---------------- ROT alpha ----------------
-
 Mat3 rot_z_frame(double alpha) {
   double c = std::cos(alpha), s = std::sin(alpha);
   Mat3 r;
-  // Rows = support-frame axes in global components: v_support = R v_global.
   r << c, s, 0, -s, c, 0, 0, 0, 1;
   return r;
 }
@@ -105,15 +92,15 @@ Mat6 rotate_support_stiffness(const Mat6& k_support, double alpha) {
   if (alpha == 0.0) return k_support;
   Mat3 rz = rot_z_frame(alpha);
   Mat6 r = Mat6::Zero();
-  r.block<3, 3>(0, 0) = rz;  // translations
-  r.block<3, 3>(3, 3) = rz;  // rotations (same axial rotation)
+  r.block<3, 3>(0, 0) = rz;
+  r.block<3, 3>(3, 3) = rz;
   return r.transpose() * k_support * r;
 }
 
 Mat6 support_stiffness_global(const Support& s) {
   if (!s.spring6) return Mat6::Zero();
   Mat6 k = rotate_support_stiffness(*s.spring6, s.rot);
-  return 0.5 * (k + k.transpose());  // symmetrize defensively
+  return 0.5 * (k + k.transpose());
 }
 
 bool has_full_spring(const Model& model) {
@@ -134,7 +121,7 @@ void scatter_full_springs(const Assembled& asm_, std::vector<Triplet>& trips) {
     int g[6];
     for (int c = 0; c < 6; ++c) g[c] = d.free_ix[static_cast<std::size_t>(d.full(ni, c))];
     for (int a = 0; a < 6; ++a) {
-      if (g[a] < 0) continue;  // blocked or auto-fixed: eliminated like the diagonal path
+      if (g[a] < 0) continue;
       for (int b = 0; b < 6; ++b) {
         if (g[b] < 0) continue;
         double v = k6(a, b);
@@ -144,8 +131,6 @@ void scatter_full_springs(const Assembled& asm_, std::vector<Triplet>& trips) {
   }
 }
 
-// ---------------- MASSE PROPRE: line masses ----------------
-
 double line_mass_at(const BarMass& bm, double xi) {
   switch (bm.kind) {
     case BarMassKind::Uni:
@@ -153,7 +138,6 @@ double line_mass_at(const BarMass& bm, double xi) {
     case BarMassKind::Lin:
       return bm.m1 + (bm.m2 - bm.m1) * xi;
     case BarMassKind::Parabol:
-      // Quadratic Lagrange through (0, m1), (1/2, m2), (1, m3).
       return bm.m1 * (1 - 3 * xi + 2 * xi * xi) + bm.m2 * (4 * xi - 4 * xi * xi) +
              bm.m3 * (-xi + 2 * xi * xi);
     case BarMassKind::Auto:
@@ -170,7 +154,7 @@ double line_mass_total(const BarMass& bm, double L) {
     case BarMassKind::Lin:
       return 0.5 * (bm.m1 + bm.m2) * L;
     case BarMassKind::Parabol:
-      return L * (bm.m1 + 4 * bm.m2 + bm.m3) / 6.0;  // Simpson, exact for a quadratic
+      return L * (bm.m1 + 4 * bm.m2 + bm.m3) / 6.0;
     case BarMassKind::Auto:
     case BarMassKind::Nul:
       break;
@@ -183,13 +167,6 @@ Mat12 line_mass_local(const BarMass& bm, double L) {
   if (bm.kind == BarMassKind::Auto || bm.kind == BarMassKind::Nul) return m;
   require(L > 0, "line mass: non-positive bar length");
 
-  // Shape functions, xi = x/L in [0, 1]:
-  //   axial    u(xi) = (1 - xi) u_i + xi u_j                       (DOFs 0, 6)
-  //   bending  v(xi) = N1 v_i + N2 r_i + N3 v_j + N4 r_j with
-  //            N1 = 1 - 3xi^2 + 2xi^3,  N2 = l (xi - 2xi^2 + xi^3),
-  //            N3 = 3xi^2 - 2xi^3,      N4 = l (-xi^2 + xi^3),
-  //   l = +L for the x-y plane (v, theta_z) and l = -L for the x-z plane
-  //   (w, theta_y = -dw/dx) — the same flip the consistent mass uses.
   auto accumulate = [&](const int* dof, const double* n, int cnt, double w) {
     for (int a = 0; a < cnt; ++a)
       for (int b = 0; b < cnt; ++b) m(dof[a], dof[b]) += w * n[a] * n[b];
@@ -201,7 +178,7 @@ Mat12 line_mass_local(const BarMass& bm, double L) {
 
   for (int q = 0; q < kGauss; ++q) {
     double xi = kGx[q];
-    double w = kGw[q] * L * line_mass_at(bm, xi);  // dx = L dxi
+    double w = kGw[q] * L * line_mass_at(bm, xi);
     if (w == 0.0) continue;
     double na[2] = {1 - xi, xi};
     accumulate(kAx, na, 2, w);
@@ -237,15 +214,12 @@ Mat12 line_mass_lumped_local(const BarMass& bm, double L) {
 
 Mat12 line_mass_nodal(const BarElement& el, const BarMass& bm, bool lumped) {
   Mat12 m = lumped ? line_mass_lumped_local(bm, el.L()) : line_mass_local(bm, el.L());
-  // Nodal-frame transform: rotation * rigid arm, exactly like BarElement's own
-  // T (element.cpp build_transform). The mass line hangs at the bar's own
-  // eccentricity PLUS the ST1 EXC offsets of the mass itself.
   Mat12 rot = Mat12::Zero();
   for (int blk = 0; blk < 4; ++blk) rot.block<3, 3>(3 * blk, 3 * blk) = el.R();
   Mat12 ecc = Mat12::Identity();
   Vec3 ei = el.bar().ecc[0] + bm.ecc_or;
   Vec3 ej = el.bar().ecc[1] + bm.ecc_ex;
-  ecc.block<3, 3>(0, 3) = -skew(ei);  // u_end = u_node + theta x e
+  ecc.block<3, 3>(0, 3) = -skew(ei);
   ecc.block<3, 3>(6, 9) = -skew(ej);
   Mat12 t = rot * ecc;
   return t.transpose() * m * t;
@@ -286,9 +260,9 @@ std::vector<std::pair<int, Mat6>> effective_nodal_masses(const Model& model) {
     if (it == out.end()) {
       out.emplace_back(ni, nm.m);
     } else if (nm.add) {
-      it->second += nm.m;  // ST1 SUP
+      it->second += nm.m;
     } else {
-      it->second = nm.m;   // no SUP: replaces the earlier declaration
+      it->second = nm.m;
     }
   }
   return out;
@@ -308,7 +282,7 @@ void scatter6(const DofMap& d, int ni, const Mat6& k, std::vector<Triplet>& trip
   }
 }
 
-}  // namespace
+}
 
 void scatter_bar_line_masses(const Model& model, const Assembled& asm_,
                              std::vector<Triplet>& trips) {
@@ -318,11 +292,6 @@ void scatter_bar_line_masses(const Model& model, const Assembled& asm_,
     std::size_t e = static_cast<std::size_t>(model.bar_index(bm.bar));
     const Bar& b = model.bars[e];
     require(b.kind != BarKind::Cable, "bar " + std::to_string(b.id) + ": line mass on a cable");
-    // On a MASSE NUL bar the added line mass is lumped onto the ends as point
-    // masses (ST1's SUP UNI on a NUL portal beam feeds the sway mode
-    // exactly and adds no bending mode of the beam); elsewhere it keeps the
-    // consistent form (Exemple7 and spatial modes match ST1 with it, not
-    // lumped).
     Mat12 m = line_mass_nodal(asm_.elements[e], bm, bar_mass_is_null(model, bm.bar));
     int ni = model.node_index(b.ni), nj = model.node_index(b.nj);
     int g[12];
@@ -344,4 +313,4 @@ void scatter_nodal_masses(const Model& model, const Assembled& asm_, std::vector
   for (const auto& [ni, m] : effective_nodal_masses(model)) scatter6(asm_.dofs, ni, m, trips);
 }
 
-}  // namespace keta
+}

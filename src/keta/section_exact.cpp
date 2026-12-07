@@ -12,10 +12,6 @@
 
 namespace keta {
 
-// ===========================================================================
-// Small geometry helpers
-// ===========================================================================
-
 double polygon_area(const std::vector<Vec2>& ring) {
   double a = 0;
   std::size_t n = ring.size();
@@ -28,8 +24,6 @@ double polygon_area(const std::vector<Vec2>& ring) {
 }
 
 bool point_in_polygon(const std::vector<Vec2>& ring, const Vec2& p) {
-  // Crossing-number test; boundary membership is undefined (callers use
-  // centroids / interior points, never boundary points).
   bool in = false;
   std::size_t n = ring.size();
   for (std::size_t i = 0, j = n - 1; i < n; j = i++) {
@@ -53,12 +47,9 @@ double seg_distance(const Vec2& p, const Vec2& a, const Vec2& b) {
   return (p - (a + t * d)).norm();
 }
 
-// Domain = inside the outline and outside every hole. `constraints` are internal
-// rings (material-region boundaries) that the mesh must also conform to: they do
-// not change what is inside, only where element edges have to fall.
 struct Domain {
-  std::vector<Vec2> outline;                 // CCW
-  std::vector<std::vector<Vec2>> holes;      // CCW
+  std::vector<Vec2> outline;
+  std::vector<std::vector<Vec2>> holes;
   std::vector<std::vector<Vec2>> constraints;
   bool contains(const Vec2& p) const {
     if (!point_in_polygon(outline, p)) return false;
@@ -91,7 +82,6 @@ std::vector<Vec2> normalized_ring(const std::vector<Vec2>& in, const char* what)
   for (const Vec2& p : in) {
     require(std::isfinite(p.x()) && std::isfinite(p.y()),
             std::string("section_exact: non-finite vertex in ") + what);
-    // Drop an exactly repeated closing vertex.
     if (!r.empty() && (p - r.back()).squaredNorm() == 0) continue;
     r.push_back(p);
   }
@@ -106,8 +96,6 @@ Domain domain_of(const ExactInput& in) {
   Domain d;
   d.outline = normalized_ring(in.outline, "outline");
   for (const auto& h : in.holes) d.holes.push_back(normalized_ring(h, "hole"));
-  // A material region's boundary must fall on element edges, else an element
-  // straddles two materials and silently takes one of them.
   for (const ExactRegion& r : in.regions)
     if (r.outline.size() >= 3) d.constraints.push_back(normalized_ring(r.outline, "region"));
   double a = d.area();
@@ -115,8 +103,6 @@ Domain domain_of(const ExactInput& in) {
   return d;
 }
 
-// Point cloud with coincidence merging: a region boundary that runs along the
-// outline must reuse the outline's samples, not duplicate them.
 struct PointSet {
   std::vector<Vec2> pts;
   std::map<std::pair<long long, long long>, int> grid;
@@ -135,10 +121,6 @@ struct PointSet {
     return id;
   }
 };
-
-// ===========================================================================
-// Bowyer-Watson triangulator of the section (see the header)
-// ===========================================================================
 
 struct BwTri {
   int a = 0, b = 0, c = 0;
@@ -166,9 +148,6 @@ void set_circum(BwTri& t, const std::vector<Vec2>& p) {
   t.r2 = ux * ux + uy * uy;
 }
 
-// Bowyer-Watson incremental Delaunay over `pts` (deterministic insertion order).
-// The cavity is grown by flood fill from the triangle containing the point, so
-// a roundoff-inclusive in-circle test can never disconnect it.
 std::vector<std::array<int, 3>> delaunay(std::vector<Vec2>& pts) {
   std::size_t n0 = pts.size();
   require(n0 >= 3, "section_exact: too few mesh points");
@@ -195,8 +174,6 @@ std::vector<std::array<int, 3>> delaunay(std::vector<Vec2>& pts) {
     tris.push_back(t);
   }
 
-  // Directed-edge ownership: a valid triangulation gives each directed edge to
-  // exactly one triangle, so it doubles as the adjacency structure.
   std::map<std::pair<int, int>, int> owner;
   auto claim = [&](int ti) {
     const BwTri& t = tris[static_cast<std::size_t>(ti)];
@@ -219,8 +196,6 @@ std::vector<std::array<int, 3>> delaunay(std::vector<Vec2>& pts) {
   int generation = 0;
   for (std::size_t ip = 0; ip < n0; ++ip) {
     const Vec2& p = pts[ip];
-    // Seed: the triangle containing p. Scanned newest-first — consecutive input
-    // points are neighbours in the sampling order, so the walk is short.
     int seed = -1;
     for (std::size_t k = tris.size(); k-- > 0;) {
       if (!tris[k].alive) continue;
@@ -245,7 +220,7 @@ std::vector<std::array<int, 3>> delaunay(std::vector<Vec2>& pts) {
       const BwTri t = tris[static_cast<std::size_t>(ti)];
       int e[3][2] = {{t.a, t.b}, {t.b, t.c}, {t.c, t.a}};
       for (auto& ed : e) {
-        auto it = owner.find({ed[1], ed[0]});  // the neighbour across this edge
+        auto it = owner.find({ed[1], ed[0]});
         if (it == owner.end()) continue;
         int j = it->second;
         if (stamp[static_cast<std::size_t>(j)] == generation) continue;
@@ -258,7 +233,6 @@ std::vector<std::array<int, 3>> delaunay(std::vector<Vec2>& pts) {
       }
     }
 
-    // Cavity boundary = directed edges whose reverse is not in the cavity.
     std::map<std::pair<int, int>, int> count;
     for (int ti : cavity) {
       const BwTri& t = tris[static_cast<std::size_t>(ti)];
@@ -278,7 +252,7 @@ std::vector<std::array<int, 3>> delaunay(std::vector<Vec2>& pts) {
       t.a = ed.first;
       t.b = ed.second;
       t.c = static_cast<int>(ip);
-      if (!(tri_area2(pts[t.a], pts[t.b], pts[t.c]) > 0)) continue;  // collinear sliver
+      if (!(tri_area2(pts[t.a], pts[t.b], pts[t.c]) > 0)) continue;
       set_circum(t, pts);
       tris.push_back(t);
       stamp.push_back(-1);
@@ -298,9 +272,6 @@ std::vector<std::array<int, 3>> delaunay(std::vector<Vec2>& pts) {
   return out;
 }
 
-// One smart-Laplacian pass: an interior node moves to the centroid of its
-// neighbours only when every incident triangle keeps a positive area and the
-// worst incident quality does not get worse.
 void smooth_interior(std::vector<Vec2>& pts, const std::vector<std::array<int, 3>>& tris,
                      const std::vector<char>& fixed) {
   std::vector<std::vector<int>> inc(pts.size());
@@ -335,7 +306,6 @@ void smooth_interior(std::vector<Vec2>& pts, const std::vector<std::array<int, 3
   }
 }
 
-// Sample a ring into sub-edges of length <= h, keeping every input vertex.
 void sample_ring(const std::vector<Vec2>& ring, double h, PointSet& ps,
                  std::vector<std::pair<int, int>>& edges) {
   std::size_t n = ring.size();
@@ -369,7 +339,6 @@ Tri6Mesh assign_materials(Tri6Mesh m, const ExactInput& in) {
   return m;
 }
 
-// Promote a linear triangle list to Tri6 (straight midside nodes, deduplicated).
 Tri6Mesh to_tri6(const std::vector<Vec2>& corners, const std::vector<std::array<int, 3>>& tris,
                  const std::vector<char>& on_boundary) {
   Tri6Mesh m;
@@ -412,8 +381,6 @@ Tri6Mesh mesh_once(const ExactInput& in, const Domain& dom, double h) {
   for (const auto& c : dom.constraints) sample_ring(c, h, ps, bedges);
   std::vector<Vec2>& pts = ps.pts;
   int n_boundary = static_cast<int>(pts.size());
-  // Triangular lattice, kept 0.65 h clear of every boundary segment so that
-  // every boundary sub-edge stays a Gabriel edge (see the header).
   double dz = h * std::sqrt(3.0) / 2.0;
   int rows = static_cast<int>(std::floor((hi.y() - lo.y()) / dz)) + 1;
   for (int r = 0; r <= rows; ++r) {
@@ -442,7 +409,6 @@ Tri6Mesh mesh_once(const ExactInput& in, const Domain& dom, double h) {
   }
   require(!tris.empty(), "section_exact: empty mesh after domain filtering");
 
-  // Verification 1: every boundary sub-edge was recovered.
   std::set<std::pair<int, int>> have;
   for (const auto& t : tris) {
     int e[3][2] = {{t[0], t[1]}, {t[1], t[2]}, {t[2], t[0]}};
@@ -450,24 +416,23 @@ Tri6Mesh mesh_once(const ExactInput& in, const Domain& dom, double h) {
   }
   for (const auto& ed : bedges) {
     std::pair<int, int> key(std::min(ed.first, ed.second), std::max(ed.first, ed.second));
-    if (have.find(key) == have.end()) return Tri6Mesh{};  // caller refines and retries
+    if (have.find(key) == have.end()) return Tri6Mesh{};
   }
-  // Verification 2: the meshed area matches the exact Green integral.
   double area = 0;
   for (const auto& t : tris) area += tri_area2(pts[t[0]], pts[t[1]], pts[t[2]]) / 2.0;
   if (std::fabs(area - dom.area()) > 1e-9 * dom.area()) return Tri6Mesh{};
 
   std::vector<char> fixed(pts.size(), 0);
-  for (int i = 0; i < n_boundary; ++i) fixed[i] = 1;  // outline, holes and interfaces
+  for (int i = 0; i < n_boundary; ++i) fixed[i] = 1;
   if (in.smooth) smooth_interior(pts, tris, fixed);
 
   std::vector<char> on_boundary(pts.size(), 0);
-  for (int i = 0; i < n_outer; ++i) on_boundary[i] = 1;  // domain boundary only
+  for (int i = 0; i < n_outer; ++i) on_boundary[i] = 1;
   Tri6Mesh m = to_tri6(pts, tris, on_boundary);
   return assign_materials(std::move(m), in);
 }
 
-}  // namespace
+}
 
 double Tri6Mesh::area() const {
   double a = 0;
@@ -486,8 +451,6 @@ Tri6Mesh mesh_section(const ExactInput& in) {
   double h = in.target_h;
   if (!(h > 0)) h = std::max(hi.x() - lo.x(), hi.y() - lo.y()) / 20.0;
   require(std::isfinite(h) && h > 0, "section_exact: invalid target_h");
-  // Up to three halvings: a target size that does not resolve the thinnest wall
-  // loses the Gabriel property and the boundary check above rejects the mesh.
   for (int attempt = 0; attempt < 4; ++attempt) {
     Tri6Mesh m = mesh_once(in, dom, h);
     if (!m.tris.empty()) return m;
@@ -515,16 +478,12 @@ Tri6Mesh tri6_upgrade(const mesh2::TriMesh& linear, const ExactInput& in) {
   return assign_materials(to_tri6(corners, tris, on_boundary), in);
 }
 
-// ===========================================================================
-// Tri6 warping / shear finite elements
-// ===========================================================================
-
 namespace {
 
 struct GaussPt {
   double w = 0;
   double n[6] = {};
-  double b[2][6] = {};  // derivatives wrt the natural coordinates (eta, xi)
+  double b[2][6] = {};
 };
 
 void shape_at(double eta, double xi, double n[6], double b[2][6]) {
@@ -543,8 +502,6 @@ void shape_at(double eta, double xi, double n[6], double b[2][6]) {
   }
 }
 
-// Symmetric 4-point rule on the triangle, exact to cubic. The centroid weight
-// is negative, which is correct for this rule.
 const std::array<GaussPt, 4>& gauss_tri6() {
   static const std::array<GaussPt, 4> g = [] {
     const double pts[4][3] = {{1.0 / 3, 1.0 / 3, -27.0 / 48},
@@ -561,13 +518,10 @@ const std::array<GaussPt, 4>& gauss_tri6() {
   return g;
 }
 
-// Per-element geometry at one evaluation point: physical gradients of the six
-// shape functions and the quadrature Jacobian j = detJ/2 (the element area for
-// a straight-sided Tri6).
 struct ElemPoint {
   double j = 0;
-  double gy[6] = {};  // d/dy
-  double gz[6] = {};  // d/dz
+  double gy[6] = {};
+  double gz[6] = {};
   double y = 0, z = 0;
 };
 
@@ -594,9 +548,6 @@ ElemPoint elem_point(const Vec2 p[6], const double n[6], const double b[2][6]) {
   return ep;
 }
 
-// Number of connected components of the element graph. Saint-Venant torsion
-// couples the whole section through one warping field, so a disjoint section is
-// rank-deficient no matter which DOF is pinned: detect it deterministically.
 int components(const Tri6Mesh& m) {
   std::vector<int> parent(m.nodes.size());
   for (std::size_t i = 0; i < parent.size(); ++i) parent[i] = static_cast<int>(i);
@@ -620,9 +571,7 @@ int components(const Tri6Mesh& m) {
   return c;
 }
 
-}  // namespace
-
-// ---------------------------------------------------------------------------
+}
 
 ExactSection analyze_exact(const Tri6Mesh& mesh_in, const std::vector<ExactMaterial>& mats_in) {
   ExactSection s;
@@ -657,7 +606,6 @@ ExactSection analyze_exact(const Tri6Mesh& mesh_in, const std::vector<ExactMater
     for (int k = 0; k < 6; ++k) p[k] = s.mesh.nodes[s.mesh.tris[e][k]];
   };
 
-  // --- pass 0: transformed area and first moments -> elastic centroid --------
   double EA = 0, Sy = 0, Sz = 0, area = 0, nu_w = 0;
   for (std::size_t e = 0; e < ne; ++e) {
     Vec2 p[6];
@@ -667,8 +615,8 @@ ExactSection analyze_exact(const Tri6Mesh& mesh_in, const std::vector<ExactMater
       double w = g.w * ep.j;
       area += w;
       EA += w * n_rel[e];
-      Sz += w * n_rel[e] * ep.y;  // integral n y dA
-      Sy += w * n_rel[e] * ep.z;  // integral n z dA
+      Sz += w * n_rel[e] * ep.y;
+      Sy += w * n_rel[e] * ep.z;
       nu_w += w * n_rel[e] * nu_e[e];
     }
   }
@@ -679,10 +627,8 @@ ExactSection analyze_exact(const Tri6Mesh& mesh_in, const std::vector<ExactMater
   s.zc = Sy / EA;
   s.nu_ref = nu_w / EA;
 
-  // Shift to the elastic centroid: every integral below is centroidal.
   for (Vec2& p : s.mesh.nodes) p -= Vec2(s.yc, s.zc);
 
-  // --- pass 1: centroidal second moments ------------------------------------
   for (std::size_t e = 0; e < ne; ++e) {
     Vec2 p[6];
     gather(e, p);
@@ -706,7 +652,6 @@ ExactSection analyze_exact(const Tri6Mesh& mesh_in, const std::vector<ExactMater
     s.zmax = std::max(s.zmax, std::fabs(s.mesh.nodes[b].y()));
   }
 
-  // --- assemble K and the three loads ---------------------------------------
   std::vector<Triplet> trip;
   trip.reserve(ne * 36);
   std::vector<double> f_tors(nn, 0.0), f_psi_y(nn, 0.0), f_psi_z(nn, 0.0);
@@ -720,22 +665,13 @@ ExactSection analyze_exact(const Tri6Mesh& mesh_in, const std::vector<ExactMater
       double w = g.w * ep.j * n_rel[e];
       for (int i = 0; i < 6; ++i)
         for (int j = 0; j < 6; ++j) ke[i][j] += w * (ep.gy[i] * ep.gy[j] + ep.gz[i] * ep.gz[j]);
-      // Torsion: B^T (z, -y).
       for (int i = 0; i < 6; ++i) lt[i] += w * (ep.gy[i] * ep.z - ep.gz[i] * ep.y);
-      // Transverse shear (Gruttmann & Wagner / Pilkey right-hand sides).
       double r = ep.y * ep.y - ep.z * ep.z;
       double q = 2.0 * ep.y * ep.z;
       double dy = s.Iy * r - s.Iyz * q, dz = s.Iyz * r + s.Iy * q;
       double hy = -s.Iyz * r + s.Iz * q, hz = -s.Iz * r - s.Iyz * q;
       double src_y = s.Iy * ep.y - s.Iyz * ep.z;
       double src_z = s.Iz * ep.z - s.Iyz * ep.y;
-      // The nu/2 d term is the per-material compatibility correction; the
-      // source is the equilibrium term div(tau) = n src V / ip2, whose factor
-      // 2 (1 + nu_ref) must match delta_s. A per-element 2 (1 + nu_e) here
-      // (as in sectionproperties) leaves a net load sum_e 2 (1 + nu_e)
-      // integral n src != 0 when nu varies, so the Neumann problem is
-      // inconsistent and the shear areas depend on the pinned node (on ring
-      // order and mirror images, by up to ~20 %). Identical for a common nu.
       double half_nu = 0.5 * nu_e[e], two = 2.0 * (1.0 + s.nu_ref);
       for (int i = 0; i < 6; ++i) {
         ly[i] += w * (half_nu * (ep.gy[i] * dy + ep.gz[i] * dz) + two * g.n[i] * src_y);
@@ -749,7 +685,7 @@ ExactSection analyze_exact(const Tri6Mesh& mesh_in, const std::vector<ExactMater
       f_psi_z[gi] += lz[i];
       for (int j = 0; j < 6; ++j) {
         int gj = s.mesh.tris[e][j];
-        if (gi == 0 || gj == 0) continue;  // pinned DOF
+        if (gi == 0 || gj == 0) continue;
         trip.emplace_back(gi, gj, ke[i][j]);
       }
     }
@@ -780,7 +716,6 @@ ExactSection analyze_exact(const Tri6Mesh& mesh_in, const std::vector<ExactMater
     s.psi_z[i] = sol(static_cast<int>(i), 2);
   }
 
-  // --- recovery -------------------------------------------------------------
   double ip2 = s.Iy * s.Iz - s.Iyz * s.Iyz;
   s.delta_s = 2.0 * (1.0 + s.nu_ref) * ip2;
   require(std::fabs(s.delta_s) > 1e-14 * std::max(std::fabs(ip2), 1.0),
@@ -859,10 +794,6 @@ ExactSection analyze_exact(const ExactInput& in) {
   return analyze_exact(m, mats);
 }
 
-// ===========================================================================
-// Evaluators
-// ===========================================================================
-
 int ExactSection::locate(double y, double z) const {
   Vec2 p(y, z);
   for (std::size_t e = 0; e < mesh.tris.size(); ++e) {
@@ -881,8 +812,6 @@ int ExactSection::locate(double y, double z) const {
 
 namespace {
 
-// Natural coordinates of a point inside element `e` (straight-sided Tri6, so the
-// barycentric coordinates of the corner triangle are the natural ones).
 void natural_of(const ExactSection& s, int e, double y, double z, double& eta, double& xi) {
   const Vec2& a = s.mesh.nodes[s.mesh.tris[e][0]];
   const Vec2& b = s.mesh.nodes[s.mesh.tris[e][1]];
@@ -892,16 +821,11 @@ void natural_of(const ExactSection& s, int e, double y, double z, double& eta, d
   xi = tri_area2(c, a, Vec2(y, z)) / a2;
 }
 
-// Vlasov sectorial coordinate about the shear centre, normalised to zero mean.
-// The finite-element field satisfies grad(omega_fe) ~ (z, -y), i.e. it is the
-// NEGATIVE of the classical sectorial area d(omega) = (y - y_p) dz - (z - z_p) dy
-// used by the thin-wall module, hence the sign flip here. `om_fe` must already
-// carry the zero-mean shift (omega - omega_mean).
 double omega_sc_of(const ExactSection& s, double om_fe, double y, double z) {
   return -(om_fe + s.y_sc * z - s.z_sc * y);
 }
 
-}  // namespace
+}
 
 double ExactSection::omega_sc(int node) const {
   require(node >= 0 && node < static_cast<int>(omega.size()), "section_exact: node out of range");
@@ -911,12 +835,8 @@ double ExactSection::omega_sc(int node) const {
 
 namespace {
 
-// Natural coordinates of the six Tri6 nodes, matching `shape_at`.
 const double kNodeNat[6][2] = {{1, 0}, {0, 1}, {0, 0}, {0.5, 0.5}, {0, 0.5}, {0.5, 0}};
 
-// The action-independent part of the stress kernel at one point of a KNOWN
-// element: position, material, and the interpolated warping / shear
-// potentials and their gradients.
 struct StressBasis {
   double y = 0, z = 0, n_rel = 1, nu_e = 0;
   double om = 0, gy_om = 0, gz_om = 0;
@@ -947,8 +867,6 @@ StressBasis stress_basis(const ExactSection& s, int e, double eta, double xi) {
   return sb;
 }
 
-// The stress kernel on a prepared basis (one basis serves any number of
-// actions: the unit-field sweep evaluates six on it).
 StressState stress_of_basis(const ExactSection& s, const StressBasis& sb, const SectionActions& a) {
   const double y = sb.y, z = sb.z, n_rel = sb.n_rel, nu_e = sb.nu_e;
   const double om = sb.om, gy_om = sb.gy_om, gz_om = sb.gz_om;
@@ -988,14 +906,12 @@ StressState stress_of_basis(const ExactSection& s, const StressBasis& sb, const 
   return st;
 }
 
-// The stress kernel evaluated inside a KNOWN element, so a sweep over the whole
-// mesh never pays for a point location.
 StressState stress_in_element(const ExactSection& s, int e, double eta, double xi,
                               const SectionActions& a) {
   return stress_of_basis(s, stress_basis(s, e, eta, xi), a);
 }
 
-}  // namespace
+}
 
 StressState ExactSection::stress_at(double y, double z, const SectionActions& a) const {
   int e = locate(y, z);
@@ -1107,10 +1023,6 @@ SectionProps ExactSection::props() const {
   return p;
 }
 
-// ===========================================================================
-// Wire-in to Section
-// ===========================================================================
-
 void attach_exact(Section& s, std::shared_ptr<const ExactSection> ex) {
   require(ex != nullptr, "section_exact: null exact result");
   s.exact = ex;
@@ -1136,10 +1048,6 @@ SigmaRange exact_sigma_extremes(const Section& s, const SectionActions& a) {
           "section_exact: section '" + s.name + "' carries no exact backend (call attach_exact)");
   return s.exact->sigma_extremes(a);
 }
-
-// ===========================================================================
-// DXF import
-// ===========================================================================
 
 namespace {
 
@@ -1173,20 +1081,13 @@ struct Loop {
   bool closed = false;
 };
 
-// Sagitta-bounded angular step for polygonising an arc of radius r: the largest
-// dphi with r (1 - cos(dphi/2)) <= tol (tol <= 0 -> relative default 1e-3 r).
 double arc_step(double r, double sagitta_tol) {
   require(std::isfinite(r) && r > 0, "dxf: arc with non-positive radius");
   double tol = sagitta_tol > 0 ? sagitta_tol : 1e-3 * r;
-  tol = std::min(tol, r);  // a sagitta beyond r is geometrically meaningless
+  tol = std::min(tol, r);
   return 2.0 * std::acos(std::max(-1.0, 1.0 - tol / r));
 }
 
-// Expand LWPOLYLINE / POLYLINE bulges (group 42, bulge = tan(theta/4), theta
-// the signed included angle, positive counter-clockwise) into intermediate arc
-// points under the sagitta tolerance. The original vertices are kept verbatim
-// (exact junction nodes, no duplicate at the chord/arc seam); only strictly
-// interior points are inserted.
 std::vector<Vec2> expand_bulges(const std::vector<Vec2>& v, const std::vector<double>& bulge,
                                 bool closed, double sagitta_tol) {
   std::vector<Vec2> out;
@@ -1201,15 +1102,12 @@ std::vector<Vec2> expand_bulges(const std::vector<Vec2>& v, const std::vector<do
             "dxf: bulge on the last vertex of an OPEN polyline has no following vertex");
     const Vec2& p0 = v[i];
     const Vec2& p1 = v[last ? 0 : i + 1];
-    double theta = 4.0 * std::atan(b);  // signed included angle, |theta| < 2 pi
+    double theta = 4.0 * std::atan(b);
     double d = (p1 - p0).norm();
     require(d > 0, "dxf: bulge on a zero-length segment");
     double R = d / (2.0 * std::sin(std::fabs(theta) / 2.0));
-    // Centre: on the chord's mid-normal at apothem R - s (s = |b| d / 2 the
-    // sagitta) — LEFT of the travel direction for a CCW (b > 0) arc, so the
-    // arc itself bulges right of the chord (the convex side).
     Vec2 t = (p1 - p0) / d;
-    Vec2 nrm(-t.y(), t.x());  // left normal
+    Vec2 nrm(-t.y(), t.x());
     double s = std::fabs(b) * d / 2.0;
     Vec2 c = 0.5 * (p0 + p1) + (b > 0 ? 1.0 : -1.0) * (R - s) * nrm;
     double phi0 = std::atan2(p0.y() - c.y(), p0.x() - c.x());
@@ -1222,13 +1120,12 @@ std::vector<Vec2> expand_bulges(const std::vector<Vec2>& v, const std::vector<do
   return out;
 }
 
-}  // namespace
+}
 
 DxfSection import_dxf(const std::string& text, const DxfOptions& opt) {
   double scale = opt.scale;
   require(std::isfinite(scale) && scale > 0, "dxf: scale must be > 0");
   require(std::isfinite(opt.arc_sagitta), "dxf: arc_sagitta must be finite");
-  // --- tokenise into (group code, value) pairs ---
   std::vector<DxfPair> pairs;
   {
     std::istringstream in(text);
@@ -1245,22 +1142,21 @@ DxfSection import_dxf(const std::string& text, const DxfOptions& opt) {
   }
   require(!pairs.empty(), "dxf: empty or non-ASCII DXF stream");
 
-  std::vector<Loop> loops;                      // closed polylines
-  std::vector<std::pair<Vec2, Vec2>> segments;  // loose LINE entities / open chains
+  std::vector<Loop> loops;
+  std::vector<std::pair<Vec2, Vec2>> segments;
 
   enum class Ent { Other, LwPoly, Poly, Vertex, Line, Arc };
   Ent kind = Ent::Other;
   bool in_entities = false, expect_section_name = false;
-  std::vector<Vec2> pts;       // vertices of the entity being read
-  std::vector<double> bulges;  // group-42 bulge per vertex (parallel to pts)
-  int flags = 0;               // code 70 of the polyline being read
+  std::vector<Vec2> pts;
+  std::vector<double> bulges;
+  int flags = 0;
   bool poly_active = false;
   bool have_x = false, have_x1 = false;
   double x = 0, x1 = 0, y1 = 0;
-  double arc_r = 0, arc_a0 = 0, arc_a1 = 0;  // ARC: radius, start/end angle [deg]
+  double arc_r = 0, arc_a0 = 0, arc_a1 = 0;
   bool have_r = false, have_a0 = false, have_a1 = false;
 
-  // Turn the accumulated vertices into a closed loop, or into loose segments.
   auto close_vertices = [&](std::vector<Vec2> v, std::vector<double> bg, int f) {
     if (v.size() < 2) return;
     bool closed = (f & 1) != 0;
@@ -1285,8 +1181,6 @@ DxfSection import_dxf(const std::string& text, const DxfOptions& opt) {
       for (std::size_t i = 1; i < v.size(); ++i) segments.push_back({v[i - 1], v[i]});
     }
   };
-  // Flush a self-contained entity. POLYLINE / VERTEX keep accumulating (their
-  // vertex list and closed flag are only consumed by `finish_polyline`).
   auto finish = [&]() {
     if (kind == Ent::LwPoly) {
       close_vertices(pts, bulges, flags);
@@ -1300,19 +1194,16 @@ DxfSection import_dxf(const std::string& text, const DxfOptions& opt) {
       bulges.clear();
       flags = 0;
     } else if (kind == Ent::Arc) {
-      // ARC: centre (10/20), radius (40), start/end angles 50/51 in degrees,
-      // ALWAYS counter-clockwise from 50 to 51 (DXF convention). Polygonised
-      // under the sagitta tolerance into loose chords, end points exact.
       require(!pts.empty() && have_r && have_a0 && have_a1,
               "dxf: ARC without centre, radius or angles");
       Vec2 c = pts.front();
       double a0 = arc_a0 * kPi / 180.0, a1 = arc_a1 * kPi / 180.0;
       double sweep = a1 - a0;
-      while (sweep <= 0) sweep += 2.0 * kPi;  // CCW; 50 == 51 -> full turn
+      while (sweep <= 0) sweep += 2.0 * kPi;
       int n = std::max(1, static_cast<int>(std::ceil(sweep / arc_step(arc_r, opt.arc_sagitta))));
       Vec2 prev = c + arc_r * Vec2(std::cos(a0), std::sin(a0));
       for (int k = 1; k <= n; ++k) {
-        double phi = k == n ? a1 : a0 + sweep * k / n;  // exact junction at 51
+        double phi = k == n ? a1 : a0 + sweep * k / n;
         Vec2 p = c + arc_r * Vec2(std::cos(phi), std::sin(phi));
         segments.push_back({prev, p});
         prev = p;
@@ -1348,14 +1239,12 @@ DxfSection import_dxf(const std::string& text, const DxfOptions& opt) {
         kind = Ent::Other;
         continue;
       }
-      // the entities of the other sections (the BLOCKS of the dimensions a CAD
-      // package writes: LINEs whose points are never read) are not geometry
       if (!in_entities) {
         kind = Ent::Other;
         continue;
       }
       if (e == "VERTEX") {
-        kind = Ent::Vertex;  // keeps feeding the open POLYLINE's vertex list
+        kind = Ent::Vertex;
         continue;
       }
       if (e == "SEQEND") {
@@ -1363,7 +1252,7 @@ DxfSection import_dxf(const std::string& text, const DxfOptions& opt) {
         kind = Ent::Other;
         continue;
       }
-      finish_polyline();  // an entity that is not a VERTEX ends any open POLYLINE
+      finish_polyline();
       if (e == "LWPOLYLINE") {
         kind = Ent::LwPoly;
       } else if (e == "POLYLINE") {
@@ -1387,13 +1276,9 @@ DxfSection import_dxf(const std::string& text, const DxfOptions& opt) {
     if (kind == Ent::Other) continue;
     switch (p.code) {
       case 70:
-        // The POLYLINE header carries the closed flag; a VERTEX's own code 70 is
-        // a vertex flag and must not overwrite it.
         if (kind != Ent::Vertex) flags = static_cast<int>(dxf_number(p.value, "flags"));
         break;
       case 42: {
-        // Vertex bulge (LWPOLYLINE / POLYLINE VERTEX): the group follows the
-        // vertex's own 10/20 pair and describes the arc STARTING at it.
         double b = dxf_number(p.value, "bulge");
         if (b != 0.0) {
           require((kind == Ent::LwPoly || kind == Ent::Vertex) && !bulges.empty(),
@@ -1444,7 +1329,6 @@ DxfSection import_dxf(const std::string& text, const DxfOptions& opt) {
   finish();
   finish_polyline();
 
-  // --- chain loose segments into closed loops ---
   if (!segments.empty()) {
     double ext = 0;
     for (const auto& s : segments) ext = std::max({ext, s.first.norm(), s.second.norm()});
@@ -1483,7 +1367,6 @@ DxfSection import_dxf(const std::string& text, const DxfOptions& opt) {
   }
 
   require(!loops.empty(), "dxf: no closed LWPOLYLINE / POLYLINE / LINE loop in ENTITIES");
-  // --- classify: largest loop is the outline, the rest are holes ---
   std::size_t big = 0;
   double best = 0;
   for (std::size_t i = 0; i < loops.size(); ++i) {
@@ -1526,7 +1409,7 @@ DxfSection load_dxf(const std::string& path, double scale) {
   return load_dxf(path, opt);
 }
 
-}  // namespace keta
+}
 
 namespace keta {
 
@@ -1534,7 +1417,7 @@ namespace {
 std::vector<Vec2> ring_rect(double y0, double z0, double y1, double z1) {
   return {{y0, z0}, {y1, z0}, {y1, z1}, {y0, z1}};
 }
-}  // namespace
+}
 
 bool energy_shear_areas(const Shape& shape, double nu, double& Avy, double& Avz) {
   require(std::isfinite(nu) && nu > -1 && nu < 0.5, "section: Poisson ratio outside (-1, 0.5)");
@@ -1542,13 +1425,6 @@ bool energy_shear_areas(const Shape& shape, double nu, double& Avy, double& Avz)
   in.materials = {{"m", 1.0, nu}};
   double tmin = 0, ext = 0;
   if (const auto* r = std::get_if<ShapeRect>(&shape)) {
-    // Saint-Venant's flexure of the rectangle in closed form. Shear V along
-    // z (height h, width b): tau = V/2I (h^2/4 - z^2) e_z + curl psi, with
-    // lap psi = c y, psi = 0 on the boundary, c = nu/(1+nu) V/I; the energy
-    // integral gives
-    //   A / (k V^2) U = 6/5 + A c'^2 [h b^5/720 - b^6/(8 pi^5) sum tanh(n pi h/b)/n^5],
-    // c' = c/V, the sum read as zeta(5) less an exponentially small tail.
-    // Shear along y: b and h exchanged.
     auto kz = [&](double b, double h) {
       const double A = b * h, I = b * h * h * h / 12, c = nu / (1 + nu) / I;
       const double zeta5 = 1.0369277551433699263;
@@ -1567,13 +1443,10 @@ bool energy_shear_areas(const Shape& shape, double nu, double& Avy, double& Avz)
     Avy = kz(r->h, r->b);
     return true;
   } else if (const auto* c = std::get_if<ShapeCircle>(&shape)) {
-    // Saint-Venant flexure energy of a solid circle, closed form
     const double A = kPi * c->d * c->d / 4;
     Avy = Avz = A * 6 * (1 + nu) * (1 + nu) / (7 + 14 * nu + 8 * nu * nu);
     return true;
   } else if (const auto* t = std::get_if<ShapeTube>(&shape)) {
-    // and of a thick tube, m = r_in / r_out:
-    //   k = 6 (1+nu)^2 (1+m^2)^2 / [(7+14nu+8nu^2)(1+m^2)^2 + 4(5+10nu+4nu^2) m^2]
     const double ro = t->d / 2, ri = ro - t->t, m = ri / ro, q = (1 + m * m) * (1 + m * m);
     const double A = kPi * (ro * ro - ri * ri);
     Avy = Avz = A * 6 * (1 + nu) * (1 + nu) * q /
@@ -1581,7 +1454,6 @@ bool energy_shear_areas(const Shape& shape, double nu, double& Avy, double& Avz)
     return true;
   } else if (const auto* s = std::get_if<ShapeI>(&shape)) {
     const double h = s->h, b = s->b, tw = s->tw, tf = s->tf, rr = s->r;
-    // outline with the four root fillets (quarter circles, 16 chords each)
     std::vector<Vec2> o;
     auto fillet = [&](double cy, double cz, double a0, double a1) {
       for (int k = 0; k <= 16; ++k) {
@@ -1636,13 +1508,11 @@ bool energy_shear_areas(const Shape& shape, double nu, double& Avy, double& Avz)
       in.holes.push_back(r);
     }
     ext = std::max(ymax - ymin, zmax - zmin);
-    tmin = 0;  // walls unknown: the mesher checks the resolution
+    tmin = 0;
   } else {
     return false;
   }
   in.target_h = tmin > 0 ? std::min(ext / 40, tmin / 4) : ext / 40;
-  // no closed form for these shapes: the warping solve, once per geometry
-  // and Poisson ratio
   static std::mutex mu;
   static std::map<std::vector<double>, std::pair<double, double>> cache;
   std::vector<double> key{nu, static_cast<double>(shape.index())};
@@ -1666,4 +1536,4 @@ bool energy_shear_areas(const Shape& shape, double nu, double& Avy, double& Avz)
   return true;
 }
 
-}  // namespace keta
+}

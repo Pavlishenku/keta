@@ -7,11 +7,10 @@ namespace keta {
 
 namespace {
 struct Pt {
-  double x, y, v, d;  // position, value, driver
+  double x, y, v, d;
 };
 using Poly = std::vector<Pt>;
 
-// keep the part of the polygon where f(p) >= 0 (f linear along edges)
 template <class F>
 Poly clip(const Poly& in, F f) {
   Poly out;
@@ -29,7 +28,7 @@ Poly clip(const Poly& in, F f) {
   return out;
 }
 
-double integrate(const Poly& p) {  // value linear over the polygon: fan of triangles
+double integrate(const Poly& p) {
   double s = 0;
   for (std::size_t i = 1; i + 1 < p.size(); ++i) {
     const Pt &a = p[0], &b = p[i], &c = p[i + 1];
@@ -45,12 +44,10 @@ double rank_Q(int r, const Lm1Factors& f) {
 }
 double rank_q(int r, const Lm1Factors& f) { return r == 1 ? f.aq1 * 9.0e3 : f.aq_other * 2.5e3; }
 
-// the tandem's effect (unit axle load, two wheels of 1/2) at first axle x,
-// lane centre yc
 double tandem(const InfluenceSurface& s, double x, double yc) {
   return 0.5 * (s.at(x, yc - 1) + s.at(x, yc + 1) + s.at(x + 1.2, yc - 1) + s.at(x + 1.2, yc + 1));
 }
-}  // namespace
+}
 
 double surface_integral_where(const InfluenceSurface& value, const InfluenceSurface& driver, int sign, double x0,
                               double x1, double y0, double y1) {
@@ -78,7 +75,7 @@ double surface_integral_where(const InfluenceSurface& value, const InfluenceSurf
         if (sign != 0) p = clip(p, [&](const Pt& q) { return sign * q.d; });
         if (p.size() >= 3) cell += integrate(p);
       }
-      total += 0.5 * cell;  // the two diagonal splittings averaged
+      total += 0.5 * cell;
     }
   }
   return total;
@@ -96,7 +93,6 @@ Lm1SurfaceResult lm1_surface_extreme(const InfluenceSurface& s0, const Lm1Surfac
   const int n = o.n_lanes > 0 ? o.n_lanes : en_lane_division(W).n_lanes;
   require(n >= 1 && n * w <= W + 1e-9, "LM1 surface: the lanes do not fit the carriageway");
   const double w_lane = o.n_lanes > 0 ? w : (en_lane_division(W).lane_width > 0 ? en_lane_division(W).lane_width : w);
-  // lane edges searched: the step, and every breakpoint of the effects
   std::vector<double> Y;
   for (double y = o.y0; y <= o.y1 - w_lane + 1e-12; y += o.step_y) Y.push_back(y);
   Y.push_back(o.y1 - w_lane);
@@ -106,7 +102,6 @@ Lm1SurfaceResult lm1_surface_extreme(const InfluenceSurface& s0, const Lm1Surfac
   Y.erase(std::remove_if(Y.begin(), Y.end(), [&](double y) { return y < o.y0 - 1e-12 || y > o.y1 - w_lane + 1e-12; }),
           Y.end());
   Y.erase(std::unique(Y.begin(), Y.end(), [](double a, double b) { return std::fabs(a - b) < 1e-9; }), Y.end());
-  // per lane position: the tandem's best place and value, the strip's favourable integral
   std::vector<double> X;
   for (double xg : s.x)
     for (double c : {xg, xg - 1.2}) X.push_back(c);
@@ -114,7 +109,7 @@ Lm1SurfaceResult lm1_surface_extreme(const InfluenceSurface& s0, const Lm1Surfac
   X.push_back(xb - 1.2);
   for (const auto& bx : o.exclude) {
     require(bx[1] > bx[0] && bx[3] > bx[2], "LM1 surface: an exclusion box needs x0 < x1, y0 < y1");
-    for (double c : {bx[0] - 1.2, bx[1]}) X.push_back(c);  // the admissible intervals' ends
+    for (double c : {bx[0] - 1.2, bx[1]}) X.push_back(c);
     for (double c : {bx[2] - w_lane, bx[3], bx[2] - w_lane / 2 - 1, bx[3] - w_lane / 2 + 1}) Y.push_back(c);
   }
   std::sort(Y.begin(), Y.end());
@@ -122,7 +117,6 @@ Lm1SurfaceResult lm1_surface_extreme(const InfluenceSurface& s0, const Lm1Surfac
           Y.end());
   Y.erase(std::unique(Y.begin(), Y.end(), [](double a, double b) { return std::fabs(a - b) < 1e-9; }), Y.end());
   X.erase(std::remove_if(X.begin(), X.end(), [&](double x) { return x < xa - 1e-12 || x > xb - 1.2 + 1e-12; }), X.end());
-  // a tandem (axles x, x + 1.2, wheels yc -+ 1) touching an exclusion box
   auto blocked = [&](double x, double yc) {
     for (const auto& bx : o.exclude)
       if (x < bx[1] && x + 1.2 > bx[0] && yc - 1 < bx[3] && yc + 1 > bx[2]) return true;
@@ -154,7 +148,6 @@ Lm1SurfaceResult lm1_surface_extreme(const InfluenceSurface& s0, const Lm1Surfac
   auto gain = [&](int r, std::size_t k) {
     return rank_Q(r, o.factors) * std::max(T[k], 0.0) + (rank_q(r, o.factors) - qrem) * U[k];
   };
-  // the other n - nr lanes must still fit in the gaps
   auto fits = [&](const std::vector<double>& starts) {
     std::vector<double> e = starts;
     std::sort(e.begin(), e.end());
@@ -227,7 +220,6 @@ double lm1_surface_value(const InfluenceSurface& target, const InfluenceSurface&
   const double w_lane = o.n_lanes > 0 ? o.lane_width
                                       : (en_lane_division(W).lane_width > 0 ? en_lane_division(W).lane_width : o.lane_width);
   const double qrem = o.factors.aq_other * 2.5e3;
-  // the UDL zones: where the driver is unfavourable, outside the exclusion boxes
   auto zone = [&](double ya, double yb) {
     double z = surface_integral_where(target, driver, sg, xa, xb, ya, yb);
     for (const auto& bx : o.exclude)
@@ -243,4 +235,4 @@ double lm1_surface_value(const InfluenceSurface& target, const InfluenceSurface&
   return v;
 }
 
-}  // namespace keta
+}
