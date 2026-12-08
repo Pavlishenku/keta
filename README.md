@@ -13,8 +13,7 @@ C++20 et piloté depuis Python.
 pip install keta
 ```
 
-Roues pour Linux et Windows, Python 3.11 à 3.14. Depuis les sources (compilateur C++20 et
-CMake 3.20 ou plus) : `pip install .`
+Depuis les sources (compilateur C++20, CMake 3.20 ou plus) : `pip install .`
 
 ## Exemple
 
@@ -30,12 +29,9 @@ q = m.cases.add("q", "variable")
 q.udl(poutre, wz=-20e3)                          # 20 kN/m
 
 s = m.analyze()[q]
-print(s.forces(poutre).at(xi=0.5))               # mi-portée : My = qL²/8 = 250 kN·m
-print(s.displacement(b))                         # ux uy uz rx ry rz
+print(s.forces(poutre).at(xi=0.5))               # efforts à mi-portée
+print(s.displacement(b))                         # déplacements du nœud b
 ```
-
-La version 2.0 change l'écriture des scripts de la 1.0, pas leurs résultats : l'annexe « Passer
-de la 1.0 à la 2.0 » du manuel donne la correspondance.
 
 ## Interface graphique
 
@@ -48,9 +44,8 @@ https://pavlishenku.github.io/keta
 
 ## Avertissement
 
-keta est un outil d'aide au calcul, fourni « tel quel », sans garantie d'aucune sorte. Ses
-résultats doivent être vérifiés par un ingénieur qualifié, par un calcul indépendant, avant toute
-utilisation dans une étude, une justification ou une construction.
+keta est un outil d'aide au calcul, fourni « tel quel », sans garantie. Ses résultats sont à
+vérifier par un calcul indépendant avant toute utilisation.
 
 ## Licence
 
