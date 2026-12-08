@@ -13,17 +13,8 @@ C++20 et piloté depuis Python.
 pip install keta
 ```
 
-Depuis les sources (compilateur C++20 et CMake 3.20 ou plus) : `pip install .`
-
-### Interface graphique (Windows)
-
-keta graphique est l'interface graphique de keta : on y décrit un modèle, on lance les calculs du
-noyau et on en lit les résultats à l'écran, ou on décrit la structure par un graphe paramétrique.
-Elle est fournie pour Windows 10 et 11 (64 bits) sous forme portable, sans installation, par
-l'archive `dist/keta_graphique-0.9.0-windows-x64.zip` : la décompresser, puis lancer
-`keta_graphique.bat`. Son manuel, `docs/keta_graphique_manuel.pdf`, figure aussi dans l'archive.
-L'application n'est pas signée : Windows SmartScreen peut demander une confirmation
-(« Informations complémentaires », puis « Exécuter quand même »).
+Roues pour Linux et Windows, Python 3.11 à 3.14. Depuis les sources (compilateur C++20 et
+CMake 3.20 ou plus) : `pip install .`
 
 ## Exemple
 
@@ -31,37 +22,35 @@ L'application n'est pas signée : Windows SmartScreen peut demander une confirma
 import keta
 
 m = keta.Model()
-a, b = m.add_node(0, 0, 0), m.add_node(10, 0, 0)
-poutre = m.add_beam(a, b, m.add_section("IPE400"), m.steel())
-m.add_support(a, dx=True, dy=True, dz=True, rx=True, rz=True)
-m.add_support(b, dy=True, dz=True, rz=True)
-m.add_udl(poutre, wz=-20e3)                      # 20 kN/m
+a, b = m.nodes.add(0, 0, 0), m.nodes.add(10, 0, 0)
+poutre = m.bars.add(a, b, section=m.sections.catalog("IPE400"), material=m.materials.steel())
+m.supports.add(a, block="dx dy dz rx rz")
+m.supports.add(b, block="dy dz rz")
+q = m.cases.add("q", "variable")
+q.udl(poutre, wz=-20e3)                          # 20 kN/m
 
-cas = m.analyze().case(1)
-print(cas.bar_forces(poutre)[5])                 # efforts à mi-portée
-print(cas.displacement(b))                       # (dx, dy, dz, rx, ry, rz)
+s = m.analyze()[q]
+print(s.forces(poutre).at(xi=0.5))               # mi-portée : My = qL²/8 = 250 kN·m
+print(s.displacement(b))                         # ux uy uz rx ry rz
 ```
+
+La version 2.0 change l'écriture des scripts de la 1.0, pas leurs résultats : l'annexe « Passer
+de la 1.0 à la 2.0 » du manuel donne la correspondance.
+
+## Interface graphique
+
+Windows 10 et 11 (64 bits) : décompresser `dist/keta_graphique-0.9.0-windows-x64.zip` et lancer
+`keta_graphique.bat`.
 
 ## Documentation
 
-| | Français | English |
-|---|---|---|
-| Manuel d'utilisation de l'API Python / Python API user manual | `docs/keta_manuel_python.pdf` | `docs/keta_python_manual.pdf` |
-| Principes de calcul / Calculation principles | `docs/keta_principes_de_calcul.pdf` | `docs/keta_calculation_principles.pdf` |
-| Manuel de l'interface graphique / Graphical interface manual | `docs/keta_graphique_manuel.pdf` | — |
-
-Les exemples des manuels, avec leurs sorties, sont dans `examples/manuel` et `examples/manual`.
-Les mêmes documents existent en HTML dans `site/`, en texte intégral dans `llms-full.txt` (index :
-`llms.txt`), et sont accessibles par un serveur MCP de documentation (`pip install "keta[mcp]"`, puis `keta-mcp`).
+https://pavlishenku.github.io/keta
 
 ## Avertissement
 
-keta est un outil d'aide au calcul. Il est fourni « tel quel », sans garantie d'aucune sorte,
-expresse ou implicite, notamment d'exactitude des résultats ou d'adéquation à un usage particulier.
-Les résultats ne dispensent pas d'un contrôle par un ingénieur qualifié : ils doivent être vérifiés
-par un calcul indépendant avant toute utilisation dans une étude, une justification ou une
-construction. L'auteur ne saurait être tenu responsable d'un dommage résultant de l'utilisation du
-logiciel ou de ses résultats.
+keta est un outil d'aide au calcul, fourni « tel quel », sans garantie d'aucune sorte. Ses
+résultats doivent être vérifiés par un ingénieur qualifié, par un calcul indépendant, avant toute
+utilisation dans une étude, une justification ou une construction.
 
 ## Licence
 

@@ -20,7 +20,7 @@ namespace {
 
 int usage() {
   std::printf(
-      "keta 2.0.0 — bar-structure analysis kernel\n"
+      "keta 2.0.1 — bar-structure analysis kernel\n"
       "usage:\n"
       "  keta run <model.json> [--out results.json] [--stations N]\n"
       "  keta legacy <deck> [--gravity G] [--out model.json] [--run]\n"

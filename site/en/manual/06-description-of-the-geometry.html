@@ -78,36 +78,44 @@ hinge (three translations restrained, rotations free), <code>roller</code> a sup
 named components free (<code>free='dx ry'</code>: bearing sliding along X, free to rotate about Y).
 <code>add</code> restrains the chosen components, expressed in the global axes. The support of a
 node is read back by <code>m.supports[node]</code> (<code>blocked</code>, <code>springs</code>).</p>
-<figure style="width:100%"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 170" width="160mm" font-family="Source Sans 3, DejaVu Sans, sans-serif" font-size="11">
+<figure style="width:100%"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 170" width="160mm" font-family="Source Sans 3, DejaVu Sans, sans-serif" font-size="11">
   <g stroke="#111" stroke-width="1.6" fill="none">
     <!-- encastrement -->
+    <g transform="translate(10,0)">
     <line x1="40" y1="70" x2="120" y2="70" stroke-width="5" stroke="#555"/>
     <line x1="40" y1="45" x2="40" y2="95"/>
     <path d="M40 50 l-10 8 M40 62 l-10 8 M40 74 l-10 8 M40 86 l-10 8"/>
+    </g>
     <!-- articulation -->
+    <g transform="translate(40,0)">
     <line x1="190" y1="60" x2="270" y2="60" stroke-width="5" stroke="#555"/>
     <polygon points="200,60 186,86 214,86" fill="#fff"/>
     <line x1="180" y1="90" x2="220" y2="90"/>
     <path d="M184 90 l-6 8 M194 90 l-6 8 M204 90 l-6 8 M214 90 l-6 8"/>
+    </g>
     <!-- appui glissant -->
+    <g transform="translate(70,0)">
     <line x1="340" y1="60" x2="420" y2="60" stroke-width="5" stroke="#555"/>
     <polygon points="350,60 336,82 364,82" fill="#fff"/>
     <circle cx="342" cy="88" r="5" fill="#fff"/><circle cx="358" cy="88" r="5" fill="#fff"/>
     <line x1="330" y1="95" x2="370" y2="95"/>
+    </g>
     <!-- appui élastique -->
+    <g transform="translate(90,0)">
     <line x1="500" y1="50" x2="580" y2="50" stroke-width="5" stroke="#555"/>
     <path d="M510 50 v8 l-8 4 l16 6 l-16 6 l16 6 l-16 6 l8 4 v8"/>
     <line x1="494" y1="98" x2="526" y2="98"/>
+    </g>
   </g>
   <g fill="#111" text-anchor="middle">
-    <text x="80" y="125" font-weight="600">m.fix(n)</text>
-    <text x="80" y="141" fill="#555">six DOFs fixed</text>
-    <text x="230" y="125" font-weight="600">m.pin(n)</text>
-    <text x="230" y="141" fill="#555">translations fixed</text>
-    <text x="380" y="125" font-weight="600">m.add_support(n, dz=True)</text>
-    <text x="380" y="141" fill="#555">chosen components</text>
-    <text x="540" y="125" font-weight="600">m.add_support(n, kz=k)</text>
-    <text x="540" y="141" fill="#555">spring on a free DOF</text>
+    <text x="90" y="125" font-weight="600">m.supports.fix(n)</text>
+    <text x="90" y="141" fill="#555">six DOFs fixed</text>
+    <text x="270" y="125" font-weight="600">m.supports.pin(n)</text>
+    <text x="270" y="141" fill="#555">translations fixed</text>
+    <text x="450" y="125" font-weight="600">m.supports.add(n, block='dz')</text>
+    <text x="450" y="141" fill="#555">chosen components</text>
+    <text x="630" y="125" font-weight="600">m.supports.add(n, springs=…)</text>
+    <text x="630" y="141" fill="#555">spring on a free DOF</text>
   </g>
 </svg>
 <figcaption><b>Figure 6.1</b> — Types of supports</figcaption></figure>

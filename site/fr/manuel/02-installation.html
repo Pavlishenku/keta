@@ -18,7 +18,7 @@ Il est conseillé de travailler dans un environnement virtuel propre au projet :
 <pre class="court">python -m venv .venv
 .venv\Scripts\activate            (Windows)
 source .venv/bin/activate         (Linux, macOS)
-pip install keta-2.0.0-cp313-cp313-win_amd64.whl</pre>
+pip install keta-2.0.1-cp313-cp313-win_amd64.whl</pre>
 <p>Le nom du fichier indique la version de Python (<code>cp313</code> : Python 3.13) et la
 plateforme (<code>win_amd64</code>, <code>manylinux</code>, <code>macosx</code>). Des roues sont produites
 pour Linux et pour Windows à chaque version publiée ; sur un autre système, ou pour une autre
@@ -28,7 +28,7 @@ version de Python, <code>pip</code> compile l'archive source (paragraphe suivant
 dépôt ; il télécharge CMake et Ninja s'il le faut. Il suffit d'un compilateur C++20 : sous Windows,
 les « Build Tools » de Visual Studio 2022 (charge de travail « Développement Desktop en C++ ») ; sous
 Linux, GCC 13 ou plus récent.</p>
-<pre class="court">pip install keta-2.0.0.tar.gz        (archive source)
+<pre class="court">pip install keta-2.0.1.tar.gz        (archive source)
 pip install .                       (à la racine du dépôt)</pre>
 <p>La compilation complète du noyau demande de dix à vingt minutes.</p>
 
