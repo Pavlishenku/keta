@@ -1307,8 +1307,8 @@ def import_dxf(text: str, scale: float = ..., arc_sagitta: float = ..., is_path:
     """Outline of a section drawn in a DXF text (ASCII; closed LWPOLYLINE / POLYLINE with their arcs, CIRCLE), or in the file `text` when is_path: the largest closed contour is the outer boundary, the others its openings. scale converts the drawing unit to metres (1e-3 for millimetres); arc_sagitta is the largest chord-to-arc distance of the polygonised arcs in drawing units (0: one thousandth of each radius). Returns dict(outer, holes), counter-clockwise, ready for section_polygon and add_section_polygon."""
     ...
 
-def import_legacy(text: str, gravity: float = ..., is_path: bool = ..., *, pas_conv: bool = ..., fluage_legacy: bool = ..., pertes_legacy: bool = ..., spectre_legacy: bool = ..., cables_legacy: bool = ..., feu_legacy: bool = ..., threads: int = ..., write_files: bool = ...) -> tuple[Any, ...]:
-    """Runs a legacy deck (text, or a file path with is_path=True; LIRE resolved next to it) and returns (Model, info): the model with every CHARG as a load case and every COMB as a combination, info = dict(title, warnings, exec_requested, exec_modal, exec_buckling, etude_pas). gravity scales POIDS PROPRE. The other keywords are the options of `keta session` (--pas-conv, --fluage-legacy, --pertes-legacy, --spectre-legacy, --cables-legacy, --feu-legacy, --threads); write_files=False: the SORTIE text, ENREGISTRER and DESS SAUV write no file. Files are read and written in latin-1."""
+def import_legacy(text: str, gravity: float = ..., is_path: bool = ..., *, pas_conv: bool = ..., fluage_legacy: bool = ..., pertes_legacy: bool = ..., spectre_legacy: bool = ..., cables_legacy: bool = ..., feu_legacy: bool = ..., fin_barre_legacy: bool = ..., threads: int = ..., write_files: bool = ...) -> tuple[Any, ...]:
+    """Runs a legacy deck (text, or a file path with is_path=True; LIRE resolved next to it) and returns (Model, info): the model with every CHARG as a load case and every COMB as a combination, info = dict(title, warnings, exec_requested, exec_modal, exec_buckling, etude_pas). gravity scales POIDS PROPRE. The other keywords are the options of `keta session` (--pas-conv, --fluage-legacy, --pertes-legacy, --spectre-legacy, --cables-legacy, --feu-legacy, --fin-barre-legacy, --threads); write_files=False: the SORTIE text, ENREGISTRER and DESS SAUV write no file. Files are read and written in latin-1."""
     ...
 
 def intensity_udl_extreme(line: InfluenceLine, density: Callable[..., Any], sign: int = ...) -> tuple[Any, ...]:
@@ -1457,7 +1457,7 @@ def results_info(path: str) -> dict[Any, Any]:
     """Header of a result store written by Results.save: dict(schema_version, generator, note, sign_convention, cases, combinations)."""
     ...
 
-def run_legacy(text: str, legacy_edition: bool = ..., gravity: float = ..., *, pas_conv: bool = ..., fluage_legacy: bool = ..., pertes_legacy: bool = ..., spectre_legacy: bool = ..., cables_legacy: bool = ..., feu_legacy: bool = ..., threads: int = ..., write_files: bool = ...) -> str:
+def run_legacy(text: str, legacy_edition: bool = ..., gravity: float = ..., *, pas_conv: bool = ..., fluage_legacy: bool = ..., pertes_legacy: bool = ..., spectre_legacy: bool = ..., cables_legacy: bool = ..., feu_legacy: bool = ..., fin_barre_legacy: bool = ..., threads: int = ..., write_files: bool = ...) -> str:
     """Runs a legacy deck and returns its console listing (RESU, GET, LISTER ...); legacy_edition prints the tables in the legacy layout and sign conventions. The other keywords are the options of `keta session`; write_files=False: the SORTIE text joins the listing and no file is written. SORTIE files are written in latin-1, LIRE files read in latin-1 unless they are UTF-8."""
     ...
 

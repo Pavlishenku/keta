@@ -763,6 +763,12 @@ const DeckSpan* span_at(const std::vector<DeckSpan>& sp, double s) {
   return nullptr;
 }
 
+const DeckSpan* span_of_station(const std::vector<DeckSpan>& sp, const PathStation& st) {
+  for (const DeckSpan& d : sp)
+    if (d.bar == st.bar && st.s >= d.s0 - 1e-9 && st.s <= d.s0 + d.L + 1e-9) return &d;
+  return span_at(sp, st.s);
+}
+
 Vec3 path_tangent(const Model& m, const DeckSpan& d) {
   const Bar& b = m.bar(d.bar);
   Vec3 t = m.node(b.nj).x - m.node(b.ni).x;
@@ -816,14 +822,15 @@ void add_udl(const Model& m, const std::vector<DeckSpan>& sp, double s0, double 
 
 namespace {
 
-std::vector<InfluenceLine> il_batch_exact(const Model& model, const LoadPath& path,
-                                          const std::vector<Vec3>& station_dir,
-                                          const std::vector<ResponseKind>& responses,
-                                          const std::vector<Vec3>* torque_dir,
-                                          std::vector<InfluenceLine>* out_torque, bool& ok) {
-  ok = false;
+using IlChunkFn = std::function<void(std::size_t first, std::vector<InfluenceLine>& lines,
+                                     std::vector<InfluenceLine>* torque)>;
+bool il_batch_exact_chunks(const Model& model, const LoadPath& path,
+                           const std::vector<Vec3>& station_dir,
+                           const std::vector<ResponseKind>& responses,
+                           const std::vector<Vec3>* torque_dir, const std::vector<std::size_t>& cuts,
+                           const IlChunkFn& consume) {
   const std::size_t ns = path.stations.size();
-  if (ns < 2 || station_dir.size() != ns) return {};
+  if (ns < 2 || station_dir.size() != ns) return false;
   struct Run {
     Id bar;
     std::size_t k0, k1;
@@ -837,15 +844,15 @@ std::vector<InfluenceLine> il_batch_exact(const Model& model, const LoadPath& pa
     if (b.s > a.s) runs.push_back({a.bar, k, j, a.s, b.s, a.x_local, b.x_local});
     k = j + 1;
   }
-  if (runs.empty()) return {};
+  if (runs.empty()) return false;
   for (std::size_t r = 0; r + 1 < runs.size(); ++r)
-    if (std::fabs(runs[r + 1].s0 - runs[r].s1) > 1e-9 * std::max(1.0, path.length)) return {};
+    if (std::fabs(runs[r + 1].s0 - runs[r].s1) > 1e-9 * std::max(1.0, path.length)) return false;
   for (const Run& r : runs) {
     const Bar& b = model.bar(r.bar);
-    if (b.kind != BarKind::Frame || model.tapered_of(b.id) || b.soil.any()) return {};
+    if (b.kind != BarKind::Frame || model.tapered_of(b.id) || b.soil.any()) return false;
     for (std::size_t k = r.k0; k <= r.k1; ++k) {
-      if ((station_dir[k] - station_dir[r.k0]).lpNorm<Eigen::Infinity>() > 1e-12) return {};
-      if (torque_dir && ((*torque_dir)[k] - (*torque_dir)[r.k0]).lpNorm<Eigen::Infinity>() > 1e-12) return {};
+      if ((station_dir[k] - station_dir[r.k0]).lpNorm<Eigen::Infinity>() > 1e-12) return false;
+      if (torque_dir && ((*torque_dir)[k] - (*torque_dir)[r.k0]).lpNorm<Eigen::Infinity>() > 1e-12) return false;
     }
   }
   std::vector<char> run_join(runs.size(), 0);
@@ -917,7 +924,26 @@ std::vector<InfluenceLine> il_batch_exact(const Model& model, const LoadPath& pa
   auto peval = [](const Eigen::Vector4d& c, double t) { return c(0) + t * (c(1) + t * (c(2) + t * c(3))); };
   auto pder = [](const Eigen::Vector4d& c, double t) { return c(1) + t * (2 * c(2) + t * 3 * c(3)); };
 
-  auto sweep = [&](const std::vector<Vec3>& field, bool moment) {
+  std::vector<int> need;
+  std::vector<int> col_of(static_cast<std::size_t>(dm.n_free), -1);
+  for (const auto& gj : grad)
+    for (const auto& [fi, gv] : gj) {
+      (void)gv;
+      if (col_of[static_cast<std::size_t>(fi)] < 0) {
+        col_of[static_cast<std::size_t>(fi)] = static_cast<int>(need.size());
+        need.push_back(fi);
+      }
+    }
+  constexpr std::size_t kProbeBlock = 64;
+  struct SweepState {
+    bool ready = false;
+    MatX UT;
+    std::map<std::size_t, CaseLoads> probe_cl;
+    std::map<std::pair<Id, double>, CaseLoads> split_cl;
+  };
+  SweepState states[2];
+  auto sweep = [&](const std::vector<Vec3>& field, bool moment, std::size_t j0, std::size_t j1) {
+    SweepState& S = states[moment ? 1 : 0];
     auto unit_case = [&](Id bar, double x, const Vec3& d) {
       LoadCase lc;
       lc.id = 1;
@@ -926,30 +952,52 @@ std::vector<InfluenceLine> il_batch_exact(const Model& model, const LoadPath& pa
       return lower_case(model, asm_, lc);
     };
     const std::size_t nr = runs.size(), np = 4 * nr;
-    MatX rhs(dm.n_free, static_cast<Eigen::Index>(np));
-    std::vector<CaseLoads> pcl;
-    pcl.reserve(np);
-    for (std::size_t r = 0; r < nr; ++r)
-      for (int q = 0; q < 4; ++q) {
-        const Run& R = runs[r];
-        const double x = R.x0 + tq[q] * (R.x1 - R.x0);
-        pcl.push_back(unit_case(R.bar, x, field[R.k0]));
-        rhs.col(static_cast<Eigen::Index>(4 * r + static_cast<std::size_t>(q))) = pcl.back().rhs;
+    auto probe_x = [&](std::size_t r, int q) { return runs[r].x0 + tq[q] * (runs[r].x1 - runs[r].x0); };
+    if (!S.ready) {
+      S.UT.resize(static_cast<Eigen::Index>(np), static_cast<Eigen::Index>(need.size()));
+      for (std::size_t p0 = 0; p0 < np; p0 += kProbeBlock) {
+        const std::size_t nb = std::min(kProbeBlock, np - p0);
+        MatX rhs(dm.n_free, static_cast<Eigen::Index>(nb));
+        for (std::size_t c = 0; c < nb; ++c) {
+          const std::size_t p = p0 + c, r = p / 4;
+          const int q = static_cast<int>(p % 4);
+          rhs.col(static_cast<Eigen::Index>(c)) = unit_case(runs[r].bar, probe_x(r, q), field[runs[r].k0]).rhs;
+        }
+        const MatX U = fac.solve(rhs);
+        for (std::size_t k = 0; k < need.size(); ++k)
+          for (std::size_t c = 0; c < nb; ++c)
+            S.UT(static_cast<Eigen::Index>(p0 + c), static_cast<Eigen::Index>(k)) =
+                U(need[k], static_cast<Eigen::Index>(c));
       }
-    const MatX U = fac.solve(rhs);
-    const MatX UT = U.transpose();
-    std::map<std::pair<Id, double>, CaseLoads> split_cl;
-    auto split_case = [&](Id bar, double x, const Vec3& d) -> const CaseLoads& {
-      auto it = split_cl.find({bar, x});
-      if (it == split_cl.end()) it = split_cl.emplace(std::make_pair(bar, x), unit_case(bar, x, d)).first;
+      S.ready = true;
+    }
+    const MatX& UT = S.UT;
+    constexpr std::size_t kCaseCache = 64;
+    std::map<std::size_t, CaseLoads>& probe_cl = S.probe_cl;
+    auto probe_case = [&](std::size_t r, int q) -> const CaseLoads& {
+      const std::size_t key = 4 * r + static_cast<std::size_t>(q);
+      auto it = probe_cl.find(key);
+      if (it == probe_cl.end()) {
+        if (probe_cl.size() >= kCaseCache) probe_cl.clear();
+        it = probe_cl.emplace(key, unit_case(runs[r].bar, probe_x(r, q), field[runs[r].k0])).first;
+      }
       return it->second;
     };
-    std::vector<InfluenceLine> res(responses.size());
+    std::map<std::pair<Id, double>, CaseLoads>& split_cl = S.split_cl;
+    auto split_case = [&](Id bar, double x, const Vec3& d) -> const CaseLoads& {
+      auto it = split_cl.find({bar, x});
+      if (it == split_cl.end()) {
+        if (split_cl.size() >= kCaseCache) split_cl.clear();
+        it = split_cl.emplace(std::make_pair(bar, x), unit_case(bar, x, d)).first;
+      }
+      return it->second;
+    };
+    std::vector<InfluenceLine> res(j1 - j0);
     std::vector<double> g(np);
-    for (std::size_t j = 0; j < responses.size(); ++j) {
+    for (std::size_t j = j0; j < j1; ++j) {
       std::fill(g.begin(), g.end(), 0.0);
       for (const auto& [fi, gv] : grad[j]) {
-        const double* col = UT.col(fi).data();
+        const double* col = UT.col(col_of[static_cast<std::size_t>(fi)]).data();
         for (std::size_t p = 0; p < np; ++p) g[p] += gv * col[p];
       }
       const ResponseKind& rk = responses[j];
@@ -985,7 +1033,7 @@ std::vector<InfluenceLine> il_batch_exact(const Model& model, const LoadPath& pa
           for (int q = 0; q < 4; ++q) {
             v[q] = gv4[q];
             if (local) {
-              const CaseLoads& cl = pcl[4 * r + static_cast<std::size_t>(q)];
+              const CaseLoads& cl = probe_case(r, q);
               if (rk.what == ResponseKind::What::BarDisplacement) {
                 std::vector<double> dv;
                 std::vector<const ResponseKind*> one{&rk};
@@ -1053,7 +1101,7 @@ std::vector<InfluenceLine> il_batch_exact(const Model& model, const LoadPath& pa
               A.u1 = 1 - 1e-7 * Ls / (A.sb - A.sa);
           }
       }
-      InfluenceLine& il = res[j];
+      InfluenceLine& il = res[j - j0];
       for (std::size_t q = 0; q < pieces.size(); ++q) {
         const Piece& P = pieces[q];
         const double h = P.sb - P.sa;
@@ -1078,26 +1126,44 @@ std::vector<InfluenceLine> il_batch_exact(const Model& model, const LoadPath& pa
     }
     return res;
   };
-  std::vector<InfluenceLine> out = sweep(station_dir, false);
-  if (torque_dir && out_torque) *out_torque = sweep(*torque_dir, true);
-  ok = true;
+  std::vector<std::size_t> ends = cuts;
+  if (ends.empty() || ends.back() != responses.size()) ends.push_back(responses.size());
+  std::size_t j0 = 0;
+  for (std::size_t j1 : ends) {
+    if (j1 <= j0) continue;
+    std::vector<InfluenceLine> lines = sweep(station_dir, false, j0, j1);
+    std::vector<InfluenceLine> torque;
+    if (torque_dir) torque = sweep(*torque_dir, true, j0, j1);
+    consume(j0, lines, torque_dir ? &torque : nullptr);
+    j0 = j1;
+  }
+  return true;
+}
+
+std::vector<InfluenceLine> il_batch_exact(const Model& model, const LoadPath& path,
+                                          const std::vector<Vec3>& station_dir,
+                                          const std::vector<ResponseKind>& responses,
+                                          const std::vector<Vec3>* torque_dir,
+                                          std::vector<InfluenceLine>* out_torque, bool& ok) {
+  std::vector<InfluenceLine> out;
+  ok = il_batch_exact_chunks(
+      model, path, station_dir, responses, out_torque ? torque_dir : nullptr, {},
+      [&](std::size_t, std::vector<InfluenceLine>& lines, std::vector<InfluenceLine>* torque) {
+        out = std::move(lines);
+        if (torque && out_torque) *out_torque = std::move(*torque);
+      });
   return out;
 }
 
-std::vector<InfluenceLine> il_batch(const Model& model, const LoadPath& path,
-                                    const std::vector<Vec3>& station_dir,
-                                    const std::vector<ResponseKind>& responses,
-                                    const std::vector<Vec3>* torque_dir = nullptr,
-                                    std::vector<InfluenceLine>* out_torque = nullptr) {
+void il_batch_sampled_chunks(const Model& model, const LoadPath& path,
+                             const std::vector<Vec3>& station_dir,
+                             const std::vector<ResponseKind>& responses,
+                             const std::vector<Vec3>* torque_dir,
+                             const std::vector<std::size_t>& cuts, const IlChunkFn& consume) {
   const std::size_t ns = path.stations.size();
   require(station_dir.size() == ns, "SURCH: champ de directions incoherent");
   require(!responses.empty(), "SURCH: aucune reponse demandee");
-  if (!std::getenv("KETA_IL_SAMPLED")) {
-    bool ok = false;
-    std::vector<InfluenceLine> ex =
-        il_batch_exact(model, path, station_dir, responses, torque_dir, out_torque, ok);
-    if (ok) return ex;
-  }
+  if (torque_dir) require(torque_dir->size() == ns, "SURCH: champ de couples incoherent");
   model.validate();
   Assembled asm_ = assemble_elements(model);
   SpMat K = assemble_stiffness(model, asm_);
@@ -1186,104 +1252,170 @@ std::vector<InfluenceLine> il_batch(const Model& model, const LoadPath& path,
   }
   const std::size_t np = probes.size();
 
+  constexpr std::size_t kBlock = 64;
+  const std::size_t nr = responses.size();
   const VecX zero = VecX::Zero(dm.n_free);
-  auto sweep_field = [&](const std::vector<Vec3>& field, bool moment) {
-    std::vector<std::vector<double>> val(responses.size(), std::vector<double>(np, 0.0));
+  struct Field {
+    bool moment = false;
+    std::vector<Vec3> dir;
+    std::vector<std::vector<std::pair<int, double>>> r;
+  };
+  auto unit_case = [&](const Field& F, std::size_t p) {
+    LoadCase lc;
+    lc.id = 1;
+    lc.name = "unit";
+    const Probe& pr = probes[p];
+    lc.loads.push_back(F.moment ? Load::point(pr.bar, pr.x, Vec3::Zero(), F.dir[p])
+                                : Load::point(pr.bar, pr.x, F.dir[p]));
+    return lower_case(model, asm_, lc);
+  };
+  auto prepare = [&](const std::vector<Vec3>& field, bool moment) {
+    Field F;
+    F.moment = moment;
     bool uniform = true;
     for (std::size_t k = 1; k < ns; ++k)
       if ((field[k] - field[0]).lpNorm<Eigen::Infinity>() > 1e-12) uniform = false;
-    std::vector<Vec3> sweeps;
-    if (uniform)
-      sweeps = {field.empty() ? Vec3(0, 0, -1) : field[0]};
-    else
-      sweeps = {Vec3(1, 0, 0), Vec3(0, 1, 0), Vec3(0, 0, 1)};
-    for (std::size_t d = 0; d < sweeps.size(); ++d) {
-      auto unit_case = [&](std::size_t p) {
-        LoadCase lc;
-        lc.id = 1;
-        lc.name = "unit";
-        const Probe& pr = probes[p];
-        lc.loads.push_back(moment ? Load::point(pr.bar, pr.x, Vec3::Zero(), sweeps[d])
-                                  : Load::point(pr.bar, pr.x, sweeps[d]));
-        return lower_case(model, asm_, lc);
-      };
-      MatX rhs(dm.n_free, static_cast<Eigen::Index>(np));
-      for (std::size_t p = 0; p < np; ++p) rhs.col(static_cast<Eigen::Index>(p)) = unit_case(p).rhs;
-      MatX U = fac.solve(rhs);
-      {
-        const MatX UT = U.transpose();
-        std::vector<double> wv(np);
-        for (std::size_t p = 0; p < np; ++p)
-          wv[p] = uniform ? 1.0 : field[probes[p].field_k](static_cast<Eigen::Index>(d));
-        std::vector<double> v(np);
-        for (std::size_t j = 0; j < responses.size(); ++j) {
-          std::fill(v.begin(), v.end(), 0.0);
-          for (const auto& [fi, gv] : grad[j]) {
-            const double* col = UT.col(fi).data();
-            for (std::size_t p = 0; p < np; ++p) v[p] += gv * col[p];
-          }
-          double* out = val[j].data();
-          for (std::size_t p = 0; p < np; ++p)
-            if (wv[p] != 0.0) out[p] += wv[p] * v[p];
+    F.dir.resize(np);
+    F.r.resize(np);
+    for (std::size_t p = 0; p < np; ++p) {
+      F.dir[p] = uniform ? (field.empty() ? Vec3(0, 0, -1) : field[0]) : field[probes[p].field_k];
+      if (F.dir[p].isZero(0.0)) continue;
+      const VecX rhs = unit_case(F, p).rhs;
+      for (Eigen::Index i = 0; i < rhs.size(); ++i)
+        if (rhs(i) != 0.0) F.r[p].emplace_back(static_cast<int>(i), rhs(i));
+    }
+    return F;
+  };
+  const Field force = prepare(station_dir, false);
+  Field torque;
+  if (torque_dir) torque = prepare(*torque_dir, true);
+  std::vector<const Field*> fields = {&force};
+  if (torque_dir) fields.push_back(&torque);
+
+  auto lines_of = [&](std::size_t j0, std::size_t j1) {
+    std::vector<std::vector<std::vector<double>>> val(
+        fields.size(), std::vector<std::vector<double>>(j1 - j0, std::vector<double>(np, 0.0)));
+    for (std::size_t b0 = j0 / kBlock * kBlock; b0 < j1; b0 += kBlock) {
+      const std::size_t nb = std::min(kBlock, nr - b0);
+      MatX G = MatX::Zero(dm.n_free, static_cast<Eigen::Index>(nb));
+      for (std::size_t c = 0; c < nb; ++c)
+        for (const auto& [fi, gv] : grad[b0 + c]) G(fi, static_cast<Eigen::Index>(c)) += gv;
+      const MatX WT = fac.solve(G).transpose();
+      const std::size_t c0 = j0 > b0 ? j0 - b0 : 0, c1 = std::min(nb, j1 - b0);
+      VecX acc(static_cast<Eigen::Index>(nb));
+      for (std::size_t f = 0; f < fields.size(); ++f)
+        for (std::size_t p = 0; p < np; ++p) {
+          acc.setZero();
+          for (const auto& [i, ri] : fields[f]->r[p]) acc.noalias() += ri * WT.col(i);
+          for (std::size_t c = c0; c < c1; ++c) val[f][b0 + c - j0][p] += acc(static_cast<Eigen::Index>(c));
         }
-      }
+    }
+    for (std::size_t f = 0; f < fields.size(); ++f) {
+      const Field& F = *fields[f];
       for (std::size_t p = 0; p < np; ++p) {
-        double w = uniform ? 1.0 : field[probes[p].field_k](static_cast<Eigen::Index>(d));
-        if (w == 0.0) continue;
+        if (F.dir[p].isZero(0.0)) continue;
         auto loc = local_of_bar.find(probes[p].bar);
-        if (loc != local_of_bar.end()) {
-          CaseLoads cl = unit_case(p);
-          std::vector<const ResponseKind*> disp;
-          std::vector<std::size_t> disp_j;
-          for (std::size_t j : loc->second) {
-            if (responses[j].what == ResponseKind::What::BarDisplacement && responses[j].bar == probes[p].bar) {
-              disp.push_back(&responses[j]);
-              disp_j.push_back(j);
-              continue;
-            }
-            val[j][p] += w * extract_response(model, asm_, cl, zero, responses[j]);
+        if (loc == local_of_bar.end()) continue;
+        bool any = false;
+        for (std::size_t j : loc->second) any = any || (j >= j0 && j < j1);
+        if (!any) continue;
+        CaseLoads cl = unit_case(F, p);
+        std::vector<const ResponseKind*> disp;
+        std::vector<std::size_t> disp_j;
+        for (std::size_t j : loc->second) {
+          if (responses[j].what == ResponseKind::What::BarDisplacement && responses[j].bar == probes[p].bar) {
+            disp.push_back(&responses[j]);
+            disp_j.push_back(j);
+            continue;
           }
-          if (!disp.empty()) {
-            std::vector<double> dv;
-            extract_bar_displacements(model, asm_, cl, zero, probes[p].bar, disp, dv);
-            for (std::size_t q = 0; q < disp.size(); ++q) val[disp_j[q]][p] += w * dv[q];
-          }
+          if (j >= j0 && j < j1) val[f][j - j0][p] += extract_response(model, asm_, cl, zero, responses[j]);
+        }
+        bool disp_here = false;
+        for (std::size_t j : disp_j) disp_here = disp_here || (j >= j0 && j < j1);
+        if (disp_here) {
+          std::vector<double> dv;
+          extract_bar_displacements(model, asm_, cl, zero, probes[p].bar, disp, dv);
+          for (std::size_t q = 0; q < disp.size(); ++q)
+            if (disp_j[q] >= j0 && disp_j[q] < j1) val[f][disp_j[q] - j0][p] += dv[q];
         }
       }
     }
-    std::vector<InfluenceLine> res(responses.size());
-    for (std::size_t j = 0; j < responses.size(); ++j) {
-      InfluenceLine& il = res[j];
-      il.s.assign(ns, 0.0);
-      il.eta.assign(ns, 0.0);
-      il.dl.assign(ns, 0.0);
-      il.dr.assign(ns, 0.0);
-      for (std::size_t k = 0; k < ns; ++k) {
-        il.s[k] = path.stations[k].s;
-        il.eta[k] = val[j][k];
+    std::vector<std::vector<InfluenceLine>> res(fields.size(), std::vector<InfluenceLine>(j1 - j0));
+    for (std::size_t f = 0; f < fields.size(); ++f)
+      for (std::size_t j = 0; j < j1 - j0; ++j) {
+        const std::vector<double>& vj = val[f][j];
+        InfluenceLine& il = res[f][j];
+        il.s.assign(ns, 0.0);
+        il.eta.assign(ns, 0.0);
+        il.dl.assign(ns, 0.0);
+        il.dr.assign(ns, 0.0);
+        for (std::size_t k = 0; k < ns; ++k) {
+          il.s[k] = path.stations[k].s;
+          il.eta[k] = vj[k];
+        }
+        for (std::size_t k = 0; k + 1 < ns; ++k) {
+          if (!ivs[k].ok) continue;
+          const double e = ivs[k].e;
+          const std::size_t b0 = ivs[k].first;
+          const double f1 = vj[b0], f2 = vj[b0 + 1], g1 = vj[b0 + 2], g2 = vj[b0 + 3];
+          const double fa = 2 * f1 - f2, gb = 2 * g1 - g2;
+          il.dr[k] = (-3 * fa + 4 * f1 - f2) / (2 * e);
+          il.dl[k + 1] = (3 * gb - 4 * g1 + g2) / (2 * e);
+        }
       }
-      for (std::size_t k = 0; k + 1 < ns; ++k) {
-        if (!ivs[k].ok) continue;
-        const double e = ivs[k].e;
-        const std::size_t b0 = ivs[k].first;
-        const double f1 = val[j][b0], f2 = val[j][b0 + 1], g1 = val[j][b0 + 2], g2 = val[j][b0 + 3];
-        const double fa = 2 * f1 - f2, gb = 2 * g1 - g2;
-        il.dr[k] = (-3 * fa + 4 * f1 - f2) / (2 * e);
-        il.dl[k + 1] = (3 * gb - 4 * g1 + g2) / (2 * e);
-      }
-    }
     return res;
   };
-  std::vector<InfluenceLine> out = sweep_field(station_dir, false);
-  if (torque_dir && out_torque) {
-    require(torque_dir->size() == ns, "SURCH: champ de couples incoherent");
-    *out_torque = sweep_field(*torque_dir, true);
-    for (const InfluenceLine& il : *out_torque)
-      for (double e : il.eta) require(std::isfinite(e), "SURCH: ordonnee de couple non finie");
+  std::vector<std::size_t> ends = cuts;
+  if (ends.empty() || ends.back() != nr) ends.push_back(nr);
+  std::size_t j0 = 0;
+  for (std::size_t j1 : ends) {
+    if (j1 <= j0) continue;
+    std::vector<std::vector<InfluenceLine>> res = lines_of(j0, j1);
+    for (const InfluenceLine& il : res[0])
+      for (double e : il.eta) require(std::isfinite(e), "SURCH: ordonnee de ligne d'influence non finie");
+    if (torque_dir)
+      for (const InfluenceLine& il : res[1])
+        for (double e : il.eta) require(std::isfinite(e), "SURCH: ordonnee de couple non finie");
+    consume(j0, res[0], torque_dir ? &res[1] : nullptr);
+    j0 = j1;
   }
-  for (const InfluenceLine& il : out)
-    for (double e : il.eta) require(std::isfinite(e), "SURCH: ordonnee de ligne d'influence non finie");
+}
+
+std::vector<InfluenceLine> il_batch(const Model& model, const LoadPath& path,
+                                    const std::vector<Vec3>& station_dir,
+                                    const std::vector<ResponseKind>& responses,
+                                    const std::vector<Vec3>* torque_dir = nullptr,
+                                    std::vector<InfluenceLine>* out_torque = nullptr) {
+  require(station_dir.size() == path.stations.size(), "SURCH: champ de directions incoherent");
+  require(!responses.empty(), "SURCH: aucune reponse demandee");
+  if (!std::getenv("KETA_IL_SAMPLED")) {
+    bool ok = false;
+    std::vector<InfluenceLine> ex =
+        il_batch_exact(model, path, station_dir, responses, torque_dir, out_torque, ok);
+    if (ok) return ex;
+  }
+  const bool want_t = torque_dir && out_torque;
+  std::vector<InfluenceLine> out(responses.size());
+  if (want_t) out_torque->assign(responses.size(), InfluenceLine{});
+  il_batch_sampled_chunks(model, path, station_dir, responses, want_t ? torque_dir : nullptr, {},
+                          [&](std::size_t first, std::vector<InfluenceLine>& lines,
+                              std::vector<InfluenceLine>* tl) {
+                            for (std::size_t q = 0; q < lines.size(); ++q) out[first + q] = std::move(lines[q]);
+                            if (tl)
+                              for (std::size_t q = 0; q < tl->size(); ++q)
+                                (*out_torque)[first + q] = std::move((*tl)[q]);
+                          });
   return out;
+}
+
+void il_batch_chunks(const Model& model, const LoadPath& path, const std::vector<Vec3>& station_dir,
+                     const std::vector<ResponseKind>& responses, const std::vector<Vec3>* torque_dir,
+                     const std::vector<std::size_t>& cuts, const IlChunkFn& consume) {
+  require(!responses.empty(), "SURCH: aucune reponse demandee");
+  if (!std::getenv("KETA_IL_SAMPLED") &&
+      il_batch_exact_chunks(model, path, station_dir, responses, torque_dir, cuts, consume))
+    return;
+  il_batch_sampled_chunks(model, path, station_dir, responses, torque_dir, cuts, consume);
 }
 
 }
@@ -2265,6 +2397,8 @@ double legacy_grid_step(double longueur, double pas) {
 
 bool calech_on(const SurchDef& d) { return d.calech_grid && d.pas_conv < 0; }
 
+bool legacy_point_lines(const SurchDef& d) { return d.pas_conv_grid_only && !d.calech_grid; }
+
 ConvoyPattern calech_sens(const ConvoyPattern& pat, const ConvoyDef& c, int sens) {
   const double LONG = c.longueur > 1e-6 * (1 + 1e-9) ? c.longueur : 0.0;
   double shift = 0;
@@ -2390,10 +2524,22 @@ Evaluated eval_distributed(const InfluenceLine& il, const SurchDef& d, double ga
 namespace {
 
 LoadCase placement_case(const Model& m, const std::vector<DeckSpan>& sp,
-                        const SurchPlacement& pl, const std::string& name) {
+                        const SurchPlacement& pl, const std::string& name,
+                        const std::vector<double>* pts = nullptr) {
   LoadCase lc;
   lc.id = 1;
   lc.name = name;
+  const bool snap = pts && pts->size() >= 2;
+  auto cell = [&](double s, std::size_t& k, double& t) {
+    const std::vector<double>& X = *pts;
+    if (s < X.front() - 1e-9 || s > X.back() + 1e-9) return false;
+    k = static_cast<std::size_t>(std::upper_bound(X.begin(), X.end(), s) - X.begin());
+    k = k == 0 ? 0 : k - 1;
+    if (k + 1 >= X.size()) k = X.size() - 2;
+    const double h = X[k + 1] - X[k];
+    t = h > 0 ? std::clamp((s - X[k]) / h, 0.0, 1.0) : 0.0;
+    return true;
+  };
   auto add_couple = [&](double s, double Mt) {
     const DeckSpan* d = span_at(sp, s);
     if (d == nullptr || Mt == 0) return;
@@ -2407,6 +2553,63 @@ LoadCase placement_case(const Model& m, const std::vector<DeckSpan>& sp,
     const int n = 10;
     for (int i = 0; i < n; ++i) add_couple(s0 + (s1 - s0) * (i + 0.5) / n, q * (s1 - s0) / n * e);
   };
+  const double s_end = sp.empty() ? 0.0 : sp.back().s0 + sp.back().L;
+  auto snap_point = [&](double s, double P, double ecc) {
+    std::size_t k = 0;
+    double t = 0;
+    if (!cell(s, k, t)) return;
+    const std::vector<double>& X = *pts;
+    const double xa = std::min(X[k], s_end), xb = std::min(X[k + 1], s_end);
+    const DeckSpan* own = span_at(sp, s);
+    if (own == nullptr && !sp.empty() && s > s_end) own = &sp.back();
+    if (own == nullptr) return;
+    const Vec3 mv = ecc != 0 && !pl.dir_local ? ecc_torque_dir(m, *own, pl.dir) : Vec3::Zero();
+    auto put = [&](double xs, double w) {
+      if (w == 0) return;
+      if (!pl.dir_local)
+        for (std::size_t q = 1; q < sp.size(); ++q)
+          if (std::fabs(xs - sp[q].s0) < 1e-6) {
+            const Bar& b = m.bar(sp[q].bar);
+            const Id node = sp[q].flip ? b.nj : b.ni;
+            lc.loads.push_back(Load::nodal(node, w * pl.dir));
+            if (!mv.isZero()) lc.loads.push_back(Load::nodal(node, Vec3::Zero(), w * ecc * mv));
+            return;
+          }
+      const double x = std::clamp(own->x_of(xs), 0.0, own->L);
+      if (pl.dir_local)
+        lc.loads.push_back(Load::point(own->bar, x, Vec3(own->flip ? -w : w, 0, 0), Vec3::Zero(),
+                                       LoadFrame::Local));
+      else
+        lc.loads.push_back(Load::point(own->bar, x, w * pl.dir));
+      if (!mv.isZero()) lc.loads.push_back(Load::point(own->bar, x, Vec3::Zero(), w * ecc * mv));
+    };
+    put(xa, (1 - t) * P);
+    put(xb, t * P);
+  };
+  auto snap_udl = [&](double s0, double s1, double q, double ecc) {
+    const std::vector<double>& X = *pts;
+    double a = std::max(s0, X.front()), b = std::min(s1, X.back());
+    if (b <= a) return;
+    std::vector<double> cuts{a};
+    for (double x : X)
+      if (x > a && x < b) cuts.push_back(x);
+    cuts.push_back(b);
+    for (std::size_t i = 0; i + 1 < cuts.size(); ++i)
+      snap_point(0.5 * (cuts[i] + cuts[i + 1]), q * (cuts[i + 1] - cuts[i]), ecc);
+  };
+  if (snap) {
+    for (const PlacedGroup& g : pl.groups)
+      for (double r : g.positions) {
+        for (const auto& [a, P] : g.pattern.axles) snap_point(r + a, P, g.ecc);
+        for (const auto& seg : g.pattern.segments)
+          if (seg[1] > 0) snap_udl(r + seg[0], r + seg[0] + seg[1], seg[2] / seg[1], g.ecc);
+      }
+    for (std::size_t i = 0; i < pl.udl.size(); ++i) {
+      const auto& u = pl.udl[i];
+      snap_udl(u[0], u[1], u[2], i < pl.udl_ecc.size() ? pl.udl_ecc[i] : 0.0);
+    }
+    return lc;
+  }
   for (const PlacedGroup& g : pl.groups)
     for (double r : g.positions) {
       for (const auto& [a, P] : g.pattern.axles) {
@@ -2720,14 +2923,14 @@ SurchCore build_core(const Model& model, const Tablier& t, const SurchDef& d,
     c.ecc = true;
     c.tdirs.assign(c.path.stations.size(), Vec3::Zero());
     for (std::size_t k = 0; k < c.path.stations.size(); ++k) {
-      const DeckSpan* sp = span_at(c.spans, c.path.stations[k].s);
+      const DeckSpan* sp = span_of_station(c.spans, c.path.stations[k]);
       require(sp != nullptr, "SURCH: station hors du chemin de roulement");
       c.tdirs[k] = ecc_torque_dir(model, *sp, c.gdir);
     }
   }
   if (c.local) {
     for (std::size_t k = 0; k < c.path.stations.size(); ++k) {
-      const DeckSpan* sp = span_at(c.spans, c.path.stations[k].s);
+      const DeckSpan* sp = span_of_station(c.spans, c.path.stations[k]);
       require(sp != nullptr, "SURCH: station hors du chemin de roulement");
       c.dirs[k] = c.gdir(0) * path_tangent(model, *sp);
     }
@@ -3110,9 +3313,11 @@ bool eval_eccentric(const InfluenceLine& ilF, const InfluenceLine& ilT, const Ta
         zl += zw;
         if (nfit == 0) continue;
         std::vector<Pick> next = dp;
+        const bool left_first = legacy_point_lines(d);
         for (std::size_t n0 = 0; n0 < dp.size(); ++n0) {
           if (!dp[n0].ok) continue;
-          for (int kl = 0; kl <= nfit; ++kl) {
+          for (int kk = 0; kk <= nfit; ++kk) {
+            const int kl = left_first ? nfit - kk : kk;
             double sl = 0;
             for (int j = 0; j < kl; ++j) sl += slots[static_cast<std::size_t>(j)].value;
             for (int kr = (kl == 0 ? 1 : 0); kl + kr <= nfit; ++kr) {
@@ -4164,7 +4369,8 @@ namespace {
 
 void calech_line_points(const InfluenceLine& il, const Model& model, const LoadPath& path,
                         const ResponseKind& r, double pas_ligne, std::vector<double>& X,
-                        std::vector<double>& F, bool distributed = false) {
+                        std::vector<double>& F, bool distributed = false,
+                        bool historical = false) {
   X.clear();
   F.clear();
   struct Run {
@@ -4196,11 +4402,23 @@ void calech_line_points(const InfluenceLine& il, const Model& model, const LoadP
     const bool fwd = R.x1 >= R.x0;
     return start == fwd ? b.ni : b.nj;
   };
-  auto plain = [&](bool clamp_first) {
-    for (double x : base) {
-      X.push_back(x);
-      F.push_back(ev(x));
+  const double jt = 1e-9 * std::max(1.0, S1 - S0);
+  auto at_joint = [&](double x) {
+    for (std::size_t i = 0; i + 1 < runs.size(); ++i)
+      if (std::fabs(x - runs[i].s1) <= jt) return true;
+    return false;
+  };
+  auto push_pt = [&](double x) {
+    if (historical && at_joint(x)) {
+      X.insert(X.end(), {x, x});
+      F.insert(F.end(), {ev(x - jt), ev(x + jt)});
+      return;
     }
+    X.push_back(x);
+    F.push_back(ev(x));
+  };
+  auto plain = [&](bool clamp_first) {
+    for (double x : base) push_pt(x);
     if (clamp_first) F.front() = ev(S0 + 1e-6 * (runs.front().s1 - runs.front().s0));
   };
   auto with_pair = [&](double a, double fa_, double b, double fb_) {
@@ -4213,8 +4431,7 @@ void calech_line_points(const InfluenceLine& il, const Model& model, const LoadP
         F.insert(F.end(), {fa_, fb_});
         done = true;
       }
-      X.push_back(x);
-      F.push_back(ev(x));
+      push_pt(x);
     }
     if (!done) {
       X.insert(X.end(), {a, b});
@@ -4225,7 +4442,7 @@ void calech_line_points(const InfluenceLine& il, const Model& model, const LoadP
     case ResponseKind::What::Reaction: {
       if (r.node == node_at(runs.front(), true)) {
         plain(true);
-      } else if (r.node == node_at(runs.back(), false) && !distributed) {
+      } else if (r.node == node_at(runs.back(), false) && !distributed && !historical) {
         const double w = (runs.back().s1 - runs.back().s0) / 1000;
         with_pair(S1 - w, ev(S1 - w), S1, 0.0);
       } else {
@@ -4245,9 +4462,11 @@ void calech_line_points(const InfluenceLine& il, const Model& model, const LoadP
       const double left = ev(s - e), right = ev(s + e);
       const double w = Lb / 1000, tol = 1e-5 * Lb;
       if (std::fabs(s - R->s0) <= tol) {
-        with_pair(R->s0, R->s0 <= S0 + tol ? 0.0 : ev(R->s0 - e), R->s0 + w, ev(R->s0 + w));
+        with_pair(R->s0, R->s0 <= S0 + tol ? (historical ? ev(S0) : 0.0) : ev(R->s0 - e), R->s0 + w,
+                  ev(R->s0 + w));
       } else if (std::fabs(s - R->s1) <= tol) {
-        with_pair(R->s1 - w, ev(R->s1 - w), R->s1, R->s1 >= S1 - tol ? 0.0 : ev(R->s1 + e));
+        with_pair(R->s1 - w, ev(R->s1 - w), R->s1,
+                  R->s1 >= S1 - tol ? (historical ? ev(S1) : 0.0) : ev(R->s1 + e));
       } else {
         const double d = Lb / 2000;
         with_pair(s - d, left, s + d, right);
@@ -4260,10 +4479,23 @@ void calech_line_points(const InfluenceLine& il, const Model& model, const LoadP
 }
 
 InfluenceLine calech_point_line(const InfluenceLine& il, const Model& model, const LoadPath& path,
-                                const ResponseKind& r, double pas_ligne, bool distributed = false) {
+                                const ResponseKind& r, double pas_ligne, bool distributed = false,
+                                bool historical = false) {
   if (il.s.size() < 2 || path.stations.size() < 2) return il;
   InfluenceLine o;
-  calech_line_points(il, model, path, r, pas_ligne, o.s, o.eta, distributed);
+  calech_line_points(il, model, path, r, pas_ligne, o.s, o.eta, distributed, historical);
+  if (historical && o.s.size() >= 2) {
+    const PathStation& f = path.stations.front();
+    const Bar& b = model.bar(f.bar);
+    const double Lb = (model.node(b.nj).x - model.node(b.ni).x).norm();
+    std::size_t k = 1;
+    while (k < path.stations.size() && path.stations[k].bar == f.bar) ++k;
+    const PathStation& g = path.stations[k - 1];
+    const bool fwd = g.x_local >= f.x_local;
+    const double off = fwd ? f.x_local : Lb - f.x_local;
+    if (off > 0 && off < 1e-4 * Lb)
+      for (std::size_t q = 1; q < o.s.size(); ++q) o.s[q] += off;
+  }
   if (o.s.size() < 2) return il;
   return o;
 }
@@ -4299,6 +4531,15 @@ void calech_lines(const Model& model, const LoadPath& path, const SurchDef& d, c
   defs.assign(resp.size(), d);
   reps.clear();
   repsT.clear();
+  if (legacy_point_lines(d)) {
+    for (std::size_t i = 0; i < resp.size() && i < ils.size(); ++i) {
+      if (ils[i].s.size() < 2) continue;
+      ils[i] = calech_point_line(ils[i], model, path, resp[i], t.pas_ligne, false, true);
+      if (ilT && i < ilT->size() && (*ilT)[i].s.size() >= 2)
+        (*ilT)[i] = calech_point_line((*ilT)[i], model, path, resp[i], t.pas_ligne, false, true);
+    }
+    return;
+  }
   if (!d.calech_grid) return;
   reps.resize(ils.size());
   if (ilT) repsT.resize(ilT->size());
@@ -4353,14 +4594,14 @@ void solve_targets(const Model& model, const Tablier& t, const SurchDef& d,
   parallel_for_index(targets.size(), [&](std::size_t i) {
     SurchTargetResult& tr = evals[i];
     tr.target = targets[i];
-    tr.il = ils[i];
+    tr.il = std::move(ils[i]);
     evaluate_target(t, defs[i], core, tr.il, targets[i].bar, tr, core.ecc ? &ilT[i] : nullptr,
                     i < reps.size() ? &reps[i] : nullptr,
                     core.ecc && i < repsT.size() ? &repsT[i] : nullptr);
   });
   for (std::size_t i = 0; i < targets.size(); ++i) {
     SurchTargetResult tr = std::move(evals[i]);
-    if (ctx) {
+    if (ctx && i < opt.concomitant_max) {
       for (SurchExtreme* ex : {&tr.lo, &tr.hi}) {
         if (ex->placement.empty()) continue;
         LoadCase lc = placement_case(model, core.spans, ex->placement, "SURCH");
@@ -4490,6 +4731,7 @@ SurchEnvelope run_surch_envelope(const Model& model, const Tablier& tablier, con
   for (const std::vector<int>* cs : {&spec.effort_comps, &spec.depla_comps, &spec.reac_comps})
     for (int c : *cs) require(c >= 0 && c <= 5, "SURCH: composante 0..5");
   std::vector<SurchSection> all_sections = spec.effort_sections;
+  for (SurchSection& s : all_sections) s.x = legacy_section_x(model, s.bar, s.x, def.pas_conv_grid_only);
   all_sections.insert(all_sections.end(), spec.depla_sections.begin(), spec.depla_sections.end());
   SurchCore core = build_core(model, tablier, def, opt, all_sections);
 
@@ -4545,10 +4787,19 @@ SurchEnvelope run_surch_envelope(const Model& model, const Tablier& tablier, con
   so.stations_abs = &stations;
   auto station_at = [&](const CaseResult& cr, Id bar, double x) -> const Station& {
     const BarResult& br = cr.bars[static_cast<std::size_t>(model.bar_index(bar))];
+    require(!br.stations.empty(), "SURCH: etat concomitant sans station sur la barre " + std::to_string(bar));
     std::size_t best = 0;
     for (std::size_t k = 1; k < br.stations.size(); ++k)
       if (std::fabs(br.stations[k].x - x) < std::fabs(br.stations[best].x - x)) best = k;
     return br.stations[best];
+  };
+  auto replay = [&](int fam, const SurchEnvRow& row, const LoadCase& lc) {
+    StaticOptions o = so;
+    std::set<Id> one;
+    if (fam != 2) one.insert(row.id);
+    o.station_bars = &one;
+    o.forces_only = fam != 1;
+    return ctx->solve_case(lc, o);
   };
   auto read_state = [&](int fam, const SurchEnvRow& row, const CaseResult& cr) {
     std::array<double, 6> v{};
@@ -4579,7 +4830,9 @@ SurchEnvelope run_surch_envelope(const Model& model, const Tablier& tablier, con
     std::vector<Fibre> fibres;
     std::vector<ResponseKind> fresp;
     std::map<std::pair<std::size_t, int>, std::size_t> fidx;
+    std::vector<std::size_t> row_start(rows.size(), 0);
     for (std::size_t r = 0; r < rows.size() && r < coefs.size(); ++r) {
+      row_start[r] = fresp.size();
       const auto& fs = coefs[r];
       rows[r].fibre_lo.assign(fs.size(), 0.0);
       rows[r].fibre_hi.assign(fs.size(), 0.0);
@@ -4598,75 +4851,93 @@ SurchEnvelope run_surch_envelope(const Model& model, const Tablier& tablier, con
       }
     }
     if (fibres.empty()) return;
-    std::vector<InfluenceLine> filT;
-    std::vector<InfluenceLine> fils =
-        il_batch(model, core.path, core.dirs, fresp, core.ecc ? &core.tdirs : nullptr, &filT);
+    std::vector<std::size_t> cuts;
+    for (std::size_t r = 1, last = 0; r < rows.size() && r < coefs.size(); ++r)
+      if (row_start[r] - last >= std::max<std::size_t>(1, opt.il_chunk)) {
+        cuts.push_back(row_start[r]);
+        last = row_start[r];
+      }
+    std::vector<std::size_t> fibre_start(fibres.size());
+    for (std::size_t i = 0; i < fibres.size(); ++i) fibre_start[i] = row_start[fibres[i].row];
     std::vector<SurchTargetResult> fev(fibres.size());
-    parallel_for_index(fibres.size(), [&](std::size_t i) {
-      const Fibre& f = fibres[i];
-      const std::array<double, 6>& coef = coefs[f.row][f.k];
-      InfluenceLine il, ilt, ilr, iltr;
-      bool first = true;
-      for (int c = 0; c < 6; ++c) {
-        const double a = coef[static_cast<std::size_t>(c)];
-        if (a == 0.0) continue;
-        const std::size_t j = fidx.at({f.row, c});
-        auto start = [](InfluenceLine& o, const InfluenceLine& src) {
-          o.s = src.s;
-          o.eta.assign(src.eta.size(), 0.0);
-          if (src.cubic()) {
-            o.dl.assign(src.eta.size(), 0.0);
-            o.dr.assign(src.eta.size(), 0.0);
-          }
-        };
-        auto add = [](InfluenceLine& o, const InfluenceLine& src, double w) {
-          require(src.s.size() == o.s.size(), "SURCH: lignes de fibre non alignees");
-          for (std::size_t q = 0; q < o.eta.size(); ++q) o.eta[q] += w * src.eta[q];
-          if (o.cubic() && src.cubic())
-            for (std::size_t q = 0; q < o.eta.size(); ++q) {
-              o.dl[q] += w * src.dl[q];
-              o.dr[q] += w * src.dr[q];
+    auto eval_chunk = [&](std::size_t lf, std::vector<InfluenceLine>& fils,
+                          std::vector<InfluenceLine>* filTp) {
+      std::vector<InfluenceLine> none;
+      std::vector<InfluenceLine>& filT = filTp ? *filTp : none;
+      const std::size_t i0 = static_cast<std::size_t>(
+          std::lower_bound(fibre_start.begin(), fibre_start.end(), lf) - fibre_start.begin());
+      const std::size_t i1 = static_cast<std::size_t>(
+          std::lower_bound(fibre_start.begin(), fibre_start.end(), lf + fils.size()) - fibre_start.begin());
+      parallel_for_index(i1 - i0, [&](std::size_t iq) {
+        const std::size_t i = i0 + iq;
+        const Fibre& f = fibres[i];
+        const std::array<double, 6>& coef = coefs[f.row][f.k];
+        InfluenceLine il, ilt, ilr, iltr;
+        bool first = true;
+        for (int c = 0; c < 6; ++c) {
+          const double a = coef[static_cast<std::size_t>(c)];
+          if (a == 0.0) continue;
+          const std::size_t j = fidx.at({f.row, c}) - lf;
+          auto start = [](InfluenceLine& o, const InfluenceLine& src) {
+            o.s = src.s;
+            o.eta.assign(src.eta.size(), 0.0);
+            if (src.cubic()) {
+              o.dl.assign(src.eta.size(), 0.0);
+              o.dr.assign(src.eta.size(), 0.0);
             }
-        };
-        if (first) {
-          start(il, fils[j]);
-          if (core.ecc) start(ilt, filT[j]);
-          first = false;
+          };
+          auto add = [](InfluenceLine& o, const InfluenceLine& src, double w) {
+            require(src.s.size() == o.s.size(), "SURCH: lignes de fibre non alignees");
+            for (std::size_t q = 0; q < o.eta.size(); ++q) o.eta[q] += w * src.eta[q];
+            if (o.cubic() && src.cubic())
+              for (std::size_t q = 0; q < o.eta.size(); ++q) {
+                o.dl[q] += w * src.dl[q];
+                o.dr[q] += w * src.dr[q];
+              }
+          };
+          if (first) {
+            start(il, fils[j]);
+            if (core.ecc) start(ilt, filT[j]);
+            first = false;
+          }
+          add(il, fils[j], a);
+          if (core.ecc) add(ilt, filT[j], a);
         }
-        add(il, fils[j], a);
-        if (core.ecc) add(ilt, filT[j], a);
-      }
-      if (first) return;
-      SurchDef fd = def;
-      if (def.calech_grid && il.s.size() >= 2) {
-        const double L = core.path.stations.size() >= 2
-                             ? core.path.stations.back().s - core.path.stations.front().s
-                             : il.s.back() - il.s.front();
-        const double h = calech_step(def, tablier, ResponseKind::bar_force(rows[f.row].id, 0.0, 0), L);
-        const ResponseKind sec = ResponseKind::bar_force(
-            rows[f.row].id, legacy_section_x(model, rows[f.row].id, rows[f.row].x, def.pas_conv_grid_only), 0);
-        ilr = calech_point_line(il, model, core.path, sec, tablier.pas_ligne);
-        il = calech_si(ilr, h);
-        if (core.ecc) {
-          iltr = calech_point_line(ilt, model, core.path, sec, tablier.pas_ligne);
-          ilt = calech_si(iltr, h);
+        if (first) return;
+        SurchDef fd = def;
+        if (def.calech_grid && il.s.size() >= 2) {
+          const double L = core.path.stations.size() >= 2
+                               ? core.path.stations.back().s - core.path.stations.front().s
+                               : il.s.back() - il.s.front();
+          const double h = calech_step(def, tablier, ResponseKind::bar_force(rows[f.row].id, 0.0, 0), L);
+          const ResponseKind sec = ResponseKind::bar_force(
+              rows[f.row].id, legacy_section_x(model, rows[f.row].id, rows[f.row].x, def.pas_conv_grid_only), 0);
+          ilr = calech_point_line(il, model, core.path, sec, tablier.pas_ligne);
+          il = calech_si(ilr, h);
+          if (core.ecc) {
+            iltr = calech_point_line(ilt, model, core.path, sec, tablier.pas_ligne);
+            ilt = calech_si(iltr, h);
+          }
+          fd.pas_conv = -h;
+          fd.pas_conv_grid_only = true;
         }
-        fd.pas_conv = -h;
-        fd.pas_conv_grid_only = true;
-      }
-      SurchTargetResult& tr = fev[i];
-      tr.il = il;
-      evaluate_target(tablier, fd, core, tr.il, rows[f.row].id, tr, core.ecc ? &ilt : nullptr,
-                      ilr.s.empty() ? nullptr : &ilr, iltr.s.empty() ? nullptr : &iltr);
-    });
+        SurchTargetResult& tr = fev[i];
+        tr.il = std::move(il);
+        evaluate_target(tablier, fd, core, tr.il, rows[f.row].id, tr, core.ecc ? &ilt : nullptr,
+                        ilr.s.empty() ? nullptr : &ilr, iltr.s.empty() ? nullptr : &iltr);
+        tr.il = InfluenceLine{};
+      });
+    };
+    il_batch_chunks(model, core.path, core.dirs, fresp, core.ecc ? &core.tdirs : nullptr, cuts,
+                    eval_chunk);
     for (std::size_t i = 0; i < fibres.size(); ++i) {
       SurchEnvRow& row = rows[fibres[i].row];
       row.fibre_lo[fibres[i].k] = fev[i].lo.value;
       row.fibre_hi[fibres[i].k] = fev[i].hi.value;
     }
-    for (std::size_t i = 0; i < fibres.size(); ++i) {
+    parallel_for_index(fibres.size(), [&](std::size_t i) {
       const Fibre& f = fibres[i];
-      if (f.row >= privs.size() || privs[f.row] != static_cast<int>(f.k)) continue;
+      if (f.row >= privs.size() || privs[f.row] != static_cast<int>(f.k)) return;
       SurchEnvRow& row = rows[f.row];
       const auto& fs = coefs[f.row];
       std::vector<double> lo_f(fs.size(), 0.0), hi_f(fs.size(), 0.0);
@@ -4677,7 +4948,7 @@ SurchEnvelope run_surch_envelope(const Model& model, const Tablier& tablier, con
         if (ex.placement.empty()) continue;
         LoadCase lc = placement_case(model, core.spans, ex.placement, "SURCH");
         if (lc.loads.empty()) continue;
-        out = read_state(fam, row, ctx->solve_case(lc, so));
+        out = read_state(fam, row, replay(fam, row, lc));
         std::vector<double>& fo = side == 0 ? lo_f : hi_f;
         for (std::size_t k = 0; k < fs.size(); ++k)
           for (int c = 0; c < 6; ++c)
@@ -4688,7 +4959,7 @@ SurchEnvelope run_surch_envelope(const Model& model, const Tablier& tablier, con
           row.fibre_lo[k] = lo_f[k];
           row.fibre_hi[k] = hi_f[k];
         }
-    }
+    });
   };
   {
     const auto tf0 = std::chrono::steady_clock::now();
@@ -4700,64 +4971,82 @@ SurchEnvelope run_surch_envelope(const Model& model, const Tablier& tablier, con
   }
   if (targets.empty()) return env;
 
-  std::vector<InfluenceLine> ilT;
   const auto tm0 = std::chrono::steady_clock::now();
-  std::vector<InfluenceLine> ils =
-      il_batch(model, core.path, core.dirs, responses, core.ecc ? &core.tdirs : nullptr, &ilT);
-  std::vector<SurchDef> defs;
-  std::vector<InfluenceLine> reps, repsT;
-  calech_lines(model, core.path, def, tablier, responses, ils, core.ecc ? &ilT : nullptr, defs, reps,
-               repsT);
-  const auto tm1 = std::chrono::steady_clock::now();
   struct TimingReport {
-    std::chrono::steady_clock::time_point a, b;
+    std::chrono::steady_clock::time_point a;
     std::size_t n;
     ~TimingReport() {
       if (std::getenv("KETA_TIMING"))
-        std::fprintf(stderr, "SURCH env: %zu cibles, lignes %.2f s, placements %.2f s\n", n,
-                     std::chrono::duration<double>(b - a).count(),
-                     std::chrono::duration<double>(std::chrono::steady_clock::now() - b).count());
+        std::fprintf(stderr, "SURCH env: %zu cibles, lignes et placements %.2f s\n", n,
+                     std::chrono::duration<double>(std::chrono::steady_clock::now() - a).count());
     }
-  } timing_report{tm0, tm1, targets.size()};
+  } timing_report{tm0, targets.size()};
 
   std::vector<SurchTargetResult> evals(targets.size());
+  std::vector<double> il_peaks(targets.size(), 0.0);
+  const bool on_points = legacy_point_lines(def);
+  std::vector<std::vector<double>> il_pts(targets.size());
+  std::vector<std::size_t> cuts;
+  const std::size_t chunk = std::max<std::size_t>(1, opt.il_chunk);
+  for (std::size_t k = chunk; k < targets.size(); k += chunk) cuts.push_back(k);
+  il_batch_chunks(
+      model, core.path, core.dirs, responses, core.ecc ? &core.tdirs : nullptr, cuts,
+      [&](std::size_t first, std::vector<InfluenceLine>& ils, std::vector<InfluenceLine>* ilTp) {
+        std::vector<InfluenceLine> none;
+        std::vector<InfluenceLine>& ilT = ilTp ? *ilTp : none;
+        const std::vector<ResponseKind> resp(responses.begin() + static_cast<long>(first),
+                                             responses.begin() + static_cast<long>(first + ils.size()));
+        std::vector<SurchDef> defs;
+        std::vector<InfluenceLine> reps, repsT;
+        calech_lines(model, core.path, def, tablier, resp, ils, core.ecc ? &ilT : nullptr, defs, reps,
+                     repsT);
+        parallel_for_index(ils.size(), [&](std::size_t q) {
+          const std::size_t i = first + q;
+          const Target& tg = targets[i];
+          const std::vector<SurchEnvRow>& rows =
+              tg.fam == 0 ? env.efforts : tg.fam == 1 ? env.deplas : env.reactions;
+          const SurchEnvRow& row = rows[tg.row];
+          SurchTargetResult& tr = evals[i];
+          tr.il = std::move(ils[q]);
+          Id study = row.id;
+          if (tg.fam == 2) {
+            study = 0;
+            for (Id b : tablier.bars) {
+              const Bar& bb = model.bar(b);
+              if (bb.ni == row.id || bb.nj == row.id) {
+                study = b;
+                break;
+              }
+            }
+          }
+          evaluate_target(tablier, defs[q], core, tr.il, study, tr, core.ecc ? &ilT[q] : nullptr,
+                          q < reps.size() ? &reps[q] : nullptr,
+                          core.ecc && q < repsT.size() ? &repsT[q] : nullptr);
+          double peak = 0;
+          for (double e : tr.il.eta) peak = std::max(peak, std::fabs(e));
+          if (core.ecc)
+            for (double e : ilT[q].eta) peak = std::max(peak, std::fabs(e));
+          il_peaks[i] = peak;
+          if (on_points) il_pts[i] = tr.il.s;
+          tr.il = InfluenceLine{};
+        });
+      });
+  auto priv_of = [&](const Target& tg) {
+    return tg.fam == 0 ? spec.effort_priv : tg.fam == 1 ? spec.depla_priv : spec.reac_priv;
+  };
+  auto rows_of = [&](const Target& tg) -> std::vector<SurchEnvRow>& {
+    return tg.fam == 0 ? env.efforts : tg.fam == 1 ? env.deplas : env.reactions;
+  };
   parallel_for_index(targets.size(), [&](std::size_t i) {
     const Target& tg = targets[i];
-    const std::vector<SurchEnvRow>& rows =
-        tg.fam == 0 ? env.efforts : tg.fam == 1 ? env.deplas : env.reactions;
-    const SurchEnvRow& row = rows[tg.row];
-    SurchTargetResult& tr = evals[i];
-    tr.il = ils[i];
-    Id study = row.id;
-    if (tg.fam == 2) {
-      study = 0;
-      for (Id b : tablier.bars) {
-        const Bar& bb = model.bar(b);
-        if (bb.ni == row.id || bb.nj == row.id) {
-          study = b;
-          break;
-        }
-      }
-    }
-    evaluate_target(tablier, defs[i], core, tr.il, study, tr, core.ecc ? &ilT[i] : nullptr,
-                    i < reps.size() ? &reps[i] : nullptr,
-                    core.ecc && i < repsT.size() ? &repsT[i] : nullptr);
-  });
-  for (std::size_t i = 0; i < targets.size(); ++i) {
-    const Target& tg = targets[i];
-    std::vector<SurchEnvRow>& rows = tg.fam == 0 ? env.efforts : tg.fam == 1 ? env.deplas : env.reactions;
-    SurchEnvRow& row = rows[tg.row];
-    SurchTargetResult tr = std::move(evals[i]);
-    int priv = tg.fam == 0 ? spec.effort_priv : tg.fam == 1 ? spec.depla_priv : spec.reac_priv;
-    if (priv < 0) {
+    SurchEnvRow& row = rows_of(tg)[tg.row];
+    const SurchTargetResult& tr = evals[i];
+    if (priv_of(tg) < 0) {
       row.lo[static_cast<std::size_t>(tg.comp)] = tr.lo.value;
       row.hi[static_cast<std::size_t>(tg.comp)] = tr.hi.value;
-      continue;
+      return;
     }
-    double il_peak = 0;
-    for (double e : tr.il.eta) il_peak = std::max(il_peak, std::fabs(e));
-    if (core.ecc)
-      for (double e : ilT[i].eta) il_peak = std::max(il_peak, std::fabs(e));
+    const double il_peak = il_peaks[i];
     for (int side = 0; side < 2; ++side) {
       const SurchExtreme& ex = side == 0 ? tr.lo : tr.hi;
       std::array<double, 6>& out = side == 0 ? row.lo : row.hi;
@@ -4765,15 +5054,16 @@ SurchEnvelope run_surch_envelope(const Model& model, const Tablier& tablier, con
         out.fill(0.0);
         continue;
       }
-      LoadCase lc = placement_case(model, core.spans, ex.placement, "SURCH");
+      LoadCase lc = placement_case(model, core.spans, ex.placement, "SURCH",
+                                   on_points ? &il_pts[i] : nullptr);
       if (lc.loads.empty()) {
         out.fill(0.0);
         continue;
       }
-      out = read_state(tg.fam, row, ctx->solve_case(lc, so));
+      out = read_state(tg.fam, row, replay(tg.fam, row, lc));
       out[static_cast<std::size_t>(tg.comp)] = ex.value;
     }
-  }
+  });
   return env;
 }
 

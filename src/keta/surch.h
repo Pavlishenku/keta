@@ -1,5 +1,6 @@
 #pragma once
 #include <functional>
+#include <limits>
 #include <vector>
 
 #include "keta/influence.h"
@@ -259,6 +260,8 @@ struct SurchOptions {
   bool concomitant = true;
   bool eccentric_lanes = false;
   int out_stations = 11;
+  std::size_t concomitant_max = std::numeric_limits<std::size_t>::max();
+  std::size_t il_chunk = 2048;
 };
 
 SurchResults run_surch(const Model& model, const Tablier& tablier, const SurchDef& def,

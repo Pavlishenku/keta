@@ -277,6 +277,7 @@ void install_legacy_domains(LegacyRuntime& rt) {
   LegacyDomains* raw = st.get();
   rt.domain_handler = [raw](const Statement& s) { return raw->handle(s); };
   rt.domain_block = [raw] { return raw->open_block_name(); };
+  rt.domain_sync = [raw] { raw->sync_materials(); };
   rt.domain_resu = [raw](const std::vector<std::vector<std::string>>& req) {
     return raw->resu_feu(req);
   };
@@ -1289,7 +1290,7 @@ LegacyPolygon LegacyDomains::cable_polygon(const Model& m, const Tendon& t, cons
 }
 
 std::vector<LegacyRuntime::CableRow> LegacyDomains::cable_rows(
-    const Model& m, const Tendon& t, double pas, const std::function<double(double)>& sigma_at,
+    const Model& m, const Tendon& t, double pas, const std::function<double(double, std::size_t)>& sigma_at,
     double sigma0, const std::function<double(double)>& ref,
     std::vector<LegacyRuntime::CableRow>* vertices) const {
   std::vector<LegacyRuntime::CableRow> rows;
@@ -1330,7 +1331,7 @@ std::vector<LegacyRuntime::CableRow> LegacyDomains::cable_rows(
     r.x = p.x();
     r.y = p.y();
     r.z = p.z();
-    r.sigma = sigma_at(s);
+    r.sigma = sigma_at(s, 0);
     r.dsigma = r.sigma - (ref ? ref(s) : sigma0);
     rows.push_back(r);
   };
@@ -1344,9 +1345,12 @@ std::vector<LegacyRuntime::CableRow> LegacyDomains::cable_rows(
     const std::size_t nv = poly->s.size();
     std::vector<Vec3> X(nv);
     std::vector<double> S(nv), D(nv);
+    const double tie = 1e-9 * std::max(1.0, std::fabs(poly->s.back() - poly->s.front()));
+    std::size_t rank = 0;
     for (std::size_t k = 0; k < nv; ++k) {
+      rank = k > 0 && std::fabs(poly->s[k] - poly->s[k - 1]) <= tie ? rank + 1 : 0;
       X[k] = poly->g.size() == nv ? poly->g[k] : pos(poly->s[k]);
-      S[k] = sigma_at(poly->s[k]);
+      S[k] = sigma_at(poly->s[k], rank);
       D[k] = S[k] - (ref ? ref(poly->s[k]) : sigma0);
     }
     auto lerp_row = [&](std::size_t j, double w) {
@@ -1405,9 +1409,7 @@ std::vector<Load> LegacyDomains::cable_loads(const Model& m, const Tendon& t, co
                                           const PrecDef& p, double fraction, int nsub) {
   if (!rt_->opt_.cables_legacy) return tendon_loads(m, t, fraction, nsub);
   const LegacyPolygon poly = cable_polygon(m, t, c, p.pretension);
-  const ForceProfile fp = tendon_force_profile(m, t);
-  std::vector<double> T(poly.s.size());
-  for (std::size_t k = 0; k < T.size(); ++k) T[k] = fraction * fp.at(poly.s[k]);
+  const std::vector<double> T = legacy_vertex_forces(tendon_force_profile(m, t), poly.s, fraction);
   return legacy_polygon_loads(m, t, poly, T, p.pretension);
 }
 
@@ -1891,7 +1893,7 @@ Tendon LegacyDomains::build_tendon(const Model& m, const CableDef& c, const Prec
     const LegacyPolygon poly = cable_polygon(m, t, c, false);
     const std::vector<double> cf = legacy_chord_coefficients(poly, t.losses);
     bool ascending = poly.s.size() >= 2 && !cf.empty();
-    for (std::size_t k = 1; ascending && k < poly.s.size(); ++k) ascending = poly.s[k] > poly.s[k - 1];
+    for (std::size_t k = 1; ascending && k < poly.s.size(); ++k) ascending = poly.s[k] >= poly.s[k - 1];
     bool ok = false;
     std::vector<double> T;
     if (ascending)
@@ -2090,10 +2092,11 @@ void LegacyDomains::lower_cable_actions() {
           const ForceProfile fp0 = tendon_force_profile(m, t0);
           const double P0 = t.jack_force;
           const bool tension = a.tension;
-          std::function<double(double)> sig = [&, deficit, P0, tension](double sk) {
+          std::function<double(double, std::size_t)> sig = [&, deficit, P0, tension](double sk,
+                                                                                 std::size_t rk) {
             if (sheathed(sk)) return 0.0;
-            const double p0 = fp0.at(sk);
-            return (frac * fp.at(sk) - (tension ? 0.0 : p0) +
+            const double p0 = fp0.at(sk, rk);
+            return (frac * fp.at(sk, rk) - (tension ? 0.0 : p0) +
                     (deficit ? P0 - p0 - inst_force : 0.0)) /
                    Ap;
           };
@@ -2621,7 +2624,9 @@ Support LegacyDomains::support_of(Id aid) const {
     sp.fixed[static_cast<std::size_t>(c)] =
         autob[static_cast<std::size_t>(c)] || s.fix[static_cast<std::size_t>(c)];
   sp.spring = s.spring;
+  if (const std::optional<Mat6> k6 = rt_->support_spring6(s); k6 && k6->squaredNorm() > 0) sp.spring6 = *k6;
   sp.rot = s.rot;
+  sp.tag = aid;
   if (s.decol != 0) {
     sp.decol_axis = s.decol_axis;
     sp.decol_sign = s.decol;
@@ -2739,7 +2744,7 @@ void LegacyDomains::phasage_stmt(const Statement& st, const std::string& head) {
         std::vector<Id> ids = rt_->id_list(st, i, rt_->all_appui_ids());
         for (Id a : ids) {
           if (on) phas_cur_.add_supports.push_back(support_of(a));
-          else phas_cur_.remove_support_nodes.push_back(support_of(a).node);
+          else phas_cur_.remove_support_tags.push_back(a);
           (on ? phas_appui_on_ : phas_appui_off_).push_back(a);
           phas_log_.push_back({on ? ActivationOp::NodeUp : ActivationOp::NodeDown,
                                support_of(a).node});
@@ -2850,8 +2855,8 @@ void LegacyDomains::phasage_stmt(const Statement& st, const std::string& head) {
       phas_appui_mods_[a] = d;
       const Support after = support_of(a);
       if (after.node != before.node) {
+        phas_cur_.remove_support_tags.push_back(a);
         phas_cur_.add_supports.push_back(after);
-        phas_cur_.remove_support_nodes.push_back(before.node);
         phas_log_.push_back({ActivationOp::NodeDown, before.node});
       } else {
         phas_cur_.modify_supports.push_back(after);
@@ -2868,10 +2873,26 @@ void LegacyDomains::phasage_stmt(const Statement& st, const std::string& head) {
       (void)v;
       if (k != phas_id_) all.push_back(k);
     }
+    std::set<Id> seen;
+    std::function<double(Id)> end_date = [&](Id p) {
+      const PhasageDef& pd = phasages.at(p);
+      double t = 0;
+      if (!seen.insert(p).second) return t;
+      for (const Phase& ph : pd.plan.phases) t = std::max(t, ph.time);
+      for (Id q : pd.suite)
+        if (phasages.count(q)) t = std::max(t, end_date(q));
+      return t;
+    };
+    double resumed = phas_time_;
     for (Id p : rt_->id_list(st, i, all)) {
       require(p != phas_id_ && phasages.count(p),
               "SUITE PHASAGE " + std::to_string(p) + " — phasage non defini (p.182)");
       def.suite.push_back(p);
+      resumed = std::max(resumed, end_date(p));
+    }
+    if (resumed > phas_time_ + 1e-12) {
+      flush_phase(true);
+      phas_time_ = resumed;
     }
     return;
   }
@@ -3776,6 +3797,7 @@ void LegacyDomains::exec_surch(const Statement& st) {
 
   SurchOptions opt;
   opt.stations_per_bar = 3;
+  opt.concomitant_max = 1;
   if (rt_->option_ == 0) {
     opt.down = Vec3(0, -1, 0);
     opt.reac_comp = 1;
@@ -4028,9 +4050,15 @@ void LegacyDomains::exec_surch(const Statement& st) {
       }
       tab.rep_trans = std::move(merged);
     }
-    rt_->surch_results[id] = run_surch(m, tab, d, opt);
+    rt_->surch_results[id] = rt_->surch_sweep_read ? run_surch(m, tab, d, opt) : SurchResults{};
     rt_->stamp_cara("SURCH", id);
-    const SurchEnvSpec spec = env_spec(d, id);
+    SurchEnvSpec spec = env_spec(d, id);
+    if (!rt_->surch_depla_read && spec.depla_priv < 0 &&
+        std::none_of(spec.depla_priv_fibre.begin(), spec.depla_priv_fibre.end(), [](int k) { return k >= 0; })) {
+      spec.depla_sections.clear();
+      spec.depla_fibres.clear();
+      spec.depla_priv_fibre.clear();
+    }
     rt_->surch_envelopes[id] = run_surch_envelope(m, tab, d, spec, opt);
     rt_->surch_reac_priv[id] = spec.reac_priv;
     {
@@ -4102,7 +4130,7 @@ bool same_load(const Load& a, const Load& b) {
 bool same_supports(const std::vector<Support>& a, const std::vector<Support>& b) {
   if (a.size() != b.size()) return false;
   for (std::size_t k = 0; k < a.size(); ++k)
-    if (!equal_support(a[k], b[k])) return false;
+    if (!equal_support(a[k], b[k]) || a[k].tag != b[k].tag) return false;
   return true;
 }
 bool same_action(const TensionAction& a, const TensionAction& b) {
@@ -4112,7 +4140,7 @@ bool same_action(const TensionAction& a, const TensionAction& b) {
 bool same_phase(const Phase& a, const Phase& b) {
   if (a.name != b.name || a.time != b.time || a.activate_bars != b.activate_bars ||
       a.deactivate_bars != b.deactivate_bars || !same_supports(a.add_supports, b.add_supports) ||
-      a.remove_support_nodes != b.remove_support_nodes || a.cases != b.cases ||
+      a.remove_support_nodes != b.remove_support_nodes || a.remove_support_tags != b.remove_support_tags || a.cases != b.cases ||
       a.tension.size() != b.tension.size() || a.activate_age != b.activate_age ||
       a.activate_rel != b.activate_rel || !same_supports(a.modify_supports, b.modify_supports) ||
       a.jack_support_nodes != b.jack_support_nodes || a.inject != b.inject)
@@ -4228,14 +4256,24 @@ void LegacyDomains::exec_phasage(const Statement& st) {
     Model& m = run->model;
     m.cases.clear();
     m.combos.clear();
+    m.supports.clear();
+    if (rt_->option_ != 2) {
+      std::array<bool, 6> autob{};
+      if (rt_->option_ == 0) autob = {false, false, true, true, true, false};
+      else autob = {true, true, false, false, false, true};
+      for (const Node& n : m.nodes) {
+        m.add_support(n.id, autob, {});
+        m.supports.back().implicit = true;
+      }
+    }
     std::vector<LoadCase> lowered(plan_cases.size());
     std::vector<bool> is_lowered(plan_cases.size(), false);
     std::map<Id, std::size_t> case_at;
     for (std::size_t c = 0; c < plan_cases.size(); ++c) case_at.emplace(plan_cases[c].id, c);
-    auto lower_case = [&](std::size_t c) {
+    auto lower_case = [&](std::size_t c, bool say) {
       if (is_lowered[c]) return;
       lowered[c] = plan_cases[c];
-      lowered[c].loads = rt_->lower_loads(lowered[c].loads, &m);
+      lowered[c].loads = rt_->lower_loads(lowered[c].loads, &m, say);
       is_lowered[c] = true;
     };
     {
@@ -4265,11 +4303,11 @@ void LegacyDomains::exec_phasage(const Statement& st) {
           }
         }
         for (Id c : std::get<0>(seq[k]).cases)
-          if (auto at = case_at.find(c); at != case_at.end()) lower_case(at->second);
+          if (auto at = case_at.find(c); at != case_at.end()) lower_case(at->second, k >= own_first);
       }
     }
     for (std::size_t c = 0; c < plan_cases.size(); ++c) {
-      lower_case(c);
+      lower_case(c, true);
       m.cases.push_back(std::move(lowered[c]));
     }
 
@@ -4461,10 +4499,23 @@ void LegacyDomains::exec_phasage(const Statement& st) {
         bool pret = false;
         const LegacyPolygon* poly = poly_of(mm, t, pret);
         if (!poly) return tendon_loads(mm, t, fraction);
-        const ForceProfile fp = tendon_force_profile(mm, t);
-        std::vector<double> T(poly->s.size());
-        for (std::size_t k = 0; k < T.size(); ++k) T[k] = fraction * fp.at(poly->s[k]);
+        const std::vector<double> T = legacy_vertex_forces(tendon_force_profile(mm, t), poly->s, fraction);
         return legacy_polygon_loads(mm, t, *poly, T, pret);
+      };
+      auto marks = std::make_shared<std::map<Id, std::vector<char>>>();
+      po.tendon_loads_after_fn = [poly_of, marks](const Model& mm, const Tendon& t, double fraction) {
+        bool pret = false;
+        const LegacyPolygon* poly = poly_of(mm, t, pret);
+        if (!poly) return tendon_loads(mm, t, fraction);
+        auto it = marks->find(t.id);
+        if (it == marks->end()) {
+          std::vector<char> rec;
+          if (!pret) legacy_polygon_loads(mm, t, *poly, std::vector<double>(poly->x.size(), 0.0), pret, nullptr, &rec);
+          if (std::find(rec.begin(), rec.end(), 1) == rec.end()) rec.clear();
+          it = marks->emplace(t.id, std::move(rec)).first;
+        }
+        const std::vector<double> T = legacy_vertex_forces(tendon_force_profile(mm, t), poly->s, fraction);
+        return legacy_polygon_loads(mm, t, *poly, T, pret, it->second.empty() ? nullptr : &it->second);
       };
       po.tendon_vertices_fn = [poly_of](const Model& mm, const Tendon& t) {
         PhasingOptions::TendonVertices v;
@@ -4475,16 +4526,27 @@ void LegacyDomains::exec_phasage(const Statement& st) {
         v.x = poly->x;
         v.c = legacy_chord_coefficients(*poly, t.losses);
         if (!v.c.empty()) v.chord = poly->chord;
+        v.g = poly->g;
         return v;
       };
     }
     po.legacy_creep_bars = &legacy_creep_bars;
     po.legacy_tension_creep_bars = &legacy_tension_creep_bars;
     po.legacy_fibre_layout = rt_->option_;
+    if (rt_->opt_.bar_end_legacy) po.end_station_xi = static_cast<double>(0.999999f);
     po.creep_along_bar = true;
     po.local_losses = true;
     po.born_deformed = true;
     po.threads = rt_->opt_.threads;
+    {
+      std::vector<char> keep(plan.phases.size(), 0);
+      if (!keep.empty()) keep.back() = 1;
+      for (const auto& e : def.etats)
+        if (own_first + e.first < keep.size()) keep[own_first + e.first] = 1;
+      for (std::size_t k = 0; k < def.phase_envs.size(); ++k)
+        if (!def.phase_envs[k].empty() && own_first + k < keep.size()) keep[own_first + k] = 1;
+      po.keep_result = [keep](std::size_t i) { return i >= keep.size() || keep[i] != 0; };
+    }
     if (rt_->etude_pas_hint > 0)
       po.stations_per_bar = std::max(2, static_cast<int>(rt_->etude_pas_hint) + 1);
     run->sections = rt_->etude_stations_for(m);
@@ -4612,8 +4674,16 @@ void LegacyDomains::exec_phasage(const Statement& st) {
       rt_->result_appuis_[{"PHASAGE", id}] = phase_appuis.back();
       rt_->result_appui_defs_[{"PHASAGE", id}] = phase_appui_defs.back();
     }
-    auto interp_loss = [](const std::vector<std::pair<double, double>>& f, double s) {
+    auto interp_loss = [](const std::vector<std::pair<double, double>>& f, double s, std::size_t rank) {
       if (f.empty()) return 0.0;
+      {
+        const double tol = 1e-9 * std::max(1.0, std::fabs(f.back().first - f.front().first));
+        std::size_t lo = 0;
+        while (lo < f.size() && f[lo].first < s - tol) ++lo;
+        std::size_t hi = lo;
+        while (hi < f.size() && f[hi].first <= s + tol) ++hi;
+        if (hi - lo >= 2) return f[lo + std::min(rank, hi - lo - 1)].second;
+      }
       if (s <= f.front().first) return f.front().second;
       if (s >= f.back().first) return f.back().second;
       auto it = std::upper_bound(f.begin(), f.end(), s,
@@ -4646,14 +4716,14 @@ void LegacyDomains::exec_phasage(const Statement& st) {
         if (pret) ref = [&](double sk) { return bonded(sk) ? sigma0 : 0.0; };
         if (tf.bed)
           tab.rows = cable_rows(m, *ct, cd->second.pas_cable,
-                                [&](double sk) { return bonded(sk) ? ratio * sigma0 : 0.0; },
+                                [&](double sk, std::size_t) { return bonded(sk) ? ratio * sigma0 : 0.0; },
                                 sigma0, ref, &tab.vertices);
         else
           tab.rows = cable_rows(m, *ct, cd->second.pas_cable,
-                                [&](double sk) {
-                                  const double P = fp.at(sk);
+                                [&](double sk, std::size_t rk) {
+                                  const double P = fp.at(sk, rk);
                                   if (P <= 0) return 0.0;
-                                  return (ratio * P - interp_loss(tf.local_loss, sk)) / Ap;
+                                  return (ratio * P - interp_loss(tf.local_loss, sk, rk)) / Ap;
                                 },
                                 sigma0, ref, &tab.vertices);
         tabs.push_back(std::move(tab));

@@ -96,8 +96,12 @@ struct PhasingOptions {
     std::vector<double> s;
     std::vector<Vec3> x;
     std::vector<double> chord, c;
+    std::vector<Vec3> g;
   };
   std::function<TendonVertices(const Model&, const Tendon&)> tendon_vertices_fn;
+  std::function<bool(std::size_t)> keep_result;
+  std::function<std::vector<Load>(const Model&, const Tendon&, double)> tendon_loads_after_fn;
+  double end_station_xi = 1.0;
 };
 
 CaseResult weighted_state(const PhaseResult& phase, double w_g, double w_po, double w_dp);

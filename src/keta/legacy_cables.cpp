@@ -191,11 +191,26 @@ LegacyPolygon legacy_polygon_spatial(const Model& model, const Tendon& t, const 
   return poly;
 }
 
+std::vector<double> legacy_vertex_forces(const ForceProfile& fp, const std::vector<double>& s,
+                                         double fraction) {
+  std::vector<double> T(s.size());
+  const double tol = s.empty() ? 0.0 : 1e-9 * std::max(1.0, std::fabs(s.back() - s.front()));
+  std::size_t rank = 0;
+  for (std::size_t k = 0; k < s.size(); ++k) {
+    rank = k > 0 && std::fabs(s[k] - s[k - 1]) <= tol ? rank + 1 : 0;
+    T[k] = fraction * fp.at(s[k], rank);
+  }
+  return T;
+}
+
 std::vector<Load> legacy_polygon_loads(const Model& model, const Tendon& t, const LegacyPolygon& poly,
-                                    const std::vector<double>& T, bool pretension) {
+                                    const std::vector<double>& T, bool pretension,
+                                    const std::vector<char>* usable, std::vector<char>* recorded) {
   std::vector<Load> out;
   const std::size_t n = poly.x.size();
+  if (recorded) recorded->assign(t.bars.size(), 0);
   if (n < 2 || T.size() != n) return out;
+  if (usable && usable->size() != t.bars.size()) usable = nullptr;
   std::vector<double> s0(t.bars.size(), 0.0), L(t.bars.size(), 0.0);
   double acc = 0;
   for (std::size_t bi = 0; bi < t.bars.size(); ++bi) {
@@ -304,6 +319,13 @@ std::vector<Load> legacy_polygon_loads(const Model& model, const Tendon& t, cons
   };
   if (poly.g.size() == n) {
     const std::size_t nb = t.bars.size();
+    auto in_use = [&](std::size_t bi) { return !usable || (*usable)[bi] != 0; };
+    std::size_t nuse = 0, last_use = nb - 1;
+    for (std::size_t bi = 0; bi < nb; ++bi)
+      if (in_use(bi)) {
+        ++nuse;
+        last_use = bi;
+      }
     struct Cand {
       bool node = false;
       std::size_t bi = 0;
@@ -316,9 +338,10 @@ std::vector<Load> legacy_polygon_loads(const Model& model, const Tendon& t, cons
                                    : 0.5 * std::min(i > 0 ? poly.chord[i - 1] : 0.0,
                                                     i + 1 < n ? poly.chord[i] : 0.0);
       Cand best, second;
+      std::size_t second_by = 0;
       bool has_best = false, has_second = false;
       for (std::size_t bi = 0; bi < nb; ++bi) {
-        if (L[bi] <= 0) continue;
+        if (L[bi] <= 0 || !in_use(bi)) continue;
         const Vec3 e = C[bi].row(0).transpose();
         const Vec3 r = P - A[bi];
         double x = r.dot(e);
@@ -344,6 +367,7 @@ std::vector<Load> legacy_polygon_loads(const Model& model, const Tendon& t, cons
         if (!has_best || c.d < best.d) {
           if (has_best) {
             second = best;
+            second_by = best.bi;
             has_second = true;
           }
           const double h = c.node ? 0.0 : std::min({hw, c.x, L[bi] - c.x});
@@ -355,17 +379,22 @@ std::vector<Load> legacy_polygon_loads(const Model& model, const Tendon& t, cons
           c.xa = c.node ? c.x : std::max(0.0, c.x - hw);
           c.xb = c.node ? c.x : std::min(L[bi], c.x + hw);
           second = c;
+          second_by = best.bi;
           has_second = true;
         }
       }
       if (!has_best) continue;
       bool D = false;
-      if (!end_vertex && nb >= 2) {
-        const std::size_t lb = nb - 1;
+      if (!end_vertex && nuse >= 2) {
+        const std::size_t lb = last_use;
         const Vec3 e = C[lb].row(0).transpose();
         D = (P - A[lb]).squaredNorm() <= (P - A[lb] - L[lb] * e).squaredNorm();
       }
       if (has_second && ((!best.node && second.node) || (best.d < second.d && !D))) has_second = false;
+      if (recorded) {
+        (*recorded)[best.bi] = 1;
+        if (has_second && !second.node) (*recorded)[second_by] = 1;
+      }
       const double wgt = has_second ? 0.5 : 1.0;
       auto place = [&](const Cand& c) {
         const std::size_t bi = c.bi;

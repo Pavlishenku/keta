@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <map>
 #include <unordered_map>
 
 #include "keta/element.h"
@@ -429,6 +430,47 @@ double env_value(const Model& model, const EnvSpec& spec, const CaseResult& r) {
   return station_value(model, spec, r, spec.bar, spec.station, xx);
 }
 
+namespace {
+
+CaseResult combine_states(const std::vector<const CaseResult*>& src, const std::vector<double>& coef,
+                          const std::string& name) {
+  bool same = true;
+  for (const CaseResult* c : src) {
+    if (c->reactions.size() != src.front()->reactions.size()) {
+      same = false;
+      break;
+    }
+    for (std::size_t k = 0; k < c->reactions.size(); ++k)
+      if (c->reactions[k].node != src.front()->reactions[k].node) {
+        same = false;
+        break;
+      }
+    if (!same) break;
+  }
+  if (same) return combine_results(src, coef, 0, name);
+  std::vector<Reaction> lay;
+  std::map<Id, std::size_t> at;
+  for (const CaseResult* c : src)
+    for (const Reaction& re : c->reactions)
+      if (at.emplace(re.node, lay.size()).second) {
+        lay.push_back(re);
+        lay.back().R.setZero();
+      }
+  std::vector<CaseResult> laid;
+  laid.reserve(src.size());
+  std::vector<const CaseResult*> ptr;
+  for (const CaseResult* c : src) {
+    laid.push_back(*c);
+    CaseResult& l = laid.back();
+    l.reactions = lay;
+    for (const Reaction& re : c->reactions) l.reactions[at.at(re.node)] = re;
+  }
+  for (const CaseResult& l : laid) ptr.push_back(&l);
+  return combine_results(ptr, coef, 0, name);
+}
+
+}
+
 EnvRun env_run(const Model& model, const EnvSpec& spec, const std::vector<EnvSource>& sources) {
   require(!sources.empty(), "ENV: no sources");
   model.index();
@@ -451,8 +493,8 @@ EnvRun env_run(const Model& model, const EnvSpec& spec, const std::vector<EnvSou
     smax.push_back(source_state(sources[i], out.alt_max[i]));
     smin.push_back(source_state(sources[i], out.alt_min[i]));
   }
-  out.state_max = combine_results(smax, out.coef_max, 0, "env max");
-  out.state_min = combine_results(smin, out.coef_min, 0, "env min");
+  out.state_max = combine_states(smax, out.coef_max, "env max");
+  out.state_min = combine_states(smin, out.coef_min, "env min");
 
   if (spec.has_reac) {
     out.has_reac = true;

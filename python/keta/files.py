@@ -207,7 +207,7 @@ def _deck_options(rules: DeckRules | None, threads: int | None, write_files: boo
         raise ValueError(f"{name}: threads is a count >= 1 or None (every hardware thread), got {threads!r}")
     return {"pas_conv": rules.convoy_grid_only, "fluage_legacy": rules.legacy_creep, "pertes_legacy": rules.legacy_losses,
             "spectre_legacy": rules.legacy_spectrum, "cables_legacy": rules.legacy_cables, "feu_legacy": rules.legacy_fire,
-            "threads": threads or 0, "write_files": write_files}
+            "fin_barre_legacy": rules.legacy_bar_end, "threads": threads or 0, "write_files": write_files}
 
 def from_deck(source: str, *, gravity: float = 1.0, is_path: bool = False, rules: DeckRules | None = None,
               write_files: bool = False, threads: int | None = None) -> tuple[Model, DeckInfo]:

@@ -181,6 +181,7 @@ struct Support {
   int decol_axis = -1;
   int decol_sign = 1;
   std::array<double, 6> cap{};
+  Id tag = 0;
   bool any() const {
     for (bool b : fixed)
       if (b) return true;
@@ -359,6 +360,8 @@ struct TaperedSource {
   SectionProps orig, mid, ext;
 };
 
+class TaperedTable;
+
 struct TaperedBar {
   Mat12 ke = Mat12::Zero();
   std::function<Vec12(const Load&)> f0;
@@ -368,6 +371,7 @@ struct TaperedBar {
       recover;
   std::function<SectionProps(double t)> props;
   TaperedSource source;
+  std::shared_ptr<const TaperedTable> table;
 };
 
 struct Combination {
@@ -475,6 +479,7 @@ struct Phase {
   Regime regime = Regime::Linear;
   std::vector<std::pair<Id, Vec6>> imperfection;
   bool flush_k1 = false;
+  std::vector<Id> remove_support_tags;
 };
 
 struct PhasePlan {

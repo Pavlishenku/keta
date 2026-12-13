@@ -20,13 +20,13 @@ namespace {
 
 int usage() {
   std::printf(
-      "keta 2.0.1 — bar-structure analysis kernel\n"
+      "keta 2.1.0 — bar-structure analysis kernel\n"
       "usage:\n"
       "  keta run <model.json> [--out results.json] [--stations N]\n"
       "  keta legacy <deck> [--gravity G] [--out model.json] [--run]\n"
       "  keta session <deck> [--gravity G] [--edition legacy|keta] [--pas-conv]\n"
       "                           [--fluage-legacy] [--pertes-legacy] [--spectre-legacy] [--cables-legacy]\n"
-      "                           [--feu-legacy] [--threads N]\n"
+      "                           [--feu-legacy] [--fin-barre-legacy] [--threads N] [--tout-calculer]\n"
       "                           [--erreur FILE] [--progress]\n"
       "                           (full legacy session: the deck drives\n"
       "                            EXEC/RESU/SORTIE/GET/graphics)\n"
@@ -52,8 +52,15 @@ int usage() {
       "                  rigid arms at the hot centroid of bar 1, its results\n"
       "                  edited on that axis (default: each bar on the node\n"
       "                  line with its own hot centroid)\n"
+      "      --fin-barre-legacy: the end section of a bar read where the original reads\n"
+      "                  it, a millionth of the length before the end: a load in that\n"
+      "                  last millionth is left out (default: at the end exactly)\n"
       "      --threads N: workers of the PHASAGE station recovery (default 0 =\n"
       "                  all cores; results identical for any N)\n"
+      "      --tout-calculer: compute what no statement of the deck reads too (by\n"
+      "                  default a reading ahead of the deck and its LIRE files skips\n"
+      "                  the EXEC SURCH station sweep without DESS and its displacement\n"
+      "                  targets without DEPLA, PRESS or DESS; results identical)\n"
       "      --erreur FILE: the run's log and messages, located by file and\n"
       "                  line, as the original's erreur.txt (default erreur.txt in the\n"
       "                  working directory; \"\" writes none)\n"
@@ -137,7 +144,9 @@ int main(int argc, char** argv) {
       so.spectre_legacy = has_flag(argc, argv, "--spectre-legacy");
       so.cables_legacy = has_flag(argc, argv, "--cables-legacy");
       so.feu_legacy = has_flag(argc, argv, "--feu-legacy");
+      so.bar_end_legacy = has_flag(argc, argv, "--fin-barre-legacy");
       if (const char* t = opt_value(argc, argv, "--threads")) so.threads = std::atoi(t);
+      so.read_ahead = !has_flag(argc, argv, "--tout-calculer");
       std::ifstream f(path);
       require(f.good(), "cannot open '" + path + "'");
       std::stringstream ss;

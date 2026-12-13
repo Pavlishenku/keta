@@ -1,4 +1,5 @@
 #include "keta/statics.h"
+#include "keta/tapered.h"
 #include "keta/errors.h"
 
 #include <map>
@@ -323,6 +324,9 @@ void recover_stations(const Model& model, const BarElement& el, const BarSpanLoa
     double GAy = sec.Avy > 0 ? mat.G() * sec.Avy : 0;
     double GAz = sec.Avz > 0 ? mat.G() * sec.Avz : 0;
     double h_uniform = L / (n - 1);
+    const TaperedBar* tbar = props_at ? model.tapered_of(b.id) : nullptr;
+    const TaperedTable* tab = tbar ? tbar->table.get() : nullptr;
+    const double invE = 1.0 / mat.E, invG = 1.0 / mat.G();
     auto EI_at = [&](int plane, double x) {
       if (!props_at) return plane == 1 ? EIz : EIy;
       SectionProps p = (*props_at)(std::min(std::max(x / L, 0.0), 1.0));
@@ -369,6 +373,21 @@ void recover_stations(const Model& model, const BarElement& el, const BarSpanLoa
         for (std::size_t q = 1; q < cuts.size(); ++q) {
           const double pa = cuts[q - 1], pb = cuts[q];
           if (pb - pa <= 0) continue;
+          if (tab) {
+            const int ci = plane == 1 ? 5 : 4, cs = plane == 1 ? 1 : 2;
+            const bool own_shear = GA > 0 && tab->defined(cs);
+            double i0 = 0, i1 = 0, i2 = 0;
+            tab->integrate(pa / L, pb / L, [&](double t, const TaperedTable::Vec& cc, double w) {
+              const double x = t * L, wx = w * L;
+              const double cg = sgn * (moment_at(plane, x) * (cc(ci) * invE) - (kap0 + (dkap + c2kap * x) * x));
+              i0 += wx * cg;
+              i1 += wx * (pb - x) * cg;
+              if (GA > 0) i2 += wx * shear_at(c, x, false) * (own_shear ? cc(cs) * invG : 1.0 / GA);
+            });
+            vk += (pb - pa) * dk + i1 + i2;
+            dk += i0;
+            continue;
+          }
           if (props_at) {
             const Vec3 I = adaptive_gauss(
                 [&](double x) {
@@ -440,7 +459,16 @@ void recover_stations(const Model& model, const BarElement& el, const BarSpanLoa
         std::vector<double> cuts;
         in.cuts(xa, xb, [](const PointAt& p) { return p.M(0) != 0.0; }, true, cuts);
         double t = tw[static_cast<std::size_t>(k - 1)];
-        for (std::size_t q = 1; q < cuts.size(); ++q)
+        for (std::size_t q = 1; q < cuts.size(); ++q) {
+          if (tab) {
+            tab->integrate(cuts[q - 1] / L, cuts[q] / L, [&](double tt, const TaperedTable::Vec& cc, double w) {
+              const double x = tt * L;
+              t += w * L *
+                   (-(f_end(3) + in.point_moment(0, x, false)) * (cc(3) * invG) + sp.kappa_x +
+                    (sp.dkappa_x + sp.c2kappa_x * x) * x);
+            });
+            continue;
+          }
           t += adaptive_gauss(
                    [&](double x) {
                      const double g = GJ_at(x);
@@ -449,6 +477,7 @@ void recover_stations(const Model& model, const BarElement& el, const BarSpanLoa
                                  0, 0);
                    },
                    cuts[q - 1], cuts[q])(0);
+        }
         for (const KinkAt& kk : sp.kinks)
           if (kk.dthx != 0.0 && kk.a > xa && kk.a <= xb) t += kk.dthx;
         tw[static_cast<std::size_t>(k)] = t;
@@ -490,7 +519,15 @@ void recover_stations(const Model& model, const BarElement& el, const BarSpanLoa
         if (props_at) {
           std::vector<double> cuts;
           in.cuts(xa, xb, [](const PointAt& p) { return p.F(0) != 0.0; }, true, cuts);
-          for (std::size_t q = 1; q < cuts.size(); ++q)
+          for (std::size_t q = 1; q < cuts.size(); ++q) {
+            if (tab) {
+              tab->integrate(cuts[q - 1] / L, cuts[q] / L, [&](double tt, const TaperedTable::Vec& cc, double w) {
+                const double x = tt * L;
+                u += w * L *
+                     (-(f_end(0) + in.force(0, x, false)) * (cc(0) * invE) + sp.eps0 + (sp.deps0 + sp.c2eps0 * x) * x);
+              });
+              continue;
+            }
             u += adaptive_gauss(
                      [&](double x) {
                        return Vec3(-(f_end(0) + in.force(0, x, false)) / EA_at(x) + sp.eps0 +
@@ -498,6 +535,7 @@ void recover_stations(const Model& model, const BarElement& el, const BarSpanLoa
                                    0, 0);
                      },
                      cuts[q - 1], cuts[q])(0);
+          }
           continue;
         }
         std::vector<double> cuts;
@@ -744,6 +782,30 @@ Vec12 beam_column_f0(const Model& model, const BarElement& el, const BarSpanLoad
   return f0;
 }
 
+std::vector<double> lowered_end_stations(const std::vector<double>* custom_x, int n_st, double L,
+                                         double xi) {
+  std::vector<double> xs;
+  if (!(xi < 1.0)) return xs;
+  if (custom_x && !custom_x->empty()) {
+    xs = *custom_x;
+  } else {
+    const int n = std::max(1, n_st);
+    for (int k = 0; k < n; ++k) xs.push_back(n == 1 ? L / 2 : L * k / (n - 1));
+  }
+  double prev = 0;
+  for (double& x : xs) {
+    if (x >= L) x = std::max(prev, xi * L);
+    prev = x;
+  }
+  return xs;
+}
+
+void restore_end_stations(BarResult& br, double L, double xi) {
+  if (!(xi < 1.0)) return;
+  for (Station& st : br.stations)
+    if (st.x >= xi * L) st.x = L;
+}
+
 void recover_beam_column(const Model& model, const BarElement& el, const BarSpanLoads& sp,
                          const Vec12& f0_exact, double N, const Vec12& u_nodal,
                          const StaticOptions& opt, BarResult& br) {
@@ -756,8 +818,16 @@ void recover_beam_column(const Model& model, const BarElement& el, const BarSpan
     if (it != opt.stations_abs->end() && !it->second.empty()) custom_x = &it->second;
   }
   if (opt.stations_per_bar <= 0 && !custom_x) return;
+  const std::vector<double> lowered =
+      lowered_end_stations(custom_x, opt.stations_per_bar, el.L(), opt.end_station_xi);
+  if (!lowered.empty()) custom_x = &lowered;
   recover_stations(model, el, sp, br.end_forces_local, u_local, opt.stations_per_bar, br, custom_x,
                    nullptr, opt.forces_only);
+  struct Restore {
+    BarResult& br;
+    double L, xi;
+    ~Restore() { restore_end_stations(br, L, xi); }
+  } restore{br, el.L(), opt.end_station_xi};
   if (el.bar().kind != BarKind::Frame) return;
   BcBar bc = bc_setup(model, el, sp, N);
   SpanIntegrals in{sp};
@@ -833,11 +903,17 @@ CaseResult recover_case(const Model& model, const Assembled& asm_, const CaseLoa
     const TaperedBar* tb = model.tapered_of(b.id);
     br.end_forces_local = tb ? Vec12(tb->ke * u_local - cl.f0[e])
                              : el.end_forces_local(u_local, cl.f0[e]);
+    if (opt.station_bars && !opt.station_bars->count(b.id)) return;
     const std::vector<double>* custom_x = nullptr;
     if (opt.stations_abs) {
       auto it = opt.stations_abs->find(b.id);
       if (it != opt.stations_abs->end() && !it->second.empty()) custom_x = &it->second;
     }
+    const std::vector<double> lowered =
+        (opt.stations_per_bar > 0 || custom_x)
+            ? lowered_end_stations(custom_x, opt.stations_per_bar, el.L(), opt.end_station_xi)
+            : std::vector<double>{};
+    if (!lowered.empty()) custom_x = &lowered;
     if (tb && tb->recover && (opt.stations_per_bar > 0 || custom_x)) {
       std::vector<double> xs;
       if (custom_x) {
@@ -852,6 +928,7 @@ CaseResult recover_case(const Model& model, const Assembled& asm_, const CaseLoa
       recover_stations(model, el, cl.span[e], br.end_forces_local, u_local, opt.stations_per_bar,
                        br, custom_x, tb && tb->props ? &tb->props : nullptr, opt.forces_only);
     }
+    restore_end_stations(br, el.L(), opt.end_station_xi);
   };
   if (opt.bar_threads == 1 || asm_.elements.size() < 4) {
     for (std::size_t e = 0; e < asm_.elements.size(); ++e) recover_bar(e);
@@ -1063,6 +1140,10 @@ std::optional<std::pair<Id, int>> dof_of(const Model& model, const DofMap& dofs,
       if (dofs.free_of(n, c) == eq) return std::make_pair(model.nodes[static_cast<std::size_t>(n)].id, c);
   return std::nullopt;
 }
+}
+
+void factorize_refusing_mechanisms(FactorCache& cache, SpMat& K, const Model& model, const DofMap& dofs) {
+  factorize_checked(cache, K, [&](Eigen::Index eq) { return dof_of(model, dofs, eq); });
 }
 
 ToleratedMechanisms::ToleratedMechanisms(std::function<void(const std::string&)> report)

@@ -2,6 +2,7 @@
 #include <vector>
 
 #include "keta/model.h"
+#include "keta/prestress.h"
 
 namespace keta::legacy {
 
@@ -19,8 +20,13 @@ LegacyPolygon legacy_polygon(const Model& model, const Tendon& t, std::vector<do
 
 LegacyPolygon legacy_polygon_spatial(const Model& model, const Tendon& t, const std::vector<Vec3>& g);
 
+std::vector<double> legacy_vertex_forces(const ForceProfile& fp, const std::vector<double>& s,
+                                         double fraction = 1.0);
+
 std::vector<Load> legacy_polygon_loads(const Model& model, const Tendon& t, const LegacyPolygon& poly,
-                                    const std::vector<double>& T, bool pretension = false);
+                                    const std::vector<double>& T, bool pretension = false,
+                                    const std::vector<char>* usable = nullptr,
+                                    std::vector<char>* recorded = nullptr);
 
 std::vector<double> legacy_chord_coefficients(const LegacyPolygon& poly, const TendonLosses& lo);
 

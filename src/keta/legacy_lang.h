@@ -64,6 +64,7 @@ class Interp {
   void set_read_filter(std::function<std::string(const std::string&)> f) { read_filter_ = std::move(f); }
 
   void run(const std::string& text, const std::string& file = "");
+  bool scan(const std::string& text, const Sink& fn) const;
 
   Where where() const { return stack_.empty() ? Where{} : stack_.back(); }
   Where deck_where() const { return stack_.empty() ? Where{} : stack_.front(); }

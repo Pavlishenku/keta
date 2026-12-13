@@ -29,6 +29,8 @@ struct LegacyOptions {
   bool write_files = true;
   bool files_latin1 = false;
   const SolveHooks* hooks = nullptr;
+  bool read_ahead = false;
+  bool bar_end_legacy = false;
 };
 
 class LegacyImportError : public Error {

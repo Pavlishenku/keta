@@ -870,8 +870,8 @@ void Model::validate() const {
     for (std::size_t i = 0; i < t.force_profile.size(); ++i) {
       const auto& [fs, fp] = t.force_profile[i];
       require(finite(fs) && finite(fp) && fp >= 0, "tendon '" + t.name + "': bad force profile point");
-      require(i == 0 || fs > t.force_profile[i - 1].first,
-              "tendon '" + t.name + "': force profile abscissae must increase strictly");
+      require(i == 0 || fs >= t.force_profile[i - 1].first,
+              "tendon '" + t.name + "': force profile abscissae must not decrease");
     }
   }
 }

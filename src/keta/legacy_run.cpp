@@ -12,6 +12,9 @@
 #include <tuple>
 #include <unordered_map>
 #include <unordered_set>
+#if defined(__GLIBC__)
+#include <malloc.h>
+#endif
 
 #include "keta/legacy.h"
 #include "keta/assembly.h"
@@ -21,6 +24,12 @@
 
 namespace keta::legacy {
 namespace {
+
+void release_free_memory() {
+#if defined(__GLIBC__)
+  malloc_trim(0);
+#endif
+}
 
 constexpr int kDecolOff = 2;
 
@@ -1445,6 +1454,7 @@ void LegacyRuntime::charg_stmt(const Statement& st) {
     }
     if (i < st.size())
       syntax_error(st);
+    if (domain_sync) domain_sync();
     for (Id b : ids)
       if (!cons_.count(b) || cons_.at(b).alpha <= 0)
         warn("barre : " + std::to_string(b) +
@@ -1825,7 +1835,7 @@ void LegacyRuntime::comb_stmt(const Statement& st) {
                                              "PHASAGE", "SPECTRE",  "INCENDIE"};
   require(kinds.count(head), "COMB — source '" + st[0].s + "' inconnue");
   std::size_t i = 1;
-  std::vector<Id> ids = id_list(st, i, {});
+  std::vector<Id> ids = id_list(st, i, {}, true);
   double coef = 1.0;
   if (i < st.size() && is_num_tok(st[i])) coef = num(st, i++);
   if (i < st.size()) {
@@ -2198,10 +2208,12 @@ void LegacyRuntime::compute_env(const EnvDef& declared) {
     if (mixed)
       warn("ENV " + std::to_string(def.id) +
            " — ==> ATTENTION : Resultats comportant des incoherences sur les concomitances");
-    else if (first && first->has_depla) {
+    else if (first && (first->has_depla || first->has_states)) {
       def.has_priv = true;
-      def.what = EnvWhat::Depla;
+      def.what = first->has_depla ? EnvWhat::Depla : first->what;
       def.comp = first->comp;
+      def.fiber = first->fiber;
+      def.contrg = first->contrg;
     }
   }
   const bool priv_depla = def.has_priv && def.what == EnvWhat::Depla;
@@ -2286,7 +2298,17 @@ void LegacyRuntime::compute_env(const EnvDef& declared) {
              " non calculee, source ignoree");
         continue;
       }
-      alts = {&it->second.bounds.lo.value, &it->second.bounds.hi.value};
+      if (it->second.has_states)
+        alts = {&it->second.states.lo.value, &it->second.states.hi.value};
+      else
+        alts = {&it->second.bounds.lo.value, &it->second.bounds.hi.value};
+      if (it->second.has_states && def.has_priv &&
+          (def.what != it->second.what || def.comp != it->second.comp ||
+           (def.what == EnvWhat::Contr && def.fiber != it->second.fiber) ||
+           (def.what == EnvWhat::Contrg && def.contrg != it->second.contrg)))
+        warn("ENV " + std::to_string(def.id) + " — ENV " + std::to_string(s.id) +
+             " : extrema et concomitances incompatibles ==> ATTENTION : Resultats comportant des "
+             "incoherences sur les concomitances");
       ContrAlt ca;
       ca.bounds = &it->second.contr;
       ca.gbounds = &it->second.contrg_b;
@@ -2654,6 +2676,22 @@ void LegacyRuntime::compute_env(const EnvDef& declared) {
       out.points = out.depla.points;
     } else {
       out.points = env_run_sections(model_, spec, sources);
+      if (def.what != EnvWhat::Press) {
+        out.states = out.bounds;
+        std::unordered_map<Id, std::size_t> bix;
+        for (std::size_t b = 0; b < out.states.lo.value.bars.size(); ++b)
+          bix[out.states.lo.value.bars[b].bar] = b;
+        for (const EnvPoint& p : out.points) {
+          auto b = bix.find(p.bar);
+          if (b == bix.end()) continue;
+          std::vector<Station>& lo = out.states.lo.value.bars[b->second].stations;
+          std::vector<Station>& hi = out.states.hi.value.bars[b->second].stations;
+          if (p.station >= lo.size() || p.station >= hi.size()) continue;
+          lo[p.station] = p.st_min;
+          hi[p.station] = p.st_max;
+        }
+        out.has_states = true;
+      }
       if (!out.points.empty()) {
         spec.bar = out.points.front().bar;
         spec.station = out.points.front().station;
@@ -2818,6 +2856,7 @@ StaticOptions LegacyRuntime::recovery_options() {
   if (etude_pas_hint > 0) sopt.stations_per_bar = std::max(2, static_cast<int>(etude_pas_hint) + 1);
   if (!etude_.any()) sopt.stations_per_bar = 2;
   sopt.stations_abs = etude_stations_ref();
+  if (opt_.bar_end_legacy) sopt.end_station_xi = static_cast<double>(0.999999f);
   return sopt;
 }
 
@@ -3478,6 +3517,7 @@ void LegacyRuntime::exec_charg_special(const std::vector<Id>& cases) {
   }
   StaticOptions sopt;
   sopt.stations_abs = etude_stations_ref();
+  if (opt_.bar_end_legacy) sopt.end_station_xi = static_cast<double>(0.999999f);
   if (etude_pas_hint > 0) sopt.stations_per_bar = std::max(2, static_cast<int>(etude_pas_hint) + 1);
   if (!etude_.any()) sopt.stations_per_bar = 2;
 
@@ -5816,14 +5856,7 @@ void LegacyRuntime::build_model() {
     for (int c = 0; c < 6; ++c)
       fix[static_cast<std::size_t>(c)] =
           fix[static_cast<std::size_t>(c)] || s.fix[static_cast<std::size_t>(c)];
-    std::optional<Mat6> k6;
-    if (!s.spring_lt.empty()) {
-      bool plane = option_ != 2;
-      Mat6 kk = s.spring_di ? spring_from_diagonal(s.spring_lt, plane)
-                            : spring_from_lower_triangle(s.spring_lt, plane);
-      if (option_ == 1) kk = to_grill_frame(kk);
-      k6 = kk;
-    }
+    const std::optional<Mat6> k6 = support_spring6(s);
     bool any = false;
     for (bool f : fix) any |= f;
     for (double k : s.spring) any |= (k != 0);
@@ -5951,6 +5984,14 @@ Model& LegacyRuntime::snapshot() {
   return model_;
 }
 
+std::optional<Mat6> LegacyRuntime::support_spring6(const SupportDef& s) const {
+  if (s.spring_lt.empty()) return std::nullopt;
+  const bool plane = option_ != 2;
+  Mat6 kk = s.spring_di ? spring_from_diagonal(s.spring_lt, plane) : spring_from_lower_triangle(s.spring_lt, plane);
+  if (option_ == 1) kk = to_grill_frame(kk);
+  return kk;
+}
+
 Model LegacyRuntime::snapshot_exact_bars(const std::set<Id>& bars) {
   const unsigned long gen = description_gen_;
   const std::set<Id> saved = active_bars_;
@@ -5970,7 +6011,8 @@ Model LegacyRuntime::snapshot_exact_bars(const std::set<Id>& bars) {
   return m;
 }
 
-std::vector<Load> LegacyRuntime::lower_loads(const std::vector<Load>& loads, const Model* target) {
+std::vector<Load> LegacyRuntime::lower_loads(const std::vector<Load>& loads, const Model* target,
+                                             bool say) {
   build_model();
   const Model& tm = target ? *target : model_;
   auto gdyn = [&](Id bid) {
@@ -5994,7 +6036,7 @@ std::vector<Load> LegacyRuntime::lower_loads(const std::vector<Load>& loads, con
       else
         for (const Bar& b : tm.bars) on.push_back(b.id);
       for (Id b : on)
-        if (ro_of(b) <= 0 && said.insert(b).second)
+        if (say && ro_of(b) <= 0 && said.insert(b).second)
           warn("barre : " + std::to_string(b) + " valeur du poids volumique negatif ou nul");
     }
   }
@@ -6484,7 +6526,10 @@ void LegacyRuntime::dispatch_routed(const Statement& st) {
   else if (head == "MASSE") cmd_masse(st);
   else if (head == "ACTIVER") cmd_activer(st, true);
   else if (head == "DESACTIVER") cmd_activer(st, false);
-  else if (head == "EXEC") cmd_exec(st);
+  else if (head == "EXEC") {
+    cmd_exec(st);
+    release_free_memory();
+  }
   else if (head == "GET") cmd_get(st);
   else if (head == "SORTIE") cmd_sortie(st);
   else if (head == "MESSAGE") {
@@ -6564,6 +6609,36 @@ Interp::Where LegacySession::after_end(std::size_t k) const {
 
 void LegacySession::run(const std::string& text, const std::string& file) {
   ToleratedMechanisms tolerated([this](const std::string& m) { runtime->warn(m); });
+  if (runtime->opt_.read_ahead) {
+    bool depla = false, dess = false, etude = false;
+    auto has = [](const std::string& w, const char* k) { return upper(w).find(k) != std::string::npos; };
+    const bool seen = interp->scan(text, [&](const Statement& st) {
+      const std::string h = st[0].str ? std::string() : upper(st[0].s);
+      if (etude) {
+        if (h == "FIN") {
+          etude = false;
+          return;
+        }
+        const bool line = h == "EFFORT" || h == "DEPLA" || h == "TOUT" || h == "TOUTES" ||
+                          (!h.empty() && std::isdigit(static_cast<unsigned char>(h[0])));
+        if (line) return;
+        etude = false;
+      }
+      if (h == "ETUDE") {
+        etude = true;
+        return;
+      }
+      for (const Tok& k : st) {
+        if (k.str) continue;
+        for (const std::string* w : {&k.s, &k.raw}) {
+          if (has(*w, "DESS")) dess = true;
+          if (has(*w, "DEPLA") || has(*w, "DISPLA") || has(*w, "PRESS")) depla = true;
+        }
+      }
+    });
+    runtime->surch_sweep_read = !seen || dess;
+    runtime->surch_depla_read = !seen || dess || depla;
+  }
   try {
     interp->run(text, file);
     runtime->end_of_input();

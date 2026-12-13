@@ -57,8 +57,12 @@ std::vector<PlanIssue> check_plan(const Model& model, const PhasePlan& plan) {
   for (Id l : rlinks)
     if (!later_rl.count(l)) rl_on.insert(l);
   std::map<Id, const Support*> supports;
+  std::map<Id, Id> tag_node;
   for (const Support& s : model.supports)
-    if (!s.implicit) supports[s.node] = &s;
+    if (!s.implicit) {
+      supports[s.node] = &s;
+      if (s.tag != 0) tag_node[s.tag] = s.node;
+    }
   std::set<std::pair<Id, int>> cast;
   for (const auto& [bid, cb] : model.composite)
     for (int i = 0; i < static_cast<int>(cb.parts.size()); ++i)
@@ -88,6 +92,7 @@ std::vector<PlanIssue> check_plan(const Model& model, const PhasePlan& plan) {
         err("noeud_inconnu", "appui ajouté au nœud inconnu " + id(s.node));
         continue;
       }
+      if (!s.implicit && s.tag != 0) tag_node[s.tag] = s.node;
       if (!s.implicit && supports.emplace(s.node, &s).second) ++degree[s.node];
     }
     std::unordered_set<Id> cast_now;
@@ -156,6 +161,18 @@ std::vector<PlanIssue> check_plan(const Model& model, const PhasePlan& plan) {
       if (!nodes.count(n)) err("noeud_inconnu", "retrait d'appui au nœud inconnu " + id(n));
       else if (!supports.erase(n)) err("appui_inactif", "retrait de l'appui inactif au nœud " + id(n));
       else --degree[n];
+    }
+    for (Id t : ph.remove_support_tags) {
+      const auto it = tag_node.find(t);
+      if (it == tag_node.end()) {
+        err("appui_inactif", "retrait de l'appui inactif " + id(t));
+        continue;
+      }
+      const Id n = it->second;
+      tag_node.erase(it);
+      bool other = false;
+      for (const auto& [t2, n2] : tag_node) other = other || n2 == n;
+      if (!other && supports.erase(n)) --degree[n];
     }
     for (const Support& s : ph.modify_supports) {
       const auto it = supports.find(s.node);

@@ -1,4 +1,7 @@
 #pragma once
+#include <algorithm>
+#include <array>
+
 #include "keta/model.h"
 
 namespace keta {
@@ -25,6 +28,44 @@ std::function<SectionProps(double)> tapered_props_law(const TaperedVar& var);
 
 Vec6 tapered_compliance(const TaperedVar& var, const Material& mat, double t);
 
+class TaperedTable {
+ public:
+  static constexpr int kDeg = 15;
+  static constexpr int kExtra = 4;
+  static constexpr int kGauss = (kDeg + kExtra) / 2 + 1;
+  static constexpr int kComp = 8;
+  using Vec = Eigen::Matrix<double, kComp, 1>;
+
+  explicit TaperedTable(const TaperedVar& var, double tol = 1e-14);
+
+  Vec at(double t) const;
+  bool defined(int c) const { return defined_[static_cast<std::size_t>(c)]; }
+  std::size_t cells() const { return cut_.size() - 1; }
+  const std::vector<double>& cuts() const { return cut_; }
+
+  template <class F>
+  void integrate(double ta, double tb, F&& f) const {
+    if (!(tb > ta)) return;
+    for (std::size_t k = cell_of(ta); k + 1 < cut_.size() && cut_[k] < tb; ++k) {
+      const double a = std::max(ta, cut_[k]), b = std::min(tb, cut_[k + 1]);
+      if (!(b > a)) continue;
+      const double h = b - a;
+      for (int q = 0; q < kGauss; ++q) {
+        const double t = a + h * gx_[static_cast<std::size_t>(q)];
+        f(t, eval(k, t), h * gw_[static_cast<std::size_t>(q)]);
+      }
+    }
+  }
+
+ private:
+  std::size_t cell_of(double t) const;
+  Vec eval(std::size_t k, double t) const;
+  std::vector<double> cut_;
+  std::vector<std::array<double, kComp * (kDeg + 1)>> coef_;
+  std::array<bool, 6> defined_{};
+  std::array<double, kGauss> gx_{}, gw_{};
+};
+
 Mat6 tapered_flexibility(const TaperedVar& var, const Material& mat, double L,
                          int gauss = kTaperedGauss);
 
@@ -46,9 +87,13 @@ struct TaperedSpanLoad {
   Vec3 ma = Vec3::Zero();
   double a = 0.0;
   double b = -1.0;
+  Vec3 ca = Vec3::Zero();
+  Vec3 cb = Vec3::Zero();
 
-  static TaperedSpanLoad udl(const Vec3& q, double a = 0, double b = -1);
-  static TaperedSpanLoad linear(const Vec3& qa, const Vec3& qb, double a = 0, double b = -1);
+  static TaperedSpanLoad udl(const Vec3& q, double a = 0, double b = -1,
+                             const Vec3& c = Vec3::Zero());
+  static TaperedSpanLoad linear(const Vec3& qa, const Vec3& qb, double a = 0, double b = -1,
+                                const Vec3& ca = Vec3::Zero(), const Vec3& cb = Vec3::Zero());
   static TaperedSpanLoad point(double a, const Vec3& F, const Vec3& M = Vec3::Zero());
 };
 
@@ -100,5 +145,7 @@ Mat12 special_secant_stiffness(const Mat12& k_local, const std::array<double, 12
 double special_overshoot(const SpecialLimits& lim, const Vec12& f_local);
 
 void install_tapered(Model& model, Id bar, const TaperedVar& var);
+
+TaperedBar tapered_at_modulus_scale(const TaperedBar& tb, double s, Id bar);
 
 }

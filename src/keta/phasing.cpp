@@ -25,6 +25,8 @@
 #include "keta/hereditary.h"
 #include "keta/matlaws.h"
 #include "keta/shell_tendon.h"
+#include "keta/springmass.h"
+#include "keta/tapered.h"
 #include "keta/legacy_cables.h"
 
 namespace keta {
@@ -187,6 +189,7 @@ struct TendonGrid {
   std::vector<double> vxl;
   std::vector<int> vnode;
   std::vector<double> vchord, vc;
+  std::vector<Vec3> vg;
 };
 
 double profile_mean_force(const ForceProfile& fp, const Tendon& t) {
@@ -531,8 +534,10 @@ TendonGrid build_vertex_grid(const Model& model, const Tendon& t, const ForcePro
     acc += L[bi];
   }
   const double tol = 1e-7 * std::max(1.0, acc);
+  std::size_t rank = 0;
   for (std::size_t k = 0; k < v.s.size(); ++k) {
     const double s = v.s[k];
+    rank = k > 0 && std::fabs(s - v.s[k - 1]) <= 1e-9 * std::max(1.0, acc) ? rank + 1 : 0;
     std::size_t bi = 0;
     for (std::size_t j = 0; j < nb; ++j)
       if (s >= s0[j] - tol) bi = j;
@@ -543,7 +548,7 @@ TendonGrid build_vertex_grid(const Model& model, const Tendon& t, const ForcePro
     if (xs <= tol) node = model.node_index(flip ? b.nj : b.ni);
     if (xs >= L[bi] - tol) node = model.node_index(flip ? b.ni : b.nj);
     g.s.push_back(s);
-    g.shape.push_back(fp.at(s));
+    g.shape.push_back(fp.at(s, rank));
     g.ey.push_back(v.x[k].y());
     g.ez.push_back(v.x[k].z());
     g.bar.push_back(b.id);
@@ -557,6 +562,7 @@ TendonGrid build_vertex_grid(const Model& model, const Tendon& t, const ForcePro
     Vec3 d(1.0, tendon_dey(t, sx), tendon_dez(t, sx));
     return Vec3(d / d.norm());
   };
+  if (v.g.size() == v.s.size()) g.vg = v.g;
   const std::size_t nch = v.s.size() - 1;
   if (v.chord.size() == nch && v.c.size() == nch) {
     g.vchord = v.chord;
@@ -899,6 +905,35 @@ struct PhasingSession::Impl {
   }
 
   std::unordered_map<Id, Vec6> reaction_acc;
+  std::unordered_map<Id, Vec6> spring_acc;
+  static Mat6 support_spring_K(const Support& s) {
+    Mat6 K = support_stiffness_global(s);
+    for (int c = 0; c < 6; ++c) K(c, c) += s.spring[static_cast<std::size_t>(c)];
+    return K;
+  }
+  Vec6 own_reaction(const Support& gone, const std::vector<Support>& staying) {
+    std::array<bool, 6> held{};
+    Vec6 springs_stay = Vec6::Zero();
+    for (const Support& o : staying) {
+      if (o.node != gone.node) continue;
+      for (int c = 0; c < 6; ++c)
+        held[static_cast<std::size_t>(c)] = held[static_cast<std::size_t>(c)] || o.fixed[static_cast<std::size_t>(c)];
+      if (o.tag != 0)
+        if (auto it = spring_acc.find(o.tag); it != spring_acc.end()) springs_stay += it->second;
+    }
+    const auto ra = reaction_acc.find(gone.node);
+    const Vec6 R = ra != reaction_acc.end() ? ra->second : Vec6::Zero();
+    Vec6 own = Vec6::Zero();
+    if (gone.tag != 0)
+      if (auto it = spring_acc.find(gone.tag); it != spring_acc.end()) own = it->second;
+    Vec6 out = Vec6::Zero();
+    for (int c = 0; c < 6; ++c) {
+      const std::size_t k = static_cast<std::size_t>(c);
+      if (held[k]) continue;
+      out(c) = gone.fixed[k] ? R(c) - springs_stay(c) : own(c);
+    }
+    return out;
+  }
   std::unordered_map<Id, TendonState> tstate;
   bool along = false;
   bool local = false;
@@ -908,6 +943,7 @@ struct PhasingSession::Impl {
   std::vector<Load> k1_pending;
   std::unordered_map<Id, LossBasis> loss_basis;
   std::unordered_map<Id, std::vector<Load>> unit_loads;
+  std::unordered_map<Id, std::vector<Load>> unit_loads_after;
   std::unordered_map<Id, std::vector<StationCreep>> bar_creep;
   std::unordered_map<Id, std::vector<std::vector<LegacyFibre>>> bar_legacy;
   KelvinFitCache fit_cache;
@@ -1096,7 +1132,11 @@ struct PhasingSession::Impl {
   void smear(Id tid, std::vector<double>& dL);
   void legacy_rebalance(Id tid, std::vector<double>& dL);
   void tendon_loads_scaled(const Tendon& t, double fraction, std::vector<Load>& out,
-                           const std::set<Id>* only = nullptr);
+                           const std::set<Id>* only = nullptr, bool jacking = false);
+  std::vector<Load> loads_after(const Tendon& t, double fraction) const {
+    if (opt.tendon_loads_after_fn) return opt.tendon_loads_after_fn(model, t, fraction);
+    return opt.tendon_loads_fn ? opt.tendon_loads_fn(model, t, fraction) : tendon_loads(model, t, fraction);
+  }
   const BarResult* record_of(const CaseResult& res, Id bid) const {
     const int ix = model.bar_index(bid);
     std::size_t lo = 0, hi = res.bars.size();
@@ -1190,7 +1230,7 @@ std::vector<std::pair<double, double>> PhasingSession::Impl::grid_profile(
   std::vector<std::pair<double, double>> out;
   int cnt = 0;
   for (std::size_t k = 0; k < g.s.size(); ++k) {
-    if (!out.empty() && g.s[k] <= out.back().first + 1e-9) {
+    if (!g.vertices && !out.empty() && g.s[k] <= out.back().first + 1e-9) {
       out.back().second = (out.back().second * cnt + v[k]) / (cnt + 1);
       ++cnt;
       continue;
@@ -1369,12 +1409,16 @@ void PhasingSession::Impl::smear(Id tid, std::vector<double>& dL) {
 }
 
 void PhasingSession::Impl::tendon_loads_scaled(const Tendon& t, double fraction,
-                                             std::vector<Load>& out, const std::set<Id>* only) {
+                                             std::vector<Load>& out, const std::set<Id>* only,
+                                             bool jacking) {
   require(fraction >= -1.0 && fraction <= 1.0 + 1e-12, "tendon: fraction out of range");
-  auto it = unit_loads.find(t.id);
-  if (it == unit_loads.end())
-    it = unit_loads
-             .emplace(t.id, opt.tendon_loads_fn ? opt.tendon_loads_fn(model, t, 1.0)
+  const bool after = !jacking && opt.tendon_loads_after_fn;
+  auto& cache = after ? unit_loads_after : unit_loads;
+  auto it = cache.find(t.id);
+  if (it == cache.end())
+    it = cache
+             .emplace(t.id, after ? opt.tendon_loads_after_fn(model, t, 1.0)
+                          : opt.tendon_loads_fn ? opt.tendon_loads_fn(model, t, 1.0)
                                                 : tendon_loads(model, t, 1.0))
              .first;
   for (const Load& u : it->second) {
@@ -1556,6 +1600,8 @@ void PhasingSession::Impl::step(const Phase& ph, std::size_t run_i, std::size_t 
         aged.E = E;
         w.materials.push_back(aged);
         w.bars.back().material = aged.id;
+        if (auto it = w.tapered.find(b.id); it != w.tapered.end())
+          it->second = tapered_at_modulus_scale(it->second, E / mat.E, b.id);
       }
     }
     for (auto it = w.tapered.begin(); it != w.tapered.end();)
@@ -1639,7 +1685,7 @@ void PhasingSession::Impl::step(const Phase& ph, std::size_t run_i, std::size_t 
       P->asm_ = std::make_unique<Assembled>(assemble_elements(P->w, true));
       SpMat K = assemble_stiffness(P->w, *P->asm_);
       P->fac->set_reduction(P->asm_->red.active ? P->asm_->red.T : SpMat());
-      P->fac->factorize(K);
+      factorize_refusing_mechanisms(*P->fac, K, P->w, P->asm_->dofs);
       if (P->asm_->red.active) P->K = std::move(K);
     }
     prep = std::move(P);
@@ -1905,6 +1951,7 @@ void PhasingSession::Impl::step(const Phase& ph, std::size_t run_i, std::size_t 
     so.stations_per_bar = opt.stations_per_bar;
     so.bar_threads = opt.threads;
     so.stations_abs = opt.stations_abs;
+    so.end_station_xi = opt.end_station_xi;
     StaticResults r;
     Model w;
     const Model* W = &w;
@@ -2113,6 +2160,16 @@ void PhasingSession::Impl::step(const Phase& ph, std::size_t run_i, std::size_t 
       if (it == reaction_acc.end()) it = reaction_acc.emplace(re.node, Vec6::Zero()).first;
       it->second += re.R;
     }
+    for (const Support& sp : active_supports) {
+      if (sp.tag == 0 || sp.implicit) continue;
+      const bool springs = (sp.spring6 && sp.spring6->squaredNorm() > 0) ||
+                           std::any_of(sp.spring.begin(), sp.spring.end(), [](double k) { return k != 0; });
+      if (!springs) continue;
+      const Vec6& u = inc.node_disp[static_cast<std::size_t>(model.node_index(sp.node))];
+      auto it = spring_acc.find(sp.tag);
+      if (it == spring_acc.end()) it = spring_acc.emplace(sp.tag, Vec6::Zero()).first;
+      it->second -= support_spring_K(sp) * u;
+    }
     return inc;
   };
 
@@ -2182,8 +2239,7 @@ void PhasingSession::Impl::step(const Phase& ph, std::size_t run_i, std::size_t 
     auto direct = [&]() {
       Tendon tc = t;
       tc.force_profile = prof;
-      for (Load& l : opt.tendon_loads_fn ? opt.tendon_loads_fn(model, tc, sign)
-                                          : tendon_loads(model, tc, sign))
+      for (Load& l : loads_after(tc, sign))
         if (active_bars.count(l.bar)) lf.push_back(std::move(l));
     };
     LossBasis& lb = loss_basis[t.id];
@@ -2197,8 +2253,9 @@ void PhasingSession::Impl::step(const Phase& ph, std::size_t run_i, std::size_t 
         lb.s.push_back(prof[j].first);
         const double lo = j > 0 ? prof[j - 1].first : -std::numeric_limits<double>::infinity();
         const double hi = j + 1 < prof.size() ? prof[j + 1].first : std::numeric_limits<double>::infinity();
-        lb.loads.push_back(opt.tendon_loads_fn ? opt.tendon_loads_fn(model, tc, 1.0)
-                                               : tendon_loads(model, tc, 1.0, 8, lo, hi));
+        lb.loads.push_back(opt.tendon_loads_fn || opt.tendon_loads_after_fn
+                               ? loads_after(tc, 1.0)
+                               : tendon_loads(model, tc, 1.0, 8, lo, hi));
         lb.ok = lb.loads.back().size() == lb.loads.front().size();
         for (std::size_t q = 0; q < lb.loads.back().size() && lb.ok; ++q)
           lb.ok = lb.loads.back()[q].kind == lb.loads.front()[q].kind &&
@@ -2332,8 +2389,14 @@ void PhasingSession::Impl::step(const Phase& ph, std::size_t run_i, std::size_t 
       if (!on) continue;
       const Vec3 xi = model.node(b.ni).x, xj = model.node(b.nj).x;
       const Mat3 R = bar_rotation(xi, xj, b.roll);
-      const Vec3 rl(0.0, g.ey[k], g.ez[k]);
+      Vec3 rl(0.0, g.ey[k], g.ez[k]);
       X[k] = xi + R.transpose() * Vec3(g.vxl[k], g.ey[k], g.ez[k]);
+      if (g.vg.size() == n) {
+        const Vec3 P = g.vnode[k] >= 0 ? Vec3(model.nodes[static_cast<std::size_t>(g.vnode[k])].x)
+                                       : Vec3(xi + R.transpose() * Vec3(g.vxl[k], 0.0, 0.0));
+        X[k] = g.vg[k];
+        rl = R * (g.vg[k] - P);
+      }
       if (g.vnode[k] >= 0) {
         const Vec6& u = inc.node_disp[static_cast<std::size_t>(g.vnode[k])];
         D[k] = u.head<3>() + u.tail<3>().cross(R.transpose() * rl);
@@ -2497,6 +2560,7 @@ void PhasingSession::Impl::step(const Phase& ph, std::size_t run_i, std::size_t 
     so.stations_per_bar = opt.stations_per_bar;
     so.bar_threads = opt.threads;
     so.stations_abs = opt.stations_abs;
+    so.end_station_xi = opt.end_station_xi;
     so.forces_only = true;
     Prepared& P = prepared();
     if (!P.general) {
@@ -2696,12 +2760,20 @@ void PhasingSession::Impl::step(const Phase& ph, std::size_t run_i, std::size_t 
         const int lay = opt.legacy_fibre_layout;
         const Fib ys = lay == 1 ? Fib{{0.0, 1.0}} : layout(sp_bar.Iz, vy, wy);
         const Fib zs = lay == 0 ? Fib{{0.0, 1.0}} : layout(sp_bar.Iy, vz, wz);
+        const double cross = engine == CreepEngine::Legacy && ys.size() == 2 && zs.size() == 2 &&
+                                     vy + wy > 0 && vz + wz > 0
+                                 ? (vy - wy) * (wz - vz) / ((vy + wy) * (vz + wz))
+                                 : 0.0;
         for (const auto& y : ys)
           for (const auto& z : zs) {
             legacy_fibres.push_back({y.first, z.first});
-            legacy_w.push_back(y.second * z.second);
+            const double sy = y.first > 0 ? 1.0 : -1.0, sz = z.first > 0 ? 1.0 : -1.0;
+            legacy_w.push_back(y.second * z.second + sy * sz * cross);
           }
       }
+      auto legacy_project = [](const Eigen::Matrix3d& M, const Eigen::Vector3d& v) {
+        return Eigen::Vector3d(v.array() / M.diagonal().array());
+      };
       constexpr double kLegacyInf = 1e15;
       auto legacy_amp = [&](double t0) { return phi_of(mat, t0 + kLegacyInf, t0); };
       auto legacy_f = [&](double t_ref, double tau) {
@@ -2832,7 +2904,7 @@ void PhasingSession::Impl::step(const Phase& ph, std::size_t run_i, std::size_t 
               M += legacy_w[j] * rr * rr.transpose();
               v += legacy_w[j] * rr * fs[j].e;
             }
-            const Eigen::Vector3d p = M.ldlt().solve(v);
+            const Eigen::Vector3d p = legacy_project(M, v);
             const double En = E_now(b);
             for (std::size_t j = 0; j < legacy_fibres.size(); ++j) {
               const Eigen::Vector3d rr(1.0, legacy_fibres[j][1], -legacy_fibres[j][0]);
@@ -2873,7 +2945,7 @@ void PhasingSession::Impl::step(const Phase& ph, std::size_t run_i, std::size_t 
                     F.S = 0;
                     F.mode = LegacyFibre::Mode::Virgin;
                   } else {
-                    F.S += scale * ds * legacy_amp(a1) / law_E_ref(mat, a1);
+                    F.S = std::min(0.0, F.S + scale * ds * legacy_amp(a1) / law_E_ref(mat, a1));
                     const double r = F.S != 0 ? F.e / F.S : 0.0;
                     if (r >= 1) recover(F.S);
                     else if (r <= 0) recover(0.0);
@@ -2913,7 +2985,7 @@ void PhasingSession::Impl::step(const Phase& ph, std::size_t run_i, std::size_t 
             A += legacy_w[j] * rr * rr.transpose();
             rhs += legacy_w[j] * rr * dej;
           }
-          const Eigen::Vector3d d = A.ldlt().solve(rhs);
+          const Eigen::Vector3d d = legacy_project(A, rhs);
           for (std::size_t c = 0; c < 3; ++c) de[c] = d[static_cast<int>(c)];
         } else {
           const double f = claw && claw->nonlinear_fcm
@@ -3235,6 +3307,20 @@ void PhasingSession::Impl::step(const Phase& ph, std::size_t run_i, std::size_t 
       rel.push_back(Load::nodal(nid, -R.segment<3>(0), -R.segment<3>(3)));
       reaction_acc[nid].setZero();
     }
+    std::vector<std::pair<Id, Vec6>> tag_released;
+    for (Id tag : ph.remove_support_tags) {
+      auto it = std::find_if(active_supports.begin(), active_supports.end(),
+                             [&](const Support& sp) { return sp.tag == tag && !sp.implicit; });
+      require(it != active_supports.end(), "phasing: removing inactive support " + std::to_string(tag));
+      const Support gone = *it;
+      active_supports.erase(it);
+      --struct_deg[gone.node];
+      const Vec6 R = own_reaction(gone, active_supports);
+      spring_acc.erase(tag);
+      if (R.squaredNorm() > 0) rel.push_back(Load::nodal(gone.node, -R.segment<3>(0), -R.segment<3>(3)));
+      reaction_acc[gone.node] -= R;
+      tag_released.emplace_back(gone.node, R);
+    }
     if (!rel.empty()) {
       for (Id lid : ph.deactivate_links) {
         link_nodal_acc.erase(lid);
@@ -3251,6 +3337,17 @@ void PhasingSession::Impl::step(const Phase& ph, std::size_t run_i, std::size_t 
           for (Reaction& re : cs.reactions)
             if (re.node == nid) re.R.setZero();
         });
+      for (const auto& [nid, R] : tag_released) {
+        const bool none_left = std::none_of(active_supports.begin(), active_supports.end(),
+                                            [&](const Support& sp) { return sp.node == nid && !sp.implicit; });
+        for_states([&](CaseResult& cs) {
+          for (Reaction& re : cs.reactions)
+            if (re.node == nid) {
+              if (none_left) re.R.setZero();
+              else if (&cs == &master) re.R -= R;
+            }
+        });
+      }
       for (Id bid : ph.deactivate_bars) {
         std::size_t ix = static_cast<std::size_t>(model.bar_index(bid));
         bar_nodal_acc[ix].setZero();
@@ -3411,20 +3508,27 @@ void PhasingSession::Impl::step(const Phase& ph, std::size_t run_i, std::size_t 
   {
     std::vector<Load> rel;
     for (const Support& ns : ph.modify_supports) {
-      auto it = std::find_if(active_supports.begin(), active_supports.end(),
-                             [&](const Support& s) { return s.node == ns.node && !s.implicit; });
+      auto it = std::find_if(active_supports.begin(), active_supports.end(), [&](const Support& s) {
+        return !s.implicit && (ns.tag != 0 ? s.tag == ns.tag : s.node == ns.node);
+      });
       require(it != active_supports.end(),
               "phasing: modifying an inactive support at node " + std::to_string(ns.node));
       auto ra = reaction_acc.find(ns.node);
-      Vec6 R = ra != reaction_acc.end() ? ra->second : Vec6::Zero();
+      std::vector<Support> others;
+      for (const Support& s : active_supports)
+        if (&s != &*it) others.push_back(s);
+      Vec6 R = own_reaction(*it, others);
       Vec6 freed = Vec6::Zero();
       for (int c = 0; c < 6; ++c)
         if (it->fixed[static_cast<std::size_t>(c)] && !ns.fixed[static_cast<std::size_t>(c)]) {
           freed(c) = R(c);
-          if (ra != reaction_acc.end()) ra->second(c) = 0;
+          if (ra != reaction_acc.end()) ra->second(c) -= freed(c);
           for_states([&](CaseResult& cs) {
             for (Reaction& re : cs.reactions)
-              if (re.node == ns.node) re.R(c) = 0;
+              if (re.node == ns.node) {
+                if (&cs == &master) re.R(c) -= freed(c);
+                else re.R(c) = 0;
+              }
           });
         }
       *it = ns;
@@ -3540,7 +3644,7 @@ void PhasingSession::Impl::step(const Phase& ph, std::size_t run_i, std::size_t 
         st.on_bed = false;
         if (t.losses.Ap > 0 && t.jack_force > 0)
           st.frac_eff -= t.losses.thermal_loss * t.losses.Ap / t.jack_force;
-        tendon_loads_scaled(t, st.frac_eff, loads);
+        tendon_loads_scaled(t, st.frac_eff, loads, nullptr, true);
         released.push_back(t.id);
         acted.push_back({t.id, true});
         continue;
@@ -3576,7 +3680,7 @@ void PhasingSession::Impl::step(const Phase& ph, std::size_t run_i, std::size_t 
       if (opt.exact_losses && !opt.legacy_cables && t.losses.non_simul > 1 && t.losses.Ap > 0) {
         units[t.id] = {dfrac / t.losses.non_simul, t.losses.non_simul};
       } else {
-        tendon_loads_scaled(t, dfrac, loads);
+        tendon_loads_scaled(t, dfrac, loads, nullptr, true);
       }
       st.frac_applied = ta.fraction;
       st.frac_eff += dfrac;
@@ -3587,7 +3691,7 @@ void PhasingSession::Impl::step(const Phase& ph, std::size_t run_i, std::size_t 
     }
     if (!units.empty()) {
       for (const auto& [id, u] : units)
-        tendon_loads_scaled(model.tendon(id), u.first, loads);
+        tendon_loads_scaled(model.tendon(id), u.first, loads, nullptr, true);
     }
     if (!loads.empty()) {
       for (const auto& a : sh_acted) sh_t[a.first].live = false;
@@ -3607,7 +3711,7 @@ void PhasingSession::Impl::step(const Phase& ph, std::size_t run_i, std::size_t 
           tstate[id].live = true;
           w[id] = std::min(j - 1, u.second) / static_cast<double>(u.second);
           if (j <= u.second)
-            tendon_loads_scaled(model.tendon(id), u.first, lj);
+            tendon_loads_scaled(model.tendon(id), u.first, lj, nullptr, true);
         }
         k1_losses(solve_increment(lj), &w);
       }
@@ -3632,6 +3736,16 @@ void PhasingSession::Impl::step(const Phase& ph, std::size_t run_i, std::size_t 
   PhaseResult pr;
   pr.name = ph.name;
   pr.time = ph.time;
+  if (opt.keep_result && !opt.keep_result(phases_run)) {
+    if (rupture_peak_set) {
+      rupture_peak = CaseResult{};
+      rupture_peak_set = false;
+    }
+    results.push_back(std::move(pr));
+    prev_time = ph.time;
+    ++phases_run;
+    return;
+  }
   pr.cumulated = master;
   pr.incremental = incremental;
   for (const auto& [bid, ps] : parts)
@@ -3824,7 +3938,9 @@ std::string PhasingSession::Impl::fork_reject(const Model& m2, const PhasingOpti
       opt.exact_losses != o2.exact_losses || opt.born_deformed != o2.born_deformed ||
       opt.local_losses != o2.local_losses || opt.legacy_fibre_layout != o2.legacy_fibre_layout ||
       opt.legacy_cables != o2.legacy_cables || opt.modulus_every_bar != o2.modulus_every_bar ||
+      opt.end_station_xi != o2.end_station_xi ||
       (opt.tendon_loads_fn != nullptr) != (o2.tendon_loads_fn != nullptr) ||
+      (opt.tendon_loads_after_fn != nullptr) != (o2.tendon_loads_after_fn != nullptr) ||
       (opt.pse_states != nullptr) != (o2.pse_states != nullptr) ||
       (opt.modulus_at != nullptr) != (o2.modulus_at != nullptr))
     return "options du phasage changees";
@@ -3899,6 +4015,7 @@ std::unique_ptr<PhasingSession::Impl> PhasingSession::Impl::fork(const Model& m2
   c->parts = parts;
   c->deferred_parts = deferred_parts;
   c->reaction_acc = reaction_acc;
+  c->spring_acc = spring_acc;
   for (Id b : active_bars) c->activate_bar(b);
   c->active_supports = active_supports;
   for (const Support& s : active_supports)
@@ -3923,6 +4040,8 @@ std::unique_ptr<PhasingSession::Impl> PhasingSession::Impl::fork(const Model& m2
       c->tstate[t.id] = tstate.at(t.id);
       if (auto f = force_profile.find(t.id); f != force_profile.end()) c->force_profile.emplace(t.id, f->second);
       if (auto u = unit_loads.find(t.id); u != unit_loads.end()) c->unit_loads.emplace(t.id, u->second);
+      if (auto u = unit_loads_after.find(t.id); u != unit_loads_after.end())
+        c->unit_loads_after.emplace(t.id, u->second);
       if (auto l = loss_basis.find(t.id); l != loss_basis.end()) c->loss_basis.emplace(t.id, l->second);
     }
   }

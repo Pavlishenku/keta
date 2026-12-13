@@ -108,6 +108,8 @@ struct EnvResult {
   bool contains_surch = false;
   bool has_depla = false;
   DeplaConcom depla;
+  bool has_states = false;
+  Envelope states;
 };
 
 struct SupportDef {
@@ -191,7 +193,10 @@ class LegacyRuntime {
 
   Model& snapshot();
 
-  std::vector<Load> lower_loads(const std::vector<Load>& loads, const Model* target = nullptr);
+  std::optional<Mat6> support_spring6(const SupportDef& s) const;
+
+  std::vector<Load> lower_loads(const std::vector<Load>& loads, const Model* target = nullptr,
+                                bool say = true);
 
   std::vector<Load> self_weight_loads(const std::vector<Id>& list, const Vec3& dir);
 
@@ -211,8 +216,11 @@ class LegacyRuntime {
   std::function<std::string()> domain_block;
   std::shared_ptr<void> domain_state;
   std::function<bool(const std::vector<std::vector<std::string>>&)> domain_resu;
+  std::function<void()> domain_sync;
   std::string deck_path;
   std::map<Id, SurchResults> surch_results;
+  bool surch_sweep_read = true;
+  bool surch_depla_read = true;
   std::map<Id, std::string> surch_titles;
   void stamp_cara(const std::string& kind, Id id);
   std::map<std::pair<std::string, Id>, std::shared_ptr<const std::map<Id, CaraProps>>> result_cara_;

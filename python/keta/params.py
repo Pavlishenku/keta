@@ -2890,6 +2890,10 @@ class DeckRules:
     legacy_fire : bool
         Fire computation with every bar carried at the hot centroid of the first one, as that
         program does (keta: each bar at its own hot centroid).
+    legacy_bar_end : bool
+        The end section of each bar read where that program reads it, a millionth of the length
+        before the end, so a load lying in that last millionth is left out of it (keta: the end
+        exactly).
     """
 
     convoy_grid_only: bool = False
@@ -2898,6 +2902,7 @@ class DeckRules:
     legacy_spectrum: bool = False
     legacy_cables: bool = False
     legacy_fire: bool = False
+    legacy_bar_end: bool = False
 
     def __post_init__(self) -> None:
         for f in dataclasses.fields(self):
@@ -2908,4 +2913,4 @@ class DeckRules:
     def legacy(cls) -> DeckRules:
         """Every rule of the program the deck format comes from."""
         return cls(convoy_grid_only=True, legacy_creep=True, legacy_losses=True, legacy_spectrum=True,
-                   legacy_cables=True, legacy_fire=True)
+                   legacy_cables=True, legacy_fire=True, legacy_bar_end=True)

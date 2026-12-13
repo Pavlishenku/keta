@@ -130,6 +130,15 @@ double ForceProfile::at(double x) const {
   }
   return P.back();
 }
+double ForceProfile::at(double x, std::size_t rank) const {
+  if (rank == 0 || s.size() < 2) return at(x);
+  const double tol = 1e-9 * std::max(1.0, std::fabs(s.back() - s.front()));
+  const auto lo = std::lower_bound(s.begin(), s.end(), x - tol);
+  const auto hi = std::upper_bound(lo, s.end(), x + tol);
+  const std::size_t n = static_cast<std::size_t>(hi - lo);
+  if (n < 2) return at(x);
+  return P[static_cast<std::size_t>(lo - s.begin()) + std::min(rank, n - 1)];
+}
 double ForceProfile::slope(double x) const {
   if (s.size() < 2) return 0;
   for (std::size_t i = 1; i < s.size(); ++i)

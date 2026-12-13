@@ -14,6 +14,7 @@ struct ForceProfile {
   std::vector<double> s;
   std::vector<double> P;
   double at(double x) const;
+  double at(double x, std::size_t rank) const;
   double slope(double x) const;
 };
 ForceProfile tendon_force_profile(const Model& model, const Tendon& t, int samples_per_meter = 20);

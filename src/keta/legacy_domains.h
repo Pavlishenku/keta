@@ -331,7 +331,7 @@ class LegacyDomains {
                                 const PrecDef& p, double fraction, int nsub);
   const LegacyPolygon* polygon_of(const Model& m, const Tendon& t) const;
   std::vector<LegacyRuntime::CableRow> cable_rows(const Model& m, const Tendon& t, double pas,
-                                               const std::function<double(double)>& sigma_at,
+                                               const std::function<double(double, std::size_t)>& sigma_at,
                                                double sigma0,
                                                const std::function<double(double)>& ref = nullptr,
                                                std::vector<LegacyRuntime::CableRow>* vertices = nullptr) const;

@@ -1402,6 +1402,46 @@ Statement Interp::substitute(const Statement& st) const {
   return out;
 }
 
+bool Interp::scan(const std::string& text, const Sink& fn) const {
+  std::vector<std::string> read;
+  std::set<std::string> quoted;
+  std::function<bool(const std::string&, int)> walk = [&](const std::string& t, int depth) {
+    const std::string body = t.rfind("\xEF\xBB\xBF", 0) == 0 ? t.substr(3) : t;
+    std::vector<Statement> sts;
+    try {
+      sts = lex(body);
+    } catch (...) {
+      return false;
+    }
+    for (const Statement& st : sts) {
+      if (st.empty()) continue;
+      fn(st);
+      if (upper(st[0].s) != "LIRE" || st[0].str) {
+        for (const Tok& k : st)
+          if (k.str) quoted.insert(k.s);
+        continue;
+      }
+      if (st.size() < 2 || !st[1].str || st[1].s.find_first_of("$%") != std::string::npos)
+        return false;
+      if (depth >= 19) return false;
+      std::string sub;
+      try {
+        sub = loader_(st[1].s);
+      } catch (...) {
+        return false;
+      }
+      if (read_filter_) sub = read_filter_(sub);
+      read.push_back(st[1].s);
+      if (!walk(sub, depth + 1)) return false;
+    }
+    return true;
+  };
+  if (!walk(text, 0)) return false;
+  for (const std::string& r : read)
+    if (quoted.count(r)) return false;
+  return true;
+}
+
 Interp::Flow Interp::run_nodes(const std::string& text_in, const std::string& file) {
   std::string text = text_in.rfind("\xEF\xBB\xBF", 0) == 0 ? text_in.substr(3) : text_in;
   stack_.push_back({file, 0});

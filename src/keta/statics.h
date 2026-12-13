@@ -2,6 +2,7 @@
 #include <functional>
 #include <array>
 #include <map>
+#include <set>
 
 #include "keta/assembly.h"
 #include "keta/hooks.h"
@@ -74,6 +75,8 @@ struct StaticOptions {
   int bar_threads = 1;
   bool exact_soil_beds = true;
   int uplift_max_iterations = 0;
+  const std::set<Id>* station_bars = nullptr;
+  double end_station_xi = 1.0;
 };
 
 class ToleratedMechanisms {
@@ -88,6 +91,8 @@ class ToleratedMechanisms {
   const std::function<void(const std::string&)>* previous_;
   bool was_active_;
 };
+
+void factorize_refusing_mechanisms(FactorCache& cache, SpMat& K, const Model& model, const DofMap& dofs);
 
 StaticResults solve_static(const Model& model, const StaticOptions& opt = {});
 StaticResults solve_static_cached(const Model& model, const StaticOptions& opt, FactorCache& cache);

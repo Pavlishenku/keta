@@ -1,4 +1,4 @@
-# keta 2.0.1 — installation
+# keta 2.1.0 — installation
 
 ## Paquet Python
 

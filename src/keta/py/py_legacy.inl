@@ -263,7 +263,7 @@ void bind_legacy(py::module_& mod) {
   }
 
   auto legacy_options = [](double gravity, bool pas_conv, bool fluage_legacy, bool pertes_legacy, bool spectre_legacy,
-                        bool cables_legacy, bool feu_legacy, int threads, bool write_files) {
+                        bool cables_legacy, bool feu_legacy, bool fin_barre_legacy, int threads, bool write_files) {
     LegacyOptions o;
     o.gravity = gravity;
     o.pas_conv_grid_only = pas_conv;
@@ -272,6 +272,7 @@ void bind_legacy(py::module_& mod) {
     o.spectre_legacy = spectre_legacy;
     o.cables_legacy = cables_legacy;
     o.feu_legacy = feu_legacy;
+    o.bar_end_legacy = fin_barre_legacy;
     if (threads < 0) throw py::value_error("threads >= 0 (0: every hardware thread)");
     o.threads = threads;
     o.write_files = write_files;
@@ -282,29 +283,31 @@ void bind_legacy(py::module_& mod) {
   mod.def(
       "import_legacy",
       [legacy_options](const std::string& text, double gravity, bool is_path, bool pas_conv, bool fluage_legacy,
-                    bool pertes_legacy, bool spectre_legacy, bool cables_legacy, bool feu_legacy, int threads, bool write_files) {
+                    bool pertes_legacy, bool spectre_legacy, bool cables_legacy, bool feu_legacy, bool fin_barre_legacy,
+                    int threads, bool write_files) {
         const LegacyOptions o = legacy_options(gravity, pas_conv, fluage_legacy, pertes_legacy, spectre_legacy, cables_legacy,
-                                         feu_legacy, threads, write_files);
+                                         feu_legacy, fin_barre_legacy, threads, write_files);
         LegacyImport r = engine([&] { return is_path ? import_legacy_file(text, o) : import_legacy(text, o); });
         return py::make_tuple(PyModel::from_model(r.model), legacy_info(r));
       },
       py::arg("text"), py::arg("gravity") = 1.0, py::arg("is_path") = false, py::kw_only(),
       py::arg("pas_conv") = false, py::arg("fluage_legacy") = false, py::arg("pertes_legacy") = false,
       py::arg("spectre_legacy") = false, py::arg("cables_legacy") = false, py::arg("feu_legacy") = false,
-      py::arg("threads") = 0, py::arg("write_files") = false,
+      py::arg("fin_barre_legacy") = false, py::arg("threads") = 0, py::arg("write_files") = false,
       "Runs a legacy deck (text, or a file path with is_path=True; LIRE resolved next to it) and returns "
       "(Model, info): the model with every CHARG as a load case and every COMB as a combination, info = "
       "dict(title, warnings, exec_requested, exec_modal, exec_buckling, etude_pas). gravity scales POIDS PROPRE. "
       "The other keywords are the options of `keta session` (--pas-conv, --fluage-legacy, --pertes-legacy, "
-      "--spectre-legacy, --cables-legacy, --feu-legacy, --threads); write_files=False: the SORTIE text, ENREGISTRER and "
+      "--spectre-legacy, --cables-legacy, --feu-legacy, --fin-barre-legacy, --threads); write_files=False: the SORTIE text, ENREGISTRER and "
       "DESS SAUV write no file. Files are read and written in latin-1.");
 
   mod.def(
       "run_legacy",
       [legacy_options](const std::string& text, bool legacy_edition, double gravity, bool pas_conv, bool fluage_legacy,
-                    bool pertes_legacy, bool spectre_legacy, bool cables_legacy, bool feu_legacy, int threads, bool write_files) {
+                    bool pertes_legacy, bool spectre_legacy, bool cables_legacy, bool feu_legacy, bool fin_barre_legacy,
+                    int threads, bool write_files) {
         LegacyOptions o = legacy_options(gravity, pas_conv, fluage_legacy, pertes_legacy, spectre_legacy, cables_legacy, feu_legacy,
-                                   threads, write_files);
+                                   fin_barre_legacy, threads, write_files);
         o.legacy_edition = legacy_edition;
         return engine([&] {
           legacy::LegacySession s(o);
@@ -315,7 +318,7 @@ void bind_legacy(py::module_& mod) {
       py::arg("text"), py::arg("legacy_edition") = false, py::arg("gravity") = 1.0, py::kw_only(),
       py::arg("pas_conv") = false, py::arg("fluage_legacy") = false, py::arg("pertes_legacy") = false,
       py::arg("spectre_legacy") = false, py::arg("cables_legacy") = false, py::arg("feu_legacy") = false,
-      py::arg("threads") = 0, py::arg("write_files") = true,
+      py::arg("fin_barre_legacy") = false, py::arg("threads") = 0, py::arg("write_files") = true,
       "Runs a legacy deck and returns its console listing (RESU, GET, LISTER ...); legacy_edition prints the tables "
       "in the legacy layout and sign conventions. The other keywords are the options of `keta session`; "
       "write_files=False: the SORTIE text joins the listing and no file is written. SORTIE files are written "
