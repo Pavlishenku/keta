@@ -191,6 +191,12 @@ LegacyPolygon legacy_polygon_spatial(const Model& model, const Tendon& t, const 
   return poly;
 }
 
+std::vector<double> legacy_reading_abscissae(const LegacyPolygon& poly) {
+  std::vector<double> r(poly.s);
+  for (std::size_t k = 1; k < r.size(); ++k) r[k] = std::max(r[k], r[k - 1]);
+  return r;
+}
+
 std::vector<double> legacy_vertex_forces(const ForceProfile& fp, const std::vector<double>& s,
                                          double fraction) {
   std::vector<double> T(s.size());

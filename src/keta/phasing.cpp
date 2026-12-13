@@ -190,6 +190,7 @@ struct TendonGrid {
   std::vector<int> vnode;
   std::vector<double> vchord, vc;
   std::vector<Vec3> vg;
+  std::vector<double> r;
 };
 
 double profile_mean_force(const ForceProfile& fp, const Tendon& t) {
@@ -534,10 +535,12 @@ TendonGrid build_vertex_grid(const Model& model, const Tendon& t, const ForcePro
     acc += L[bi];
   }
   const double tol = 1e-7 * std::max(1.0, acc);
+  std::vector<double> rd = v.s;
+  for (std::size_t k = 1; k < rd.size(); ++k) rd[k] = std::max(rd[k], rd[k - 1]);
   std::size_t rank = 0;
   for (std::size_t k = 0; k < v.s.size(); ++k) {
     const double s = v.s[k];
-    rank = k > 0 && std::fabs(s - v.s[k - 1]) <= 1e-9 * std::max(1.0, acc) ? rank + 1 : 0;
+    rank = k > 0 && std::fabs(rd[k] - rd[k - 1]) <= 1e-9 * std::max(1.0, acc) ? rank + 1 : 0;
     std::size_t bi = 0;
     for (std::size_t j = 0; j < nb; ++j)
       if (s >= s0[j] - tol) bi = j;
@@ -548,7 +551,8 @@ TendonGrid build_vertex_grid(const Model& model, const Tendon& t, const ForcePro
     if (xs <= tol) node = model.node_index(flip ? b.nj : b.ni);
     if (xs >= L[bi] - tol) node = model.node_index(flip ? b.ni : b.nj);
     g.s.push_back(s);
-    g.shape.push_back(fp.at(s, rank));
+    g.r.push_back(rd[k]);
+    g.shape.push_back(fp.at(rd[k], rank));
     g.ey.push_back(v.x[k].y());
     g.ez.push_back(v.x[k].z());
     g.bar.push_back(b.id);
@@ -1235,7 +1239,7 @@ std::vector<std::pair<double, double>> PhasingSession::Impl::grid_profile(
       ++cnt;
       continue;
     }
-    out.push_back({g.s[k], v[k]});
+    out.push_back({g.vertices && k < g.r.size() ? g.r[k] : g.s[k], v[k]});
     cnt = 1;
   }
   return out;

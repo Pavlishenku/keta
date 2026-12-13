@@ -233,10 +233,10 @@ std::vector<Vec3> legacy_spatial_polygon(const SpatialTrace& tr, double pas, boo
       for (double u : {0.0, 0.5 * h, h}) kap = std::max(kap, curvature(st.d1(u), st.d2(u)));
     }
     if (exterieur) {
-      const Vec3 ta = st.d1(0).normalized(), tb = st.d1(h).normalized();
+      const Vec3 ta = st.d1(0), tb = st.d1(h);
       double k3 = 0;
       for (double u : {0.0, 0.5 * h, h}) k3 = std::max(k3, curvature(st.d1(u), st.d2(u)));
-      straight = (ta - tb).norm() <= 1e-12 && k3 <= 1e-5;
+      straight = (ta - tb).norm() <= 1e-12 * std::max(1.0, ta.norm()) && k3 <= 1e-5;
     }
     double step = kap < klo ? 5 * p : kap > khi ? 0.5 * p : 5 * p - 4.5 * p * (kap - klo) / (khi - klo);
     if (pretension) step = 0.5 * p;

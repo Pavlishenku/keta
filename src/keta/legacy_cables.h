@@ -20,6 +20,8 @@ LegacyPolygon legacy_polygon(const Model& model, const Tendon& t, std::vector<do
 
 LegacyPolygon legacy_polygon_spatial(const Model& model, const Tendon& t, const std::vector<Vec3>& g);
 
+std::vector<double> legacy_reading_abscissae(const LegacyPolygon& poly);
+
 std::vector<double> legacy_vertex_forces(const ForceProfile& fp, const std::vector<double>& s,
                                          double fraction = 1.0);
 

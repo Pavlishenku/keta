@@ -1345,13 +1345,14 @@ std::vector<LegacyRuntime::CableRow> LegacyDomains::cable_rows(
     const std::size_t nv = poly->s.size();
     std::vector<Vec3> X(nv);
     std::vector<double> S(nv), D(nv);
-    const double tie = 1e-9 * std::max(1.0, std::fabs(poly->s.back() - poly->s.front()));
+    const std::vector<double> rs = legacy_reading_abscissae(*poly);
+    const double tie = 1e-9 * std::max(1.0, std::fabs(rs.back() - rs.front()));
     std::size_t rank = 0;
     for (std::size_t k = 0; k < nv; ++k) {
-      rank = k > 0 && std::fabs(poly->s[k] - poly->s[k - 1]) <= tie ? rank + 1 : 0;
+      rank = k > 0 && std::fabs(rs[k] - rs[k - 1]) <= tie ? rank + 1 : 0;
       X[k] = poly->g.size() == nv ? poly->g[k] : pos(poly->s[k]);
-      S[k] = sigma_at(poly->s[k], rank);
-      D[k] = S[k] - (ref ? ref(poly->s[k]) : sigma0);
+      S[k] = sigma_at(rs[k], rank);
+      D[k] = S[k] - (ref ? ref(rs[k]) : sigma0);
     }
     auto lerp_row = [&](std::size_t j, double w) {
       const Vec3 p = (1 - w) * X[j] + w * X[j + 1];
@@ -1409,7 +1410,8 @@ std::vector<Load> LegacyDomains::cable_loads(const Model& m, const Tendon& t, co
                                           const PrecDef& p, double fraction, int nsub) {
   if (!rt_->opt_.cables_legacy) return tendon_loads(m, t, fraction, nsub);
   const LegacyPolygon poly = cable_polygon(m, t, c, p.pretension);
-  const std::vector<double> T = legacy_vertex_forces(tendon_force_profile(m, t), poly.s, fraction);
+  const std::vector<double> T =
+      legacy_vertex_forces(tendon_force_profile(m, t), legacy_reading_abscissae(poly), fraction);
   return legacy_polygon_loads(m, t, poly, T, p.pretension);
 }
 
@@ -1484,8 +1486,12 @@ Tendon LegacyDomains::build_tendon(const Model& m, const CableDef& c, const Prec
   for (std::size_t k = 1; k < pts.size(); ++k)
     if (pts[k].s < pts[k - 1].s - 1e-9) {
       warn("CABLE " + std::to_string(c.id) + " — points de passage non ordonnes le long "
-           "des barres (point " + std::to_string(k + 1) + ") : keta les trie, alors que l'original suit "
-           "l'ordre de saisie et fait rebrousser le cable (deviation et frottement en plus)");
+           "des barres (point " + std::to_string(k + 1) + ") : " +
+           (rt_->opt_.cables_legacy && c.trace.size() >= 2
+                ? "le polygone et ses tensions suivent l'ordre de saisie, comme l'original : le cable "
+                  "rebrousse (deviation et frottement en plus)"
+                : "keta les trie, alors que l'original suit l'ordre de saisie et fait rebrousser le cable "
+                  "(deviation et frottement en plus)"));
       break;
     }
   std::stable_sort(pts.begin(), pts.end(), [](const Pt& a, const Pt& b) { return a.s < b.s; });
@@ -1892,19 +1898,18 @@ Tendon LegacyDomains::build_tendon(const Model& m, const CableDef& c, const Prec
   if (rt_->opt_.cables_legacy && with_losses && !p.pretension && trace_space.count(c.id)) {
     const LegacyPolygon poly = cable_polygon(m, t, c, false);
     const std::vector<double> cf = legacy_chord_coefficients(poly, t.losses);
-    bool ascending = poly.s.size() >= 2 && !cf.empty();
-    for (std::size_t k = 1; ascending && k < poly.s.size(); ++k) ascending = poly.s[k] >= poly.s[k - 1];
     bool ok = false;
     std::vector<double> T;
-    if (ascending)
+    if (poly.s.size() >= 2 && !cf.empty())
       T = legacy_vertex_tensions(poly.chord, cf, t.jack_force, c.anchor, t.losses.slip,
                               t.losses.Ep * t.losses.Ap, &ok);
     if (ok) {
+      const std::vector<double> r = legacy_reading_abscissae(poly);
       t.force_profile.clear();
-      for (std::size_t k = 0; k < T.size(); ++k) t.force_profile.push_back({poly.s[k], std::max(0.0, T[k])});
+      for (std::size_t k = 0; k < T.size(); ++k) t.force_profile.push_back({r[k], std::max(0.0, T[k])});
     } else {
       warn("CABLE " + std::to_string(c.id) + " — tensions de l'original aux sommets non calculees (" +
-           (ascending ? "tension inferieure a la table a l'ancrage" : "sommets non ordonnes le long des barres") +
+           (T.empty() ? "polygone de l'original sans angles" : "tension inferieure a la table a l'ancrage") +
            ") : profil continu de keta");
     }
   }
@@ -2062,11 +2067,12 @@ void LegacyDomains::lower_cable_actions() {
             poly && !poly->s.empty()) {
           CableTension cp;
           cp.sigma0 = ct.sigma0;
+          const std::vector<double> PV = legacy_vertex_forces(fp, legacy_reading_abscissae(*poly), frac);
           for (std::size_t k = 0; k < poly->s.size(); ++k) {
             const double sk = poly->s[k];
             cp.s.push_back(poly->xl[k]);
-            cp.P.push_back(frac * fp.at(sk));
-            cp.sigma.push_back(t.losses.Ap > 0 ? frac * fp.at(sk) / t.losses.Ap : 0.0);
+            cp.P.push_back(PV[k]);
+            cp.sigma.push_back(t.losses.Ap > 0 ? PV[k] / t.losses.Ap : 0.0);
             std::size_t bi = 0;
             for (std::size_t j = 0; j < frames.size(); ++j)
               if (sk >= frames[j].first - 1e-12) bi = j;
@@ -4499,7 +4505,8 @@ void LegacyDomains::exec_phasage(const Statement& st) {
         bool pret = false;
         const LegacyPolygon* poly = poly_of(mm, t, pret);
         if (!poly) return tendon_loads(mm, t, fraction);
-        const std::vector<double> T = legacy_vertex_forces(tendon_force_profile(mm, t), poly->s, fraction);
+        const std::vector<double> T =
+            legacy_vertex_forces(tendon_force_profile(mm, t), legacy_reading_abscissae(*poly), fraction);
         return legacy_polygon_loads(mm, t, *poly, T, pret);
       };
       auto marks = std::make_shared<std::map<Id, std::vector<char>>>();
@@ -4514,7 +4521,8 @@ void LegacyDomains::exec_phasage(const Statement& st) {
           if (std::find(rec.begin(), rec.end(), 1) == rec.end()) rec.clear();
           it = marks->emplace(t.id, std::move(rec)).first;
         }
-        const std::vector<double> T = legacy_vertex_forces(tendon_force_profile(mm, t), poly->s, fraction);
+        const std::vector<double> T =
+            legacy_vertex_forces(tendon_force_profile(mm, t), legacy_reading_abscissae(*poly), fraction);
         return legacy_polygon_loads(mm, t, *poly, T, pret, it->second.empty() ? nullptr : &it->second);
       };
       po.tendon_vertices_fn = [poly_of](const Model& mm, const Tendon& t) {
